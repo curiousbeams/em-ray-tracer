@@ -20,6 +20,7 @@ from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind
 from em_ray_tracer.interpolation import b_spline
 
+_TOL=1e-3
 
 class SampledAxialField(AxialField):
     """An axial profile sampled at ``z_samples``."""
@@ -47,8 +48,8 @@ class SampledAxialField(AxialField):
             raise ValueError(f"number of field kinds specified does not agree with number of field values provided, values is {values.shape[0]} and kind_set is {len(kind_set)}")
 
         # --- check grounded fields ---
-        negligible=torch.max(values,dim=-1).values/1000
-        if grounded_check and (any(values[:,0]>negligible) or any(values[:,-1]>negligible)):
+        negligible=torch.max(values,dim=-1).values*_TOL
+        if grounded_check and (any(values[:,0].abs()>negligible) or any(values[:,-1].abs()>negligible)):
             raise ValueError("\nThe edges of supplied fields must go to 0\n"
                              f"     the lower is now: {values[:,0]}\n"
                              f"     the upper is now: {values[:,-1]}\n"
