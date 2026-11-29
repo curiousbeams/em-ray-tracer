@@ -167,7 +167,7 @@ def quadrupole_map(power, orientation=0.0) -> TransferMap:
 
 
 def multipole_map(power, order: int, orientation=0.0) -> TransferMap:
-    raise NotImplementedError()
+    raise NotImplementedError() #requires implementation of higher order maps first
 
 
 def deflection_map(deflection_x, deflection_y, dispersion=0.0) -> TransferMap:

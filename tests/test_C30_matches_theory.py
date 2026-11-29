@@ -149,7 +149,7 @@ def test_POLC_is_found():
     these are per definition not equal for a non-linear lens except ofcourse for paraxial tracing"""
     ref = _theory()
     model = _model(0)
-    z_POLC, r_POLC = model.trace(record=True).trajectory.plane_of_least_confusion(
+    z_POLC, r_POLC = model.trace(record=True).trajectory.least_rms(
         domain=(0.01, None)
     )
     torch.testing.assert_close(float(z_POLC), ref["z_img"])
