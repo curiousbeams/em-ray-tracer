@@ -13,14 +13,13 @@ import pytest
 import torch
 
 from em_ray_tracer.components.field_lenses import FieldLens
-from em_ray_tracer.components.thin import Plane
+from em_ray_tracer.components.thin import Plane, Quadrupole, Multipole
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.fields import GlaserField, LaplaceExpansion
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.transfer_matrix import TransferMatrixSolver
 from em_ray_tracer.system import OpticalSystem
-from em_ray_tracer.transfer_map import multipole_map, quadrupole_map
 
 stub = pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="stub")
 
@@ -117,12 +116,12 @@ def test_laplace_expansion_divergence_identity():
     torch.testing.assert_close(div, expected, rtol=1e-6, atol=0)
 
 
-@stub
 def test_quadrupole_matches_multipole_4():
     p = 1
-    ori = 0
-    state = torch.as_tensor([3, 1, 2, 1, 0], dtype=DTYPE)
+    ori = 1
+    z0=1
+    rays=Rays.from_cone(semiangle=1e-3)
 
-    quad = quadrupole_map(p, orientation=ori)
-    multi = multipole_map(p, order=2, orientation=ori)
-    torch.testing.assert_close(quad.apply(state=state), multi.apply(state=state))
+    quad = Quadrupole(power=p,z=z0,orientation=ori)
+    multi = Multipole(order=2,power=p,z=z0,orientation=ori)
+    torch.testing.assert_close(quad.apply(rays=rays), multi.apply(rays=rays))
