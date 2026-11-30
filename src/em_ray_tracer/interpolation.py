@@ -9,7 +9,8 @@ from dataclasses import dataclass
 import torch
 
 
-# ---------- B-spline internals ----------
+# region ---------- B-spline ----------
+# --- internals ---
 def b_spline_basis_funs(t: torch.Tensor, x: torch.Tensor, p: int):
     """Values of the p+1 nonzero B-splines at each x.
     Returns span index k (m,) and values (m, p+1) for B_{k-p..k, p}(x)."""
@@ -138,3 +139,17 @@ class b_spline:
         if self.squeeze:
             out = out[:, 0]
         return out[0] if scalar else out
+
+#endregion ---------- B-spline ----------
+#region --- Linear ---
+
+def _segment(zq,z_sample):
+    return (torch.searchsorted(z_sample, zq.contiguous(), right=True) - 1).clamp(0, len(z_sample) - 2)
+
+def linear_interpolate(v : torch.Tensor, zq : torch.Tensor, z_sample : torch.Tensor):  # linear, for positions
+    i = _segment(zq,z_sample)
+    t = (zq - z_sample[i]) / (z_sample[i + 1] - z_sample[i])
+    t = t.view(-1, *[1] * (v.ndim - 1))
+    return torch.lerp(v[i], v[i + 1], t) 
+
+

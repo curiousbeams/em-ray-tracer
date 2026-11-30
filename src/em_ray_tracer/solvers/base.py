@@ -29,6 +29,9 @@ def _unbiased_weigthed_var(x:torch.Tensor,weights:torch.Tensor):
     var_unbias=var_bias*correction
     return var_unbias
 
+def _weight_hold(v, zq, z_sample):  # previous value, for weights
+    i = (torch.searchsorted(z_sample, zq.contiguous(), right=True) - 1).clamp(0, len(z_sample) - 1)
+    return v[i]
 
 
 
@@ -60,7 +63,7 @@ class Trajectory:
 
     def least_rms(self, domain: tuple[float, float] | None = None):
         if self._least_rms is None or domain is not None:
-            from em_ray_tracer.interpolation import b_spline
+            from em_ray_tracer.interpolation import linear_interpolate
 
             domain = list(domain)
             if domain is None:
@@ -85,15 +88,12 @@ class Trajectory:
             keep[inner[-1] + 1] = True
             x, y, z, W= x[keep], y[keep], z[keep], W[keep]
 
-            x_spline = b_spline(z, x, order=1, window_size=2)
-            y_spline = b_spline(z, y, order=1, window_size=2)
-            W_spline=  b_spline(z, W, order=1, window_size=2)
             n_points = ((domain[1] - domain[0]) / dz + 1).clip(max=1000)
             z_domain = torch.linspace(domain[0], domain[1], int(n_points), dtype=DTYPE)
 
 
-            r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W_spline(0,z_domain)) + _unbiased_weigthed_var(
-                y_spline(0, z_domain),W_spline(0,z_domain))
+            r2 = _unbiased_weigthed_var(linear_interpolate(x,z_domain,z),_weight_hold(W,z_domain,z)) + _unbiased_weigthed_var(
+                linear_interpolate(y,z_domain,z),_weight_hold(W,z_domain,z))
             least_rms_arg = torch.argmin(r2)
 
             # extra refinement
@@ -101,8 +101,9 @@ class Trajectory:
                 z_domain = torch.linspace(
                     z_domain[least_rms_arg - 1], z_domain[least_rms_arg + 1], int(n_points), dtype=DTYPE
                 )
-                r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W_spline(0,z_domain)) + _unbiased_weigthed_var(
-                    y_spline(0, z_domain), W_spline(0,z_domain)
+                wh=_weight_hold(W,z_domain,z)
+                r2 = _unbiased_weigthed_var(linear_interpolate(x,z_domain,z),wh) + _unbiased_weigthed_var(
+                    linear_interpolate(y,z_domain,z), wh
                 )
                 least_rms_arg = torch.argmin(r2)
                 error=0
