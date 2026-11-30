@@ -87,11 +87,13 @@ class Trajectory:
 
             x_spline = b_spline(z, x, order=1, window_size=2)
             y_spline = b_spline(z, y, order=1, window_size=2)
+            W_spline=  b_spline(z, W, order=1, window_size=2)
             n_points = ((domain[1] - domain[0]) / dz + 1).clip(max=1000)
             z_domain = torch.linspace(domain[0], domain[1], int(n_points), dtype=DTYPE)
 
-            r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W) + _unbiased_weigthed_var(
-                y_spline(0, z_domain),W)
+
+            r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W_spline(0,z_domain)) + _unbiased_weigthed_var(
+                y_spline(0, z_domain),W_spline(0,z_domain))
             least_rms_arg = torch.argmin(r2)
 
             # extra refinement
@@ -99,8 +101,8 @@ class Trajectory:
                 z_domain = torch.linspace(
                     z_domain[least_rms_arg - 1], z_domain[least_rms_arg + 1], int(n_points), dtype=DTYPE
                 )
-                r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W) + _unbiased_weigthed_var(
-                    y_spline(0, z_domain), W
+                r2 = _unbiased_weigthed_var(x_spline(0, z_domain),W_spline(0,z_domain)) + _unbiased_weigthed_var(
+                    y_spline(0, z_domain), W_spline(0,z_domain)
                 )
                 least_rms_arg = torch.argmin(r2)
                 error=0
