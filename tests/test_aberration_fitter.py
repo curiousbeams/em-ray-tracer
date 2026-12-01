@@ -17,7 +17,7 @@ from em_ray_tracer import (
     RayTracer,
     ThinLens,
 )
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.solvers.base import SolverBase, SolverParams
 
 CONE = dict(semiangle=1e-2, n_azimuthal=16, n_shells=8)
@@ -164,7 +164,7 @@ def test_full_basis_has_no_conjugate_duplicates():
 
 def test_aberation_glaser_third():
     GLASER={"B0":1, "a":1e-3,"z":10e-3}
-    glaser=FieldLens.glaser(**GLASER)
+    glaser=RoundFieldLens.glaser(**GLASER)
     system=OpticalSystem.from_components(glaser)
 
     solver_3th=SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=3))

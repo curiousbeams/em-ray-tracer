@@ -18,6 +18,7 @@ from em_ray_tracer.components import (
     Deflector as Deflector,
     DoubleDeflector as DoubleDeflector,
     FieldLens as FieldLens,
+    RoundFieldLens as RoundFieldLens,
     Plane as Plane,
     Quadrupole as Quadrupole,
     ThinLens as ThinLens,

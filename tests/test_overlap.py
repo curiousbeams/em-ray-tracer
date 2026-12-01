@@ -8,7 +8,7 @@ import torch
 from em_ray_tracer import (
     Aperture,
     DoubleDeflector,
-    FieldLens,
+    RoundFieldLens,
     ODESolver,
     OpticalSystem,
     Plane,
@@ -50,8 +50,8 @@ def final(solver, *components, rays=None):
 
 
 def test_schedule_superposes_overlapping_fields_and_splits_at_thin_elements():
-    a = FieldLens.glaser(**GLASER, z=0.0, name="A")
-    b = FieldLens.glaser(**GLASER, z=0.02, name="B")
+    a = RoundFieldLens.glaser(**GLASER, z=0.0, name="A")
+    b = RoundFieldLens.glaser(**GLASER, z=0.02, name="B")
     system = OpticalSystem.from_components(a, b, Plane(z=0.01, name="P"))
     kinds = []
     for seg in system.segments(-0.06, 0.08):
@@ -67,7 +67,7 @@ def test_schedule_superposes_overlapping_fields_and_splits_at_thin_elements():
 
 
 def test_fields_reaching_past_the_span_are_clipped():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     (span,) = [
         s
         for s in OpticalSystem.from_components(lens).segments(-0.01, 0.01)
@@ -77,7 +77,7 @@ def test_fields_reaching_past_the_span_are_clipped():
 
 
 def test_field_profile_has_no_dips_at_thin_elements_inside_fields():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     with_planes = OpticalSystem.from_components(
         lens, Plane(z=-1e-3, name="P1"), Plane(z=2e-3, name="P2")
     )
@@ -94,8 +94,8 @@ def test_field_profile_has_no_dips_at_thin_elements_inside_fields():
 def test_two_half_lenses_at_one_place_equal_the_whole(name):
     solver = solvers()[name]
     half = dict(GLASER, B0=GLASER["B0"] / 2)
-    whole = final(solver, FieldLens.glaser(**GLASER, z=0.0))
-    halves = final(solver, FieldLens.glaser(**half, z=0.0), FieldLens.glaser(**half, z=0.0))
+    whole = final(solver, RoundFieldLens.glaser(**GLASER, z=0.0))
+    halves = final(solver, RoundFieldLens.glaser(**half, z=0.0), RoundFieldLens.glaser(**half, z=0.0))
     torch.testing.assert_close(halves, whole, rtol=1e-12, atol=1e-18)
 
 
@@ -107,12 +107,12 @@ def test_glaser_plus_schiske_equals_one_profile_with_both(name):
         bell = 1 / (1 + (z / a) ** 2)
         return torch.stack([B0 * bell, -VOLTAGE * k**2 * bell])
 
-    combined = FieldLens.from_axial_analytical(
+    combined = RoundFieldLens.from_axial_analytical(
         axial=both, fieldkind=("magnetic", "electrostatic"), z=0.0, half_extent=10 * a
     )
     separate = (
-        FieldLens.glaser(**GLASER, z=0.0),
-        FieldLens.schiske(k=k, a=a, voltage=VOLTAGE, z=0.0),
+        RoundFieldLens.glaser(**GLASER, z=0.0),
+        RoundFieldLens.schiske(k=k, a=a, voltage=VOLTAGE, z=0.0),
     )
     solver = solvers()[name]
     torch.testing.assert_close(
@@ -121,7 +121,7 @@ def test_glaser_plus_schiske_equals_one_profile_with_both(name):
 
 
 def test_overlapping_tails_trace_alike_under_both_solvers():
-    lenses = (FieldLens.glaser(**GLASER, z=0.0), FieldLens.glaser(**GLASER, z=0.012))
+    lenses = (RoundFieldLens.glaser(**GLASER, z=0.0), RoundFieldLens.glaser(**GLASER, z=0.012))
     ode = final(ODESolver.paraxial(), *lenses)
     tm = final(TransferMatrixSolver(), *lenses)
     torch.testing.assert_close(tm, ode, rtol=1e-10, atol=1e-16)
@@ -129,8 +129,8 @@ def test_overlapping_tails_trace_alike_under_both_solvers():
 
 def test_superposed_misaligned_fields_raise_under_transfer_matrices():
     lenses = (
-        FieldLens.glaser(**GLASER, z=0.0, shift=(1e-4, 0.0)),
-        FieldLens.glaser(**GLASER, z=0.012),
+        RoundFieldLens.glaser(**GLASER, z=0.0, shift=(1e-4, 0.0)),
+        RoundFieldLens.glaser(**GLASER, z=0.012),
     )
     with pytest.raises(NotImplementedError, match="aligned"):
         final(TransferMatrixSolver(), *lenses)
@@ -140,7 +140,7 @@ def test_superposed_misaligned_fields_raise_under_transfer_matrices():
 
 
 def test_plane_inside_a_lens_records_the_closed_form_ray():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     z0, zp = -(1 - lens.taper) * lens.field.half_extent, 3e-3  # start in the untapered core
     system = OpticalSystem.from_components(lens, Plane(z=zp, name="inside"))
     state = torch.tensor([[1e-3, 0, 0, 0], [1e-3, -1e-3, 5e-3, 1e-3]], dtype=DTYPE)
@@ -159,7 +159,7 @@ def test_plane_inside_a_lens_records_the_closed_form_ray():
 @pytest.mark.parametrize("name", ["paraxial", "nonparaxial", "transfer_matrix"])
 def test_a_plane_inside_a_lens_does_not_change_the_trace(name):
     solver = solvers()[name]
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     without = final(solver, lens)
     with_plane = final(solver, lens, Plane(z=1.234e-3, name="inside"))
     torch.testing.assert_close(with_plane, without, rtol=1e-9, atol=1e-15)
@@ -167,7 +167,7 @@ def test_a_plane_inside_a_lens_does_not_change_the_trace(name):
 
 def test_continuing_from_a_plane_inside_a_lens_equals_one_trace():
     solver = ODESolver.nonparaxial(3, RK4)
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     system = OpticalSystem.from_components(
         lens, Plane(z=2e-3, name="inside"), Plane(z=0.1, name="out")
     )
@@ -178,7 +178,7 @@ def test_continuing_from_a_plane_inside_a_lens_equals_one_trace():
 
 
 def test_aperture_inside_a_lens_clips_where_it_is():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     rays = Rays.from_parallel(2e-3, 21, z=float(lens.z_start), voltage=VOLTAGE)
     solver = ODESolver.paraxial(RK4)
     probe = OpticalSystem.from_components(lens, Plane(z=0.0, name="centre"))
@@ -198,7 +198,7 @@ def _image_inside_lens():
     """The C30 geometry: the first image of a point object lies inside the Glaser field."""
     B0, a, zc = 1.0, 1e-3, 60e-3
     ref = glaser_c30(GlaserLens(B0, a, zc, 0.0, 2 * zc), VOLTAGE, 0.0)
-    lens = FieldLens.glaser(B0=B0, a=a, z=zc, extent=60)
+    lens = RoundFieldLens.glaser(B0=B0, a=a, z=zc, extent=60)
     rays = Rays.from_cone(semiangle=1e-3, n_azimuthal=8, n_shells=3, voltage=VOLTAGE)
     return lens, rays, ref["z_img"]
 
@@ -275,7 +275,7 @@ def test_double_deflector_around_a_thin_lens_is_kick_drift_lens_drift_kick():
 
 def test_double_deflector_inside_a_lens_field():
     dd = DoubleDeflector((2e-3, -1e-3), z=-0.01, z_2=0.004, pivot=0.1).learn("tilt")
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     ode = final(ODESolver.paraxial(), dd, lens)
     tm = final(TransferMatrixSolver(), dd, lens)
     torch.testing.assert_close(tm, ode, rtol=1e-10, atol=1e-16)
@@ -288,7 +288,7 @@ def test_double_deflector_inside_a_lens_field():
 
 
 def test_system_is_a_plain_module_tree_after_a_nonparaxial_trace():
-    system = OpticalSystem.from_components(FieldLens.glaser(**GLASER, z=0.0))
+    system = OpticalSystem.from_components(RoundFieldLens.glaser(**GLASER, z=0.0))
     with torch.no_grad():
         ODESolver.nonparaxial(3).trace(system, cone())
     repr(system)

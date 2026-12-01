@@ -21,8 +21,8 @@ import torch
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields.analytic import AxialAnalytical, GlaserField, SchiskeField
-from em_ray_tracer.fields.base import AxialField, FieldKind
-from em_ray_tracer.fields.sampled import SampledAxialField
+from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind
+from em_ray_tracer.fields.sampled import SampledAxialField, FieldMap3D
 from em_ray_tracer.fields.taper import smoothstep
 from em_ray_tracer.transfer_map import TransferMap
 from em_ray_tracer.utilities.utils import as_parameter
@@ -44,9 +44,7 @@ class FieldComponent(ComponentBase):
     Glaser lens fifteenfold and spread C30 across expansion orders by 2e-4, against 1e-6 here.
     """
 
-    is_field = True
-
-    def __init__(self, field: AxialField, *, z: float, taper: float = 0.4, **kwargs):
+    def __init__(self, field: AxialField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
         super().__init__(z=z, **kwargs)
         if not 0.0 <= taper <= 1.0:
             raise ValueError(f"taper is a fraction of the half-extent in [0, 1], got {taper}")
@@ -75,31 +73,14 @@ class FieldComponent(ComponentBase):
     def z_end(self, value):
         self.z_end_rel_cut = as_parameter(value) - self.z
 
-    def axial_derivative(self, n: int, z: torch.Tensor | float) -> dict:
-        """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
-        the profile), tapered at the ends. The field's own coordinate is measured from the lens
-        centre."""
-        zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
-        half = float(self.field.half_extent)
-        width = self.taper * half
-        if width == 0 or bool((zeta.detach().abs() <= half - width).all()):
-            return self.field.derivative(n, zeta)  # all in the core: the window is 1
-        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
-        t = (half - zeta.abs()) / width
-        slope = -torch.sign(zeta) / width  # dt/dzeta
-        window = [smoothstep(m, t) * slope**m for m in range(n + 1)]
-        parts = [self.field.derivative(k, zeta) for k in range(n + 1)]
-        return {
-            kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
-            for kind in parts[0]
-        }
-
     def config(self):
         raise NotImplementedError("config() for field components is not implemented yet")
 
 
-class FieldLens(FieldComponent):
+class RoundFieldLens(FieldComponent):
     """A round lens defined by its axial field (magnetic or electrostatic)."""
+
+    is_field = "axial"
 
     @classmethod
     def glaser(cls, B0: float, a: float, *, z: float, extent: float = 10.0, **kwargs) -> Self:
@@ -213,6 +194,25 @@ class FieldLens(FieldComponent):
             **kwargs,
         )
 
+    def axial_derivative(self, n: int, z: torch.Tensor | float) -> dict:
+        """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
+        the profile), tapered at the ends. The field's own coordinate is measured from the lens
+        centre."""
+        zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
+        half = float(self.field.half_extent)
+        width = self.taper * half
+        if width == 0 or bool((zeta.detach().abs() <= half - width).all()):
+            return self.field.derivative(n, zeta)  # all in the core: the window is 1
+        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
+        t = (half - zeta.abs()) / width
+        slope = -torch.sign(zeta) / width  # dt/dzeta
+        window = [smoothstep(m, t) * slope**m for m in range(n + 1)]
+        parts = [self.field.derivative(k, zeta) for k in range(n + 1)]
+        return {
+            kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
+            for kind in parts[0]
+        }
+        
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """Constructs local transfer map from the for principal rays.
         order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
@@ -224,4 +224,42 @@ class FieldLens(FieldComponent):
 
         return span_transfer_map(
             FieldSpan.of(self), order=order, voltage=voltage, r_interest=self.r_interest
+        )
+
+class FieldLens(FieldComponent):
+    """A lens defined by its 3D field (magnetic and/or electrostatic)."""
+    is_field="3D"
+
+    def __init__(self, field: AxialField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
+        super().__init__(field, z=z, taper=taper, **kwargs)
+        if self.field.grid[2][-1] != -self.field.origin[2]:
+            self.z_end_rel_cut=self.field.grid[2][-1]
+            self.z_start_rel_cut=self.field.grid[2][0]
+        
+    @classmethod
+    def from_3D_samples(
+        cls,
+        E: torch.Tensor,
+        B: torch.Tensor,
+        origin: tuple[float, float, float],
+        spacing: tuple[float, float, float],
+        z: float,
+        B_kwargs: dict = {},
+        **kwargs
+    ) -> Self:
+        return cls(FieldMap3D(E,B,origin,spacing,**B_kwargs),z=z,**kwargs)
+
+    def evaluate(self, x: torch.Tensor | float, y: torch.Tensor | float, z: torch.Tensor | float, voltage: float = 0) -> dict:
+        return self.field.evaluate(x, y, z-self.z, voltage=voltage)
+
+    def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
+        """Constructs local transfer map from the for principal rays.
+        order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
+
+        Higher order transfer maps may benefit from adjusting r in order to
+        asses around a relevant order of magnitude and prevent blow up."""
+        from em_ray_tracer.solvers.ode import field3d_transfer_map
+
+        return field3d_transfer_map(
+            self, order=order, voltage=voltage, r_interest=self.r_interest
         )

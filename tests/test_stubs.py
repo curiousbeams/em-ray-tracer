@@ -12,7 +12,7 @@ import math
 import pytest
 import torch
 
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.components.thin import Plane, Quadrupole, Multipole
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.fields import GlaserField, LaplaceExpansion
@@ -59,7 +59,7 @@ def test_paraxial_glaser_matches_closed_form():
     # ends of the untapered core: the closed form is the pure Glaser field, the tracer's tapers
     # to zero beyond the core. Rays may start inside the field.
     z_offset = 1.0
-    lens = FieldLens.glaser(**GLASER, z=z_offset)
+    lens = RoundFieldLens.glaser(**GLASER, z=z_offset)
     core = (1 - lens.taper) * lens.field.half_extent  # the profile is pure Glaser within it
     z0, z1 = z_offset - core, z_offset + core
     system = OpticalSystem.from_components(lens, Plane(z=z1, name="out"))
@@ -83,7 +83,7 @@ def test_paraxial_glaser_matches_closed_form():
 def test_weak_glaser_lens_approaches_thin_lens_power():
     # 1/f -> eta^2 B0^2 pi a / (8 phi_hat) as B0 -> 0
     a, B0 = 0.0075, 1e-3
-    lens = FieldLens.glaser(B0=B0, a=a, z=0.0)
+    lens = RoundFieldLens.glaser(B0=B0, a=a, z=0.0)
     system = OpticalSystem.from_components(lens)
     expected = ETA**2 * B0**2 * math.pi * a / (8 * relativistic_potential(VOLTAGE))
     focal = system.focal_length(voltage=VOLTAGE)
@@ -91,7 +91,7 @@ def test_weak_glaser_lens_approaches_thin_lens_power():
 
 
 def test_thick_lens_matrix_matches_ode_trace():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     system = OpticalSystem.from_components(lens, Plane(z=0.1, name="out"))
     rays = Rays.from_cone(1e-1, z=float(lens.z_start), voltage=VOLTAGE)
     tm = TransferMatrixSolver(order=3, r_interest=1e-9).trace(system, rays).final.state

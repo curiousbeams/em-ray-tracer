@@ -53,6 +53,7 @@ class FieldSpan:
     z0: torch.Tensor
     z1: torch.Tensor
     components: tuple[ComponentBase, ...]
+    is_field = "axial"
 
     @classmethod
     def of(cls, component: ComponentBase) -> Self:
@@ -237,7 +238,7 @@ class OpticalSystem(nn.Module, OptimizerMixin):
             c0, c1 = _value(c.z_start), _value(c.z_end)
             if c1 < lo - _TOL or c0 > hi + _TOL:
                 continue
-            if c.is_field:
+            if c.is_field=="axial":
                 if c1 <= lo + _TOL or c0 >= hi - _TOL:
                     continue  # touches the span at one end only
                 if c0 < lo - _TOL:

@@ -4,7 +4,7 @@
 
 import torch
 
-from em_ray_tracer import FieldLens, ODESolver, OpticalSystem, Plane, Rays
+from em_ray_tracer import RoundFieldLens, ODESolver, OpticalSystem, Plane, Rays
 
 volt = 3e3
 GLASER=dict(B0=1,a=0.03)
@@ -13,7 +13,7 @@ GLASER=dict(B0=1,a=0.03)
 
 def test_order1_equals_paraxial():
     """checks wether paraxial and non-paraxial roughly agree with eachother"""
-    lens=FieldLens.glaser(**GLASER,z=0)
+    lens=RoundFieldLens.glaser(**GLASER,z=0)
     
     system=OpticalSystem.from_components(lens,Plane(z=float(lens.z_end),name="out"))
     rays=Rays.from_state(torch.tensor([[1e-3,0,0,0],[0,1e-3,0,0],[0,0,1e-3,0],[0,0,0,1e-3]]),lens.z_start,voltage=volt)

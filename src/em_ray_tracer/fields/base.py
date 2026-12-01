@@ -39,6 +39,6 @@ class Field3D(nn.Module, ABC):
 
     @abstractmethod
     def evaluate(
-        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor
+        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,*, voltage: float = 0
     ) -> tuple[torch.Tensor, torch.Tensor,torch.Tensor|None]:
         """Return ``(E, B, phi)``, each shaped ``(*x.shape, 3)``."""

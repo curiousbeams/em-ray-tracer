@@ -13,6 +13,7 @@ from typing import Self
 import torch
 
 from em_ray_tracer.components.base import ComponentBase
+from em_ray_tracer.components.field_lenses import FieldLens
 from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
 from em_ray_tracer.fields.expansion import LaplaceExpansion
 from em_ray_tracer.rays import STATE_DIM, XP, YP, Rays, X, Y
@@ -65,7 +66,7 @@ class EquationsOfMotion(ABC):
     """
 
     @abstractmethod
-    def bind(self, span: FieldSpan, voltage: float): ...
+    def bind(self, field_component: FieldSpan, voltage: float): ...
 
     def __call__(self, z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         return self.f(z, state)
@@ -103,7 +104,7 @@ class ParaxialEquations(EquationsOfMotion):
         Deliberately not under torch.no_grad(): the graph back to the field values is kept.
         Works for a 0-d z (on-the-fly) and for a whole grid (table build).
         """
-        span: FieldSpan = self.span
+        span: FieldSpan = self.field_component
         zero = torch.zeros_like(z)
         b = db = dphi = d2phi = zero
         phi = self.voltage + zero
@@ -132,8 +133,8 @@ class ParaxialEquations(EquationsOfMotion):
             return self.table.at(z)
         return self.coefficients(torch.as_tensor(z, dtype=DTYPE))  # fallback: on the fly
 
-    def bind(self, span: FieldSpan, voltage: float):
-        self.span, self.voltage, self.table = span, voltage, None
+    def bind(self, field_component: FieldSpan, voltage: float):
+        self.field_component, self.voltage, self.table = field_component, voltage, None
 
         def f(z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
             S, dS, D, L = self._row(z).unbind(-1)
@@ -149,8 +150,8 @@ class ParaxialEquations(EquationsOfMotion):
 
     def pre_calc(self, n_steps: int) -> None:
         """Tabulate the coefficients on z_start + k*step/2, k = 0 .. 2*n_steps, for fixed-step RK4."""
-        z_start = self.span.z0
-        z_end = self.span.z1
+        z_start = self.field_component.z0
+        z_end = self.field_component.z1
         step = (z_end - z_start) / n_steps
         grid = z_start + (step / 2) * torch.arange(2 * n_steps + 1, dtype=DTYPE)
         self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
@@ -161,7 +162,7 @@ class NonParaxialEquations(EquationsOfMotion):
     ``expansion_order``.
 
     Port ``equationsOfMotion`` from the em-widgets kit (kit/nonparaxial.js). That version
-    leaves out the kinematic factor rho = sqrt(1 + x'^2 + y'^2), which contributes third-order
+    leaves out the kinematic factor w = sqrt(1 + x'^2 + y'^2), which contributes third-order
     terms of its own. Decide explicitly whether to keep it: truncating the field and
     linearizing the kinematics are separate approximations.
     """
@@ -174,17 +175,23 @@ class NonParaxialEquations(EquationsOfMotion):
         self.expansion_order = expansion_order
         self.f: RHS | None = None
 
-    def bind(self, span: FieldSpan, voltage: float):
+    def bind(self, field_component: FieldSpan|FieldLens, voltage: float):
         # the expansion of the summed profiles, in lab z; it lives here, not on a component
-        self.span = span
-        self.laplace = LaplaceExpansion(span, order=self.expansion_order)
+        self.field_component = field_component
+        match field_component.is_field:
+            case "axial":
+                self.field = LaplaceExpansion(field_component, order=self.expansion_order)
+            case "3D":
+                self.field=field_component
+            case _:
+                raise TypeError(f"type of field component is unknown, got {field_component.is_field}")
 
         def f(z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
             x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
 
             w = torch.sqrt(1 + xp**2 + yp**2)
 
-            E, B, p = self.laplace.evaluate(x, y, z, voltage=voltage)
+            E, B, p = self.field.evaluate(x, y, z, voltage=voltage)
 
             e_x = E[..., 0]
             e_y = E[..., 1]
@@ -210,7 +217,7 @@ class NonParaxialEquations(EquationsOfMotion):
         self.f = f
 
     def pre_calc(self, n_steps: int):
-        self.laplace.pre_calc(self.span.z0, self.span.z1, n_steps=n_steps)
+        self.field.pre_calc(self.field_component.z0, self.field_component.z1, n_steps=n_steps)
 
 
 class ODESolver(SolverBase):
@@ -233,8 +240,10 @@ class ODESolver(SolverBase):
     def propagate(
         self, component: ComponentBase, rays: Rays, snapshots: list[Rays] | None = None
     ) -> tuple[Rays, TransferMap | None, list[Rays] | None]:
-        if component.is_field:  # on its own, outside a schedule
+        if component.is_field == "axial":  # on its own, outside a schedule
             return self.cross(FieldSpan.of(component), rays, snapshots=snapshots)
+        elif component.is_field == "3D":
+            return self.single_3D(component,rays,snapshots=snapshots)
         current = component.apply(rays)
         if snapshots is not None:
             snapshots.append(current)
@@ -257,6 +266,31 @@ class ODESolver(SolverBase):
                 state = rays.state
                 if length > 0:  # a zero-length span (touching breakpoints) evaluates on the fly
                     f.pre_calc(n_steps=n)
+                for i in range(n):
+                    state = rk4_step(f, z0 + i * h, state, h)
+                    if snapshots is not None:
+                        snapshots.append(rays.replace(state=state, z=z0 + (i + 1) * h))
+            case _:
+                raise NotImplementedError(f"{type(self.integrator).__name__} integration")
+        return rays.replace(state=state, z=z1), None, snapshots
+
+    def single_3D(
+        self, lens: FieldLens, rays: Rays, snapshots: list[Rays] | None = None
+    ) -> tuple[Rays, None, list[Rays] | None]:
+        """Integrate through the superposed fields of ``span``, from ``span.z0`` to ``span.z1``."""
+        if rays.voltage is None:
+            raise ValueError("Field components need the beam energy: set Rays(voltage=...)")
+        if isinstance(self.equations,ParaxialEquations):
+            raise ValueError("Paraxial equations can't be used for 3D field, switch to non-paraxial")
+        self.equations.bind(lens, rays.voltage)
+        f = self.equations
+        z0, z1 = lens.z_start, lens.z_end
+        match self.integrator:
+            case IntegratorParams.RK4(dz=dz):
+                length = float((z1 - z0).detach())
+                n = max(1, math.ceil(length / dz))
+                h = (z1 - z0) / n
+                state = rays.state
                 for i in range(n):
                     state = rk4_step(f, z0 + i * h, state, h)
                     if snapshots is not None:
@@ -290,5 +324,20 @@ def span_transfer_map(
     else:
         solver = ODESolver.nonparaxial(expansion_order=order)
     out_rays = solver.cross(span, principal)[0].state
+    out_states = torch.cat([out_rays[:, :STATE_DIM] / scale, torch.zeros(STATE_DIM).unsqueeze(0)])
+    return TransferMap.from_affine(out_states.mT, torch.zeros(5))
+
+def field3d_transfer_map(
+    fc: FieldLens, order: int = 1, voltage: float | None = None, r_interest: float | None = None
+) -> TransferMap:
+    """The map across ``span`` from its principal rays, traced through the superposed fields.
+
+    Order 1 traces them with the paraxial equations, higher orders with the non-paraxial ones
+    (all with RK4). ``r_interest`` scales the principal rays to a ray height of interest.
+    """
+    principal = Rays.principal(z=float(fc.z_start), voltage=voltage, r_interest=r_interest)
+    scale = 1 if r_interest is None else r_interest
+    solver = ODESolver.nonparaxial(expansion_order=order)
+    out_rays = solver.single_3D(fc, principal)[0].state
     out_states = torch.cat([out_rays[:, :STATE_DIM] / scale, torch.zeros(STATE_DIM).unsqueeze(0)])
     return TransferMap.from_affine(out_states.mT, torch.zeros(5))

@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.constants import DTYPE
 
 # --- General setup ---
@@ -24,13 +24,13 @@ def schiske_profile(k, a, voltage):
     return phi
 
 # --- initial calculation ---
-glaser=FieldLens.glaser(**GLASER,z=z0)
+glaser=RoundFieldLens.glaser(**GLASER,z=z0)
 b=glaser_profile(**GLASER)
-b_analyt=FieldLens.from_axial_analytical(axial=b,fieldkind="magnetic",z=z0,half_extent=10*4e-3)
+b_analyt=RoundFieldLens.from_axial_analytical(axial=b,fieldkind="magnetic",z=z0,half_extent=10*4e-3)
 
-schiske=FieldLens.schiske(**SCHISKE,z=z0)
+schiske=RoundFieldLens.schiske(**SCHISKE,z=z0)
 phi=schiske_profile(**SCHISKE)
-phi_analyt=FieldLens.from_axial_analytical(axial=phi,fieldkind="electrostatic",z=z0,half_extent=10*4e-3)
+phi_analyt=RoundFieldLens.from_axial_analytical(axial=phi,fieldkind="electrostatic",z=z0,half_extent=10*4e-3)
 
 
 @pytest.mark.parametrize("order",ORDERS)

@@ -108,15 +108,46 @@ class FieldMap3D(Field3D):
         B: torch.Tensor | None,
         origin: tuple[float, float, float],
         spacing: tuple[float, float, float],
+        **B_kwargs
     ):
         super().__init__()
-        self.register_buffer("E", None if E is None else torch.as_tensor(E, dtype=DTYPE))
-        self.register_buffer("B", None if B is None else torch.as_tensor(B, dtype=DTYPE))
+        if E is None and B is None:
+            raise ValueError("need E and/or B in the .npz")
+        elif E is None:
+            self.register_buffer("B", torch.as_tensor(B,dtype=DTYPE))
+            self.register_buffer("E",torch.zeros_like(self.B))
+        elif B is None:
+            self.register_buffer("E", torch.as_tensor(E,dtype=DTYPE))
+            self.register_buffer("B",torch.zeros_like(self.E))
+        else:
+            self.register_buffer("E", torch.as_tensor(E,dtype=DTYPE))
+            self.register_buffer("B", torch.as_tensor(B,dtype=DTYPE))
+
+
+
         self.origin = origin
         self.spacing = spacing
+        self.splined = None
+        self.B_kwargs = B_kwargs 
+
+        if self.E.shape != self.B.shape:
+            raise ValueError("E must have same shape as B")
+
+        nx ,ny ,nz ,_= self.E.shape
+        grid: list[int]=[nx,ny,nz]
+                
+        origin=torch.as_tensor(self.origin,dtype=DTYPE)
+        spacing=torch.as_tensor(self.spacing,dtype=DTYPE)
+                
+        for i,n in enumerate(grid):
+            grid[i]=origin[i]+spacing[i]*torch.arange(n,dtype=DTYPE)
+        self.grid=grid
+        self.half_extent=torch.as_tensor(0.5*(nz-1)*spacing[2],dtype=DTYPE)
+
+
 
     @classmethod
-    def from_npz(cls, path: str) -> Self:
+    def from_npz(cls, path: str,**B_kwargs) -> Self:
         """An ``.npz`` with arrays ``E`` and/or ``B`` of shape (nx, ny, nz, 3), plus ``origin``
         and ``spacing``."""
         data = np.load(path)
@@ -125,9 +156,77 @@ class FieldMap3D(Field3D):
             B=data.get("B"),
             origin=tuple(data["origin"]),
             spacing=tuple(data["spacing"]),
+            **B_kwargs
         )
 
+    def setup(self):
+        phi=_efield_to_potential_fft(self.E,self.spacing)
+        self.register_buffer("Phi",phi)
+        B_kwargs=self.B_kwargs
+        B_kwargs.setdefault("order",7)
+        B_kwargs.setdefault("interpolate", True)
+
+        fieldvalues=torch.cat([self.E, self.B, phi.unsqueeze(dim=-1)],dim=-1).to(DTYPE)
+        self.splined=b_spline(self.grid,field_values=fieldvalues,**B_kwargs)
+
+    
     def evaluate(
-        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        raise NotImplementedError("FieldMap3D.evaluate: interpolate with F.grid_sample")
+        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,*, voltage: float = 0, n: tuple[int,...]|int = 0
+    ) -> tuple[torch.Tensor, torch.Tensor,torch.Tensor]:
+        if self.splined is None:
+            self.setup()
+        field_val : torch.Tensor = self.splined(n,z0=torch.stack(torch.broadcast_tensors(x,y,z),dim=-1))
+        E, B, Phi= torch.split(field_val,split_size_or_sections=[3,3,1],dim=-1)
+        return (E,B,Phi.squeeze(dim=-1) + voltage) #same output shape as laplace
+        
+        
+
+
+def _efield_to_potential_fft(E,spacing):
+    """
+    Reconstructs 2D Potential Phi from E-field on a uniform grid using FFT.
+    E = grad(Phi)
+    """
+    nx,ny,nz,_ = E.shape
+    dx,dy,dz=spacing
+    
+    # 1. Compute the divergence of the E-field: div(E) = dEx/dx + dEy/dy
+    # We use central differences for the divergence
+    dEx_dx=torch.zeros_like(E)[...,0]
+    dEy_dy=torch.zeros_like(E)[...,1]
+    dEz_dz=torch.zeros_like(E)[...,2]
+    
+    dEx_dx[1:-1,:,:] = (E[2:,:,:,0] - E[:-2,:,:,0]) / (2 * dx)
+    dEy_dy[:,1:-1,:] = (E[:,2:,:,1] - E[:,:-2,:,1]) / (2 * dy)
+    dEz_dz[:,:,1:-1] = (E[:,:,2:,2] - E[:,:,:-2,2]) / (2 * dz)
+            
+    
+    # Poisson equation: laplacian(Phi) = div(E)
+    rho = dEx_dx + dEy_dy + dEz_dz
+    px,py,pz=nx//2, ny//2, nz//2
+    pad=(pz,pz,py,py,px,px)
+    rho_p=torch.nn.functional.pad(rho,pad)
+    Nx,Ny,Nz=rho_p.shape
+    
+    # Transform to frequency domain
+    rho_fft = torch.fft.rfftn(rho_p)
+    # Create frequency coordinates
+    kx = 2 * torch.pi * torch.fft.fftfreq(Nx, d=dx,dtype=DTYPE)
+    ky = 2 * torch.pi * torch.fft.fftfreq(Ny, d=dy,dtype=DTYPE)
+    kz = 2 * torch.pi * torch.fft.rfftfreq(Nz, d=dz,dtype=DTYPE)
+    KX, KY, KZ = torch.meshgrid(kx,ky,kz, indexing='ij')
+    
+    # Laplacian operator in Fourier space is -(kx^2 + ky^2)
+    denom = -(KX**2 + KY**2 + KZ**2)
+    denom[0, 0, 0] = 1.0  # Prevent division by zero at the DC component
+    
+    # Solve in Fourier domain: Phi_fft = rho_fft / laplacian_fft
+    Phi_fft = rho_fft / denom
+    Phi_fft[0,0,0]=0.0
+    
+    # 5. Transform back to spatial domain
+    Phi = torch.fft.irfftn(Phi_fft, s=rho_p.shape)
+    Phi=Phi[px:px + nx, py:py + ny, pz:pz + nz]
+    Phi -= Phi[:,:,0].mean()
+    return Phi
+

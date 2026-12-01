@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from em_ray_tracer import FieldLens, ODESolver, OpticalSystem, Plane, Rays
+from em_ray_tracer import RoundFieldLens, ODESolver, OpticalSystem, Plane, Rays
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.fields.taper import SMOOTHNESS, smoothstep
 from em_ray_tracer.solvers.params import IntegratorParams
@@ -38,7 +38,7 @@ def test_window_derivatives_match_autograd_everywhere():
 
 @pytest.mark.parametrize("n", range(1, 8))
 def test_tapered_derivatives_match_autograd(n):
-    lens = FieldLens.glaser(**GLASER, z=0.01)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.01)
     z = torch.linspace(0.01 + 0.02, 0.01 + 0.0399, 23, dtype=DTYPE, requires_grad=True)
     expected = lens.axial_derivative(0, z)["magnetic"]
     for _ in range(n):
@@ -49,7 +49,7 @@ def test_tapered_derivatives_match_autograd(n):
 
 
 def test_profile_is_untouched_in_the_core_and_zero_at_the_extent():
-    lens = FieldLens.glaser(**GLASER, z=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     core = (1 - lens.taper) * lens.field.half_extent
     z = torch.linspace(-core, core, 101, dtype=DTYPE)
     torch.testing.assert_close(
@@ -70,7 +70,7 @@ def test_profile_is_untouched_in_the_core_and_zero_at_the_extent():
 def test_rays_from_the_axis_leave_a_lens_without_angular_momentum(taper, meridional, order):
     """A ray from a point on the axis has no angular momentum about it, so once it is back in
     field-free space, x y' - y x' = 0. A field cut off at 1% of its peak breaks that."""
-    lens = FieldLens.glaser(**GLASER, z=0.0, taper=taper)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0, taper=taper)
     system = OpticalSystem.from_components(lens, Plane(z=0.06, name="out"))
     rays = Rays.from_state(torch.tensor([[0, 1e-3, 0, 0]], dtype=DTYPE), z=-0.06, voltage=VOLTAGE)
     solver = ODESolver.paraxial(RK4) if order is None else ODESolver.nonparaxial(order, RK4)
@@ -90,7 +90,7 @@ def test_rays_from_the_axis_leave_a_lens_without_angular_momentum(taper, meridio
 
 
 def test_larmor_angle_matches_the_closed_form():
-    lens = FieldLens.glaser(**GLASER, z=0.0, taper=0.0)
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0, taper=0.0)
     s = ETA / math.sqrt(relativistic_potential(VOLTAGE))
     a, b0 = GLASER["a"], GLASER["B0"]
     expected = s * b0 * a / 2 * (math.atan(10) - math.atan(-10))
@@ -101,7 +101,7 @@ def test_larmor_angle_matches_the_closed_form():
 def test_larmor_angle_ignores_thin_elements_and_is_not_wrapped():
     """Thin elements inside and between fields split the spans but add no rotation; a strong
     lens turns the image past pi, and the angle keeps it."""
-    lenses = [FieldLens.glaser(B0=0.4, a=4e-3, z=z) for z in (0.0, 0.05)]
+    lenses = [RoundFieldLens.glaser(B0=0.4, a=4e-3, z=z) for z in (0.0, 0.05)]
     bare = OpticalSystem.from_components(*lenses)
     planes = [Plane(z=z, name=f"P{i}") for i, z in enumerate((-0.01, 0.0, 0.02, 0.025, 0.051))]
     busy = OpticalSystem.from_components(*lenses, *planes)
@@ -112,7 +112,7 @@ def test_larmor_angle_ignores_thin_elements_and_is_not_wrapped():
 
 
 def test_larmor_angle_is_the_image_rotation_of_a_traced_ray():
-    lenses = [FieldLens.glaser(B0=0.4, a=4e-3, z=z) for z in (0.0, 0.05)]
+    lenses = [RoundFieldLens.glaser(B0=0.4, a=4e-3, z=z) for z in (0.0, 0.05)]
     system = OpticalSystem.from_components(*lenses, Plane(z=0.09, name="out"))
     ray = Rays.from_state(torch.tensor([[0, 1e-5, 0, 0]], dtype=DTYPE), z=-0.04, voltage=VOLTAGE)
     out = ODESolver.paraxial(RK4).trace(system, ray).planes["out"]

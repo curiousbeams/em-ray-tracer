@@ -19,7 +19,7 @@ from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30, trace_
 FACTOR_A = 60
 B0 = 1.0  # T
 A = 1e-3  # m, half width of the bell
-ZC = FACTOR_A * A  # m, lens centre (FieldLens.glaser(z=...))
+ZC = FACTOR_A * A  # m, lens centre (RoundFieldLens.glaser(z=...))
 VOLTAGE = 1e4  # V
 Z_OBJECT = (
     ZC - FACTOR_A * A
@@ -70,14 +70,14 @@ def test_reference_is_positive_and_consistent():
 def _model(order: int, z_img=None):
     # pytest.importorskip("em_ray_tracer")   # only the package tests skip, not the reference checks
     # ADJUST these imports to your package layout.
-    from em_ray_tracer.components.field_lenses import FieldLens
+    from em_ray_tracer.components.field_lenses import RoundFieldLens
     from em_ray_tracer.rays import Rays
     from em_ray_tracer.solvers.base import SolverBase
     from em_ray_tracer.solvers.params import IntegratorParams, SolverParams
     from em_ray_tracer.system import OpticalSystem
     from em_ray_tracer.tracer import RayTracer
 
-    glaser = FieldLens.glaser(B0=B0, a=A, z=ZC, extent=FACTOR_A)
+    glaser = RoundFieldLens.glaser(B0=B0, a=A, z=ZC, extent=FACTOR_A)
     if z_img:
         glaser.z_end_rel_cut = z_img - ZC
     system = OpticalSystem.from_components(glaser)

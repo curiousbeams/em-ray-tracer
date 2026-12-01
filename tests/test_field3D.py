@@ -1,0 +1,323 @@
+"""Tests for the 3D field setup: b_spline (3-D), FieldMap3D, FieldLens and 3D tracing.
+
+Conventions these tests assume (change the test if you decide otherwise):
+- E is the physical field in V/m, so E = grad(Phi).
+- Phi is the potential relative to the field-free surroundings (added to the beam voltage).
+- The map's ``origin`` is relative to the lens centre; ``FieldLens.evaluate`` takes lab z.
+- ``FieldLens.evaluate`` accepts the keywords x, y, z, n and returns (E, B, Phi).
+- ``evaluate`` returns shapes (m, 3), (m, 3), (m,).
+"""
+
+import math
+
+import numpy as np
+import pytest
+import torch
+
+from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, ThinLens
+from em_ray_tracer.components.field_lenses import FieldLens, RoundFieldLens
+from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
+from em_ray_tracer.fields.sampled import FieldMap3D, _efield_to_potential_fft
+from em_ray_tracer.interpolation import b_spline
+from em_ray_tracer.solvers.params import IntegratorParams
+
+SIGMA = 2e-3  # m, width of the Gaussian potential
+V0 = 10.0  # V, its peak; small against VOLTAGE
+VOLTAGE = 1e4  # V
+HALF = 6 * SIGMA  # m, box half-width; the Gaussian is ~1e-8 of its peak there
+
+
+# --------------------------------------------------------------------------- helpers
+def make_axes(half, shape):
+    return [torch.linspace(-h, h, n, dtype=DTYPE) for h, n in zip(half, shape)]
+
+
+def grid_args(axes):
+    origin = tuple(float(a[0]) for a in axes)
+    spacing = tuple(float(a[1] - a[0]) for a in axes)
+    return origin, spacing
+
+
+def gaussian(x, y, z, centre=(0.0, 0.0, 0.0)):
+    """Potential V and field E = -grad V of a Gaussian bump."""
+    d = torch.stack([x - centre[0], y - centre[1], z - centre[2]], dim=-1)
+    V = V0 * torch.exp(-(d**2).sum(-1) / (2 * SIGMA**2))
+    E = -d / SIGMA**2 * V[..., None]
+    return V, E
+
+
+def uniform_map(Bz=0.0, half=(5e-3, 5e-3, 2e-2), shape=(13, 13, 13)):
+    axes = make_axes(half, shape)
+    origin, spacing = grid_args(axes)
+    E = torch.zeros(*shape, 3, dtype=DTYPE)
+    B = torch.zeros(*shape, 3, dtype=DTYPE)
+    B[..., 2] = Bz
+    return E, B, origin, spacing
+
+
+def points(m=40, half=2 * SIGMA, seed=0):
+    gen = torch.Generator().manual_seed(seed)
+    p = (2 * torch.rand(m, 3, generator=gen, dtype=DTYPE) - 1) * half
+    return p.unbind(-1)
+
+
+# Off-centre bump and a different size per axis, so swapped axes show up.
+CENTRE = (0.5 * SIGMA, -0.3 * SIGMA, 0.2 * SIGMA)
+SHAPE = (49, 57, 61)
+
+
+@pytest.fixture(scope="module")
+def gaussian_data():
+    axes = make_axes((HALF,) * 3, SHAPE)
+    origin, spacing = grid_args(axes)
+    X, Y, Z = torch.meshgrid(*axes, indexing="ij")
+    V, E = gaussian(X, Y, Z, CENTRE)
+    return E, V, origin, spacing
+
+
+@pytest.fixture(scope="module")
+def gaussian_map(gaussian_data):
+    E, _, origin, spacing = gaussian_data
+    return FieldMap3D(E, None, origin, spacing)
+
+
+# --------------------------------------------------------------------------- b_spline 3-D
+def poly(x, y, z):
+    return torch.stack([x**2 * y + y * z**3, 1 + x - 2 * y + 3 * z * x], dim=-1)
+
+
+@pytest.fixture(scope="module")
+def poly_spline():
+    axes = make_axes((1.0,) * 3, (13, 15, 17))
+    return b_spline(axes, poly(*torch.meshgrid(*axes, indexing="ij")))
+
+
+@pytest.mark.parametrize(
+    "n, expected",
+    [
+        (0, poly),
+        ((1, 0, 0), lambda x, y, z: torch.stack([2 * x * y, 1 + 3 * z], -1)),
+        ((0, 1, 0), lambda x, y, z: torch.stack([x**2 + z**3, -2 * torch.ones_like(x)], -1)),
+        (
+            (1, 0, 1),
+            lambda x, y, z: torch.stack([torch.zeros_like(x), 3 * torch.ones_like(x)], -1),
+        ),
+    ],
+    ids=["value", "dx", "dy", "dxdz"],
+)
+def test_spline_reproduces_polynomial_and_derivatives(poly_spline, n, expected):
+    x, y, z = points(half=0.9)
+    got = poly_spline(n, torch.stack([x, y, z], dim=-1))
+    torch.testing.assert_close(got, expected(x, y, z), rtol=1e-8, atol=1e-8)
+
+
+def test_spline_rejects_int_derivative_and_outside_points(poly_spline):
+    with pytest.raises(ValueError):
+        poly_spline(1, torch.zeros(3, dtype=DTYPE))
+    with pytest.raises(ValueError):
+        poly_spline(0, torch.tensor([2.0, 0.0, 0.0], dtype=DTYPE))
+
+
+# --------------------------------------------------------------------------- FFT potential
+def test_fft_potential_sign_and_shape(gaussian_data):
+    E, V, _, spacing = gaussian_data
+    phi = _efield_to_potential_fft(E, torch.tensor(spacing, dtype=DTYPE))
+    assert phi.shape == V.shape
+    # the constant offset is arbitrary here, so compare relative to a corner
+    torch.testing.assert_close(phi - phi[0, 0, 0], V, rtol=0, atol=3e-2 * V0)
+
+
+# --------------------------------------------------------------------------- FieldMap3D
+@pytest.mark.parametrize("missing", ["E", "B"])
+def test_missing_field_is_filled_with_zeros(missing):
+    E, B, origin, spacing = uniform_map(Bz=0.1)
+    kwargs = dict(E=E, B=B)
+    kwargs[missing] = None
+    field = FieldMap3D(**kwargs, origin=origin, spacing=spacing)
+    filled = getattr(field, missing)
+    assert filled.shape == E.shape
+    assert filled.abs().max() == 0
+
+
+def test_numpy_input_with_one_field_missing():
+    _, B, origin, spacing = uniform_map(Bz=0.1)
+    field = FieldMap3D(None, B.numpy(), origin, spacing)
+    assert field.E.shape == field.B.shape
+
+
+def test_no_fields_or_mismatched_shapes_raise():
+    E, B, origin, spacing = uniform_map()
+    with pytest.raises(ValueError):
+        FieldMap3D(None, None, origin, spacing)
+    with pytest.raises(ValueError):
+        FieldMap3D(E, B[:-1], origin, spacing)
+
+
+def test_from_npz(tmp_path):
+    E, B, origin, spacing = uniform_map(Bz=0.1)
+    path = tmp_path / "map.npz"
+    np.savez(path, B=B.numpy(), origin=np.array(origin), spacing=np.array(spacing))
+    field = FieldMap3D.from_npz(str(path))
+    torch.testing.assert_close(field.B, B)
+    assert field.E.abs().max() == 0
+
+
+def test_evaluate_shapes_and_values(gaussian_map):
+    x, y, z = points()
+    E, B, phi = gaussian_map.evaluate(x, y, z)
+    assert E.shape == (len(x), 3)
+    assert B.shape == (len(x), 3)
+    assert phi.shape == (len(x),)
+    _, E_exact = gaussian(x, y, z, CENTRE)
+    scale = float(E_exact.abs().max())
+    torch.testing.assert_close(E, E_exact, rtol=0, atol=2e-2 * scale)
+    assert B.abs().max() == 0
+
+
+def test_potential_values(gaussian_map):
+    x, y, z = points()
+    # the last point is far from the bump, where Phi must be zero
+    far = torch.tensor([-0.9 * HALF], dtype=DTYPE)
+    x, y, z = (torch.cat([c, far]) for c in (x, y, z))
+    phi = gaussian_map.evaluate(x, y, z)[2]
+    V, _ = gaussian(x, y, z, CENTRE)
+    torch.testing.assert_close(phi - phi[-1], V - V[-1], rtol=0, atol=3e-2 * V0)
+
+
+def test_potential_is_zero_in_field_free_region(gaussian_map):
+    corner = torch.tensor([-0.9 * HALF], dtype=DTYPE)
+    phi = gaussian_map.evaluate(corner, corner, corner)[2]
+    assert float(phi.abs().max()) < 1e-2 * V0
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2], ids=["x", "y", "z"])
+def test_gradient_of_phi_is_E(gaussian_map, axis):
+    x, y, z = points()
+    n = tuple(int(i == axis) for i in range(3))
+    E = gaussian_map.evaluate(x, y, z)[0]
+    dphi = gaussian_map.evaluate(x, y, z, n=n)[2]
+    scale = float(E.abs().max())
+    torch.testing.assert_close(dphi, E[:, axis], rtol=0, atol=3e-2 * scale)
+
+
+# --------------------------------------------------------------------------- FieldLens
+def test_is_field_values():
+    assert FieldLens.is_field == "3D"
+    assert RoundFieldLens.is_field == "axial"
+    assert Plane.is_field is False
+    assert ThinLens.is_field is False
+
+
+def test_lens_extent_follows_the_grid():
+    E, B, origin, spacing = uniform_map()
+    lens = FieldLens.from_3D_samples(E, B, origin, spacing, z=0.05)
+    assert float(lens.z_start) == pytest.approx(0.05 - 2e-2)
+    assert float(lens.z_end) == pytest.approx(0.05 + 2e-2)
+
+
+def test_B_kwargs_is_optional():
+    E, B, origin, spacing = uniform_map()
+    FieldLens.from_3D_samples(E, B, origin, spacing, z=0.0)
+
+
+def test_lens_evaluates_in_lab_z(gaussian_data):
+    E, _, origin, spacing = gaussian_data
+    lens = FieldLens.from_3D_samples(E, None, origin, spacing, z=0.05)
+    x, y, z = points()
+    got = lens.evaluate(x=x, y=y, z=z + 0.05)[0]
+    expected = lens.field.evaluate(x, y, z)[0]
+    torch.testing.assert_close(got, expected, rtol=1e-9, atol=1e-6)
+
+
+# --------------------------------------------------------------------------- tracing
+def solver(dz):
+    return ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=dz))
+
+
+def make_lens(data, z=0.05, **spline):
+    E, B, origin, spacing = data
+    return FieldLens.from_3D_samples(
+        E, B, origin, spacing, z=z, B_kwargs={**spline}
+    )
+
+
+def rays_at_start(lens, state):
+    return Rays.from_state(
+        torch.tensor(state, dtype=DTYPE), z=float(lens.z_start), voltage=VOLTAGE
+    )
+
+
+STATE = [[1e-4, 0.0, 0.0, 0.0], [0.0, 0.05, 1e-4, 0.0]]
+
+
+def test_paraxial_solver_is_refused():
+    lens = make_lens(uniform_map())
+    with pytest.raises(ValueError):
+        ODESolver.paraxial().propagate(lens, rays_at_start(lens, STATE))
+
+
+def test_default_extrapolation_survives_the_end_points():
+    lens = make_lens(uniform_map())
+    with torch.no_grad():
+        solver(1e-3).propagate(lens, rays_at_start(lens, STATE))
+
+
+def test_zero_field_gives_straight_lines():
+    lens = make_lens(uniform_map(), extrapolate="clamp")
+    rays = rays_at_start(lens, STATE)
+    with torch.no_grad():
+        out, _, _ = solver(1e-3).propagate(lens, rays)
+    length = float(lens.z_end - lens.z_start)
+    torch.testing.assert_close(out.x, rays.x + length * rays.xp)
+    torch.testing.assert_close(out.y, rays.y + length * rays.yp)
+    torch.testing.assert_close(out.xp, rays.xp)
+    torch.testing.assert_close(out.yp, rays.yp)
+
+
+def test_uniform_Bz_gives_the_exact_helix():
+    Bz, slope = 0.01, 0.05
+    lens = make_lens(uniform_map(Bz=Bz), extrapolate="clamp")
+    rays = rays_at_start(lens, [[0.0, slope, 0.0, 0.0]])
+    with torch.no_grad():
+        out, _, _ = solver(2e-4).propagate(lens, rays)
+    length = float(lens.z_end - lens.z_start)
+    # d(angle of the slope)/dz = (e / p) * Bz * sqrt(1 + slope^2)
+    k = ETA / math.sqrt(relativistic_potential(VOLTAGE)) * Bz * math.sqrt(1 + slope**2)
+    assert float(out.xp[0]) == pytest.approx(slope * math.cos(k * length), rel=1e-7)
+    assert float(out.yp[0]) == pytest.approx(slope * math.sin(k * length), rel=1e-7)
+    assert float(out.x[0]) == pytest.approx(slope * math.sin(k * length) / k, rel=1e-7)
+    assert float(out.y[0]) == pytest.approx(slope * (1 - math.cos(k * length)) / k, rel=1e-7)
+
+
+@pytest.fixture(scope="module")
+def bump_lens():
+    axes = make_axes((HALF,) * 3, (61, 61, 61))
+    origin, spacing = grid_args(axes)
+    _, E = gaussian(*torch.meshgrid(*axes, indexing="ij"))
+    return make_lens((E, None, origin, spacing), extrapolate="clamp")
+
+
+def test_weak_positive_potential_deflects_electrons_inwards(bump_lens):
+    """Thin-lens impulse: x' = -(gamma / 2 phi_hat) V0 sqrt(2 pi) (x / sigma) exp(-x^2/2 sigma^2)"""
+    x0 = 0.5 * SIGMA
+    rays = rays_at_start(bump_lens, [[x0, 0.0, 0.0, 0.0]])
+    with torch.no_grad():
+        out, _, _ = solver(SIGMA / 10).propagate(bump_lens, rays)
+    strength = float(lorentz_factor(VOLTAGE) / (2 * relativistic_potential(VOLTAGE)))
+    expected = (
+        -strength * V0 * math.sqrt(2 * math.pi) * x0 / SIGMA * math.exp(-(x0**2) / (2 * SIGMA**2))
+    )
+    assert float(out.xp[0]) == pytest.approx(expected, rel=3e-2)
+    assert abs(float(out.yp[0])) < 1e-3 * abs(expected)
+
+
+def test_system_trace_routes_3D_lens():
+    lens = make_lens(uniform_map(Bz=0.01), extrapolate="clamp")
+    system = OpticalSystem.from_components(lens, Plane(z=0.1, name="out"))
+    rays = rays_at_start(lens, STATE)
+    with torch.no_grad():
+        direct, _, _ = solver(1e-3).propagate(lens, rays)
+        out = solver(1e-3).trace(system, rays).planes["out"]
+    drift = 0.1 - float(lens.z_end)
+    torch.testing.assert_close(out.x, direct.x + drift * direct.xp)
+    torch.testing.assert_close(out.y, direct.y + drift * direct.yp)

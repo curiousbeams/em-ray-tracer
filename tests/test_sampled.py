@@ -3,7 +3,7 @@
 import numpy
 import torch
 
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields.sampled import SampledAxialField
 
@@ -16,8 +16,8 @@ delimiter = ","
 z0 = 0
 
 # --- create sample field ---
-lens_B = FieldLens.glaser(**GLASER, z=0)
-lens_E = FieldLens.schiske(**SCHISKE, z=0)
+lens_B = RoundFieldLens.glaser(**GLASER, z=0)
+lens_E = RoundFieldLens.schiske(**SCHISKE, z=0)
 z_space = torch.linspace(lens_B.z_start, lens_B.z_end, 10**4)
 
 # the fields' own profiles: the lenses built from the samples taper them, as lens_B and lens_E do
@@ -51,7 +51,7 @@ def test_sampled_axial_from_file():
 def test_sampled_derivatives():
     n: int = 1
     z_test = torch.linspace(lens_B.z_start, lens_B.z_end, 300)
-    axial = FieldLens.from_axial_samples(
+    axial = RoundFieldLens.from_axial_samples(
         z_samples=z_space - z0,
         values=[E_sampled, B_sampled],
         kind_set=("electrostatic", "magnetic"),

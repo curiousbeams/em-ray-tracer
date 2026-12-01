@@ -6,7 +6,7 @@ import io
 import pytest
 import torch
 
-from em_ray_tracer import FieldLens
+from em_ray_tracer import RoundFieldLens
 from em_ray_tracer.fields import GlaserField, SchiskeField
 
 B0, K, A ,volt= 0.01, 0.6, 0.0075, 3000
@@ -43,13 +43,13 @@ def test_derivatives_match_autograd(field, profile, n):
 def test_parameters_keep_their_documented_names():
     assert dict(GlaserField(B0=B0, a=A).named_parameters()).keys() == {"B0", "a"}
     assert dict(SchiskeField(k=K, a=A,voltage=volt).named_parameters()).keys() == {"k", "a","voltage"}
-    lens = FieldLens.glaser(B0=B0, a=A, z=0.0).learn("field.B0")
+    lens = RoundFieldLens.glaser(B0=B0, a=A, z=0.0).learn("field.B0")
     assert lens.field.B0.requires_grad
 
 
 @pytest.mark.parametrize(
     "lens",
-    [FieldLens.glaser(B0=B0, a=A, z=0.0), FieldLens.schiske(k=K, a=A,voltage=volt, z=0.0)],
+    [RoundFieldLens.glaser(B0=B0, a=A, z=0.0), RoundFieldLens.schiske(k=K, a=A,voltage=volt, z=0.0)],
     ids=["glaser", "schiske"],
 )
 def test_field_lenses_copy_and_save_after_use(lens):
