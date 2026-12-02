@@ -24,10 +24,6 @@ from em_ray_tracer.solvers.params import SolverParams, SolverParamsType
 from em_ray_tracer.system import OpticalSystem
 
 
-def _mean_r2(x: torch.Tensor, y: torch.Tensor):
-    r2 = torch.var(x) + torch.var(y)
-    return r2
-
 
 class RayTracer:
     """A system, a solver, and the input ray bundle.
