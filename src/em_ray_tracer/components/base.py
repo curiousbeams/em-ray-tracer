@@ -1,7 +1,7 @@
 """Base class for everything placed along the optic axis."""
 
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Self, Literal
+from typing import Any, ClassVar, Literal, Self
 
 import torch
 from torch import nn
@@ -42,7 +42,7 @@ class ComponentBase(nn.Module, ABC):
     #: Names of constructor arguments (beyond z/name/shift/tilt) that ``config()`` records.
     config_fields: ClassVar[tuple[str, ...]] = ()
     #: Field components are integrated (and superposed) over their extent, not applied as maps.
-    is_field: ClassVar[bool | Literal["axial"] | Literal["3D"]] = False
+    is_field: ClassVar[bool | Literal["axial"] | Literal["multipole"] | Literal["3D"]] = False
     _registry: ClassVar[dict[str, type["ComponentBase"]]] = {}
 
     def __init_subclass__(cls, **kwargs):

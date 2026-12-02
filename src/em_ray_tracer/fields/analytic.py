@@ -37,7 +37,7 @@ from typing import Callable, Literal
 
 import torch
 
-from em_ray_tracer.fields.base import AxialField
+from em_ray_tracer.fields.base import AxialField, MultipoleField
 from em_ray_tracer.utilities.utils import as_parameter
 
 
@@ -157,6 +157,68 @@ class AxialAnalytical(AxialField):
     @property
     def half_extent(self) -> float:
         """Half-width [m] beyond which the field is negligible; sets the integration span."""
+        return self._half_extent
+
+class MultipoleAnalytical(MultipoleField):
+    """Multipole strengths as functions of a single (0-d) z.
+
+    ``multipole[m]`` is either one callable (normal component a_m only) or a pair of callable's
+    ``(a_m, b_m)`` (normal, skew). Each callable maps a 0-d z to a 0-d tensor
+    (single field kind) or a (K,) tensor, one entry per name in ``fieldkind``.
+    Torch ops only (no .item(), no in-place ops).\n
+
+    Convention: each callable should return a respective potential i.g. phi_e/phi_b
+    m >= 1 are strengths of the scalar potential; m = 0 is the
+    profile the expansion's m = 0 series expects and which should be returned by the multipole function,
+    this should follow the convention: E_z=grad(phi_e), B_z=grad(phi_b).
+    """
+
+    def __init__(self, 
+                 multipole : dict[int,Callable[[torch.Tensor],torch.Tensor]], 
+                 fieldkind : Literal["electrostatic"]|Literal["magnetic"]|tuple[str,...], 
+                 half_extent: float
+                 ) -> None:
+        super().__init__()
+        self.fieldkind = (fieldkind,) if isinstance(fieldkind, str) else tuple(fieldkind)
+        self._half_extent = half_extent
+        # derivative chains per (m, component): index n holds the n-th z-derivative
+        self.dlist = {}
+        for m, prof in multipole.items():
+            a, b = prof if isinstance(prof, (tuple, list)) else (prof, None)
+            self.dlist[(m, 0)] = [a]
+            if b is not None:
+                self.dlist[(m, 1)] = [b]
+        self._harmonics = tuple(sorted({m for m, _ in self.dlist}))
+
+    def _deriv_fn(self, m: int, comp: int, n: int):
+        chain = self.dlist[(m, comp)]
+        while len(chain) <= n:                  # was len(self.dlist): never grew
+            chain.append(torch.func.jacfwd(chain[-1]))
+        return chain[n]
+
+    def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
+        """{kind: (a, b)}: n-th z-derivative of harmonic m at z, shapes z.shape.
+        b is zeros where no skew profile was given or m is absent."""
+        out = {name: [torch.zeros_like(z), torch.zeros_like(z)] for name in self.fieldkind}
+        for comp in (0, 1):
+            if (m, comp) not in self.dlist:
+                continue
+            fn = self._deriv_fn(m, comp, n)
+            val = torch.vmap(fn)(z.reshape(-1)).reshape(*z.shape, -1)
+            if val.shape[-1] != len(self.fieldkind):
+                raise ValueError(
+                    f"profile m={m} returned {val.shape[-1]} component(s), "
+                    f"fieldkind has {len(self.fieldkind)}")
+            for i, name in enumerate(self.fieldkind):
+                out[name][comp] = val[..., i]
+        return {name: tuple(v) for name, v in out.items()}
+
+    @property
+    def harmonics(self) -> tuple[int, ...]:
+        return self._harmonics
+
+    @property
+    def half_extent(self) -> float:
         return self._half_extent
 
 

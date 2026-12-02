@@ -24,7 +24,6 @@ from em_ray_tracer.solvers.params import SolverParams, SolverParamsType
 from em_ray_tracer.system import OpticalSystem
 
 
-
 class RayTracer:
     """A system, a solver, and the input ray bundle.
 

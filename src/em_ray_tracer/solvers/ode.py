@@ -15,7 +15,8 @@ import torch
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.components.field_lenses import FieldLens
 from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
-from em_ray_tracer.fields.expansion import LaplaceExpansion
+from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
+from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion
 from em_ray_tracer.rays import STATE_DIM, XP, YP, Rays, X, Y
 from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.integrators import RHS, rk4_step
@@ -183,6 +184,8 @@ class NonParaxialEquations(EquationsOfMotion):
                 self.field = LaplaceExpansion(field_component, order=self.expansion_order)
             case "3D":
                 self.field=field_component
+            case "multipole":
+                self.field=MultipoleExpansion(field_component,order=self.expansion_order)
             case _:
                 raise TypeError(f"type of field component is unknown, got {field_component.is_field}")
 

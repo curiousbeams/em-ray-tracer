@@ -93,7 +93,7 @@ class LaplaceExpansion(Field3D):
     def _present_kinds(self) -> tuple:
         """Which of the two fields the axial profile provides: its ``kinds`` if it has them
         (a ``FieldSpan`` does), else one probe call at z = 0, order 0."""
-        present = getattr(self.axial, "kinds", None)
+        present = getattr(self.axial, "fieldkind", None)
         if present is None:
             probe = self.axial.derivative(0, torch.zeros(1, dtype=DTYPE))
             present = tuple(k for k, v in probe.items() if v is not None)
@@ -107,7 +107,7 @@ class LaplaceExpansion(Field3D):
         counts = {  # number of terms of each series
             "Bz": L // 2 + 1,
             "Bt": max(0, (N - 1) // 2 + 1),
-            "phiz": (L + 2) // 2,
+            "phiz": (L + 1) // 2 + 1,
             "phit": max(0, (N + 1) // 2),
             "phi": (N + 1) // 2 + 1,
         }

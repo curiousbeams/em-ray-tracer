@@ -20,9 +20,14 @@ import torch
 
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.constants import DTYPE
-from em_ray_tracer.fields.analytic import AxialAnalytical, GlaserField, SchiskeField
-from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind
-from em_ray_tracer.fields.sampled import SampledAxialField, FieldMap3D
+from em_ray_tracer.fields.analytic import (
+    AxialAnalytical,
+    GlaserField,
+    MultipoleAnalytical,
+    SchiskeField,
+)
+from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind, MultipoleField
+from em_ray_tracer.fields.sampled import FieldMap3D, SampledAxialField
 from em_ray_tracer.fields.taper import smoothstep
 from em_ray_tracer.transfer_map import TransferMap
 from em_ray_tracer.utilities.utils import as_parameter
@@ -44,7 +49,7 @@ class FieldComponent(ComponentBase):
     Glaser lens fifteenfold and spread C30 across expansion orders by 2e-4, against 1e-6 here.
     """
 
-    def __init__(self, field: AxialField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
+    def __init__(self, field: AxialField | MultipoleField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
         super().__init__(z=z, **kwargs)
         if not 0.0 <= taper <= 1.0:
             raise ValueError(f"taper is a fraction of the half-extent in [0, 1], got {taper}")
@@ -225,6 +230,78 @@ class RoundFieldLens(FieldComponent):
         return span_transfer_map(
             FieldSpan.of(self), order=order, voltage=voltage, r_interest=self.r_interest
         )
+
+
+class MultipoleFieldLens(FieldComponent):
+    """A round lens defined by its axial field (magnetic or electrostatic)."""
+
+    is_field = "multipole"
+
+
+    @classmethod
+    def from_axial_analytical(
+        cls,
+        multipole: dict[int,Callable[[torch.Tensor],torch.Tensor]],
+        fieldkind: Literal["electrostatic"] | Literal["magnetic"] | tuple[str, ...],
+        z: float,
+        half_extent: float,
+        **kwargs,
+    ) -> Self:
+        """Multipole strengths as functions of a single (0-d) z.
+        
+            ``multipole[m]`` is either one callable (normal component a_m only) or a pair of callable's
+            ``(a_m, b_m)`` (normal, skew). Each callable maps a 0-d z to a 0-d tensor
+            (single field kind) or a (K,) tensor, one entry per name in ``fieldkind``.
+            Torch ops only (no .item(), no in-place ops).\n
+        
+            Convention: each callable should return a respective potential i.g. phi_e/phi_b
+            m >= 1 are strengths of the scalar potential; m = 0 is the
+            profile the expansion's m = 0 series expects and which should be returned by the multipole function,
+            this should follow the convention: **E**=grad(phi_e), **B**=grad(phi_b).
+        """
+        return cls(
+            MultipoleAnalytical(multipole=multipole, fieldkind=fieldkind, half_extent=half_extent),
+            z=z,
+            **kwargs,
+        )
+
+    def axial_derivative(self, m: int, n: int, z: torch.Tensor | float) -> dict:
+        """The n-th z-derivative of harmonic ``m``'s strength at the absolute position ``z``
+        (n = 0 is the strength itself), tapered at the ends. Returns {kind: (a, b)} like
+        ``MultipoleField.derivative``. The field's own coordinate is measured from the lens centre."""
+        zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
+        half = float(self.field.half_extent)
+        width = self.taper * half
+        if width == 0 or bool((zeta.detach().abs() <= half - width).all()):
+            return self.field.derivative(m, n, zeta)  # all in the core: the window is 1
+
+        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
+        t = (half - zeta.abs()) / width
+        slope = -torch.sign(zeta) / width  # dt/dzeta
+        window = [smoothstep(j, t) * slope**j for j in range(n + 1)]
+        parts = [self.field.derivative(m, k, zeta) for k in range(n + 1)]  # {kind: (a, b)} each
+
+        return {
+            kind: tuple(
+                sum(math.comb(n, k) * parts[k][kind][c] * window[n - k] for k in range(n + 1))
+                for c in (0, 1)  # normal (a) and skew (b) share the same window
+            )
+            for kind in parts[0]
+        }
+        
+    def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
+        """Constructs local transfer map from the for principal rays.
+        order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
+
+        Higher order transfer maps may benefit from adjusting r in order to
+        asses around a relevant order of magnitude and prevent blow up."""
+        from em_ray_tracer.solvers.ode import span_transfer_map
+        from em_ray_tracer.system import FieldSpan
+
+        return span_transfer_map(
+            FieldSpan.of(self), order=order, voltage=voltage, r_interest=self.r_interest
+        )
+
 
 class FieldLens(FieldComponent):
     """A lens defined by its 3D field (magnetic and/or electrostatic)."""

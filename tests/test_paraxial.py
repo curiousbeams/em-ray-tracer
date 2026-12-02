@@ -8,7 +8,7 @@ import math
 import pytest
 import torch
 
-from em_ray_tracer import RoundFieldLens, ODESolver, OpticalSystem, Plane, Rays
+from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, RoundFieldLens
 from em_ray_tracer.constants import (
     DTYPE,
     ETA,

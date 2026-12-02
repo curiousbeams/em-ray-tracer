@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from em_ray_tracer import RoundFieldLens, ODESolver, OpticalSystem, Plane, Rays
+from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, RoundFieldLens
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.fields.taper import SMOOTHNESS, smoothstep
 from em_ray_tracer.solvers.params import IntegratorParams

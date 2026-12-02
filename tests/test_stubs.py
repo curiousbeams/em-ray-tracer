@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
-from em_ray_tracer.components.thin import Plane, Quadrupole, Multipole
+from em_ray_tracer.components.thin import Multipole, Plane, Quadrupole
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.fields import GlaserField, LaplaceExpansion
 from em_ray_tracer.rays import Rays

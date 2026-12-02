@@ -4,14 +4,14 @@ Drifts are not components: they are the gaps between component positions, filled
 ``OpticalSystem.segments``.
 """
 
+import cmath
 from typing import Literal, Self
 
-import cmath
 import torch
 
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.constants import lorentz_factor
-from em_ray_tracer.rays import X,Y,XP, YP, Rays
+from em_ray_tracer.rays import XP, YP, Rays, X, Y
 from em_ray_tracer.transfer_map import (
     TransferMap,
     deflection_map,

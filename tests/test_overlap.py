@@ -8,11 +8,11 @@ import torch
 from em_ray_tracer import (
     Aperture,
     DoubleDeflector,
-    RoundFieldLens,
     ODESolver,
     OpticalSystem,
     Plane,
     Rays,
+    RoundFieldLens,
     ThinLens,
     TransferMatrixSolver,
 )

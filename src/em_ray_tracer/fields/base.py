@@ -33,6 +33,34 @@ class AxialField(nn.Module, ABC):
     def half_extent(self) -> float:
         """Half-width [m] beyond which the field is negligible; sets the integration span."""
 
+class MultipoleField(nn.Module, ABC):
+    """Multipole field built upon the electrostatic and magnetic potentials. \n
+    Note the sign and constants convention for the used definitions E_z=grad(phi_e), B_z=grad(phi_b)"""
+
+    @abstractmethod
+    def derivative(self,m: int ,n: int , z: torch.Tensor) -> dict:
+        """The n-th z-derivative of the m-th angular profile at ``z`` (n = 0 is the profile).
+        For n=0 it is simply returns the on axis potential phi_e and phi_b in contrast to AxialField"""
+
+    def forward(self, z: torch.Tensor) -> dict:
+        return sum([self.derivative(0, m, z) for m in range(self.highest_angular+1)])
+
+    @property
+    @abstractmethod
+    def half_extent(self) -> float:
+        """Half-width [m] beyond which the field is negligible; sets the integration span."""
+
+    @property
+    @abstractmethod
+    def harmonics(self) -> tuple[int, ...]:
+        """sorted tuple of ascending harmonics defined by the multipole component"""
+
+
+    @property
+    def highest_angular(self) -> int:
+        """highest angular axial field defined by this multipole component"""
+        return self.harmonics[-1]
+
 
 class Field3D(nn.Module, ABC):
     """A full electromagnetic field, E(x, y, z) [V/m], B(x, y, z) [T] and Phi(x,y,z) [V]."""

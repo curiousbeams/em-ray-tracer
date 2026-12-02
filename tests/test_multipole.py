@@ -1,0 +1,310 @@
+"""Tests for MultipoleAnalytical and the multi-harmonic MultipoleExpansion.
+
+Conventions under test
+----------------------
+* Every harmonic m is the on-axis *scalar potential* strength (a_m normal, b_m skew), for both
+  the electrostatic and the magnetic kind. derivative(m, n, z) -> {kind: (a, b)}.
+* The expansion returns the gradient of its series. For the magnetic kind that is B directly
+  (sign/mu0 live in the profile). For the electrostatic kind the physical field is
+  E = -grad(phi), and ``p`` must be the physical potential, so E = -grad(p). Flip E_SIGN if you
+  deliberately choose another convention (and then also make the potential consistent).
+* evaluate() takes a 0-d z and 1-d x, y (one z per call, as the RK solver does).
+"""
+
+import pytest
+import torch
+
+from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.fields.analytic import MultipoleAnalytical
+from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion  # adjust import path
+
+E_SIGN = 1.0  # E = E_SIGN * (gradient of the electrostatic series)
+
+KINDS = ["electrostatic", "magnetic"]
+SIGN = {"electrostatic": E_SIGN, "magnetic": 1.0}
+IDX = {"electrostatic": 0, "magnetic": 1}  # position in evaluate()'s return tuple
+
+
+# ------------------------------------------------------------------ profiles (0-d in, 0-d out)
+def lorentz(z):
+    return 1.0 / (1.0 + z**2)
+
+
+def gauss(z):
+    return torch.exp(-(z**2) / 0.5)
+
+
+def bump(z):
+    return z * torch.exp(-(z**2))
+
+
+def const(z):
+    return 0.7 * torch.ones_like(z)
+
+
+def dn(f, n):
+    """Vectorised n-th derivative of a 0-d function, via autograd (independent reference)."""
+    g = f
+    for _ in range(n):
+        g = torch.func.grad(g)
+    return torch.vmap(g)
+
+
+def pts(n=4, scale=0.1):
+    g = torch.Generator().manual_seed(0)
+    x = (torch.rand(n, generator=g, dtype=DTYPE) - 0.5) * 2 * scale
+    y = (torch.rand(n, generator=g, dtype=DTYPE) - 0.5) * 2 * scale
+    return x, y
+
+
+Z = torch.tensor(0.3, dtype=DTYPE)
+
+
+def make(profiles, kind="electrostatic", order=3, longitudinal_order=None):
+    mp = MultipoleAnalytical(profiles, fieldkind=kind, half_extent=10.0)
+    return MultipoleExpansion(mp, order=order, longitudinal_order=longitudinal_order)
+
+
+def field(exp, kind, x, y, z=Z):
+    """The field of one kind (E or B) from evaluate."""
+    out = exp.evaluate(x, y, z, voltage=0.0)
+    return out[IDX[kind]]
+
+
+# ------------------------------------------------------------------ MultipoleAnalytical
+@pytest.mark.parametrize("n", [0, 1, 2, 3, 4, 5])
+def test_derivative_matches_autograd(n):
+    mp = MultipoleAnalytical({2: gauss}, fieldkind="electrostatic", half_extent=10.0)
+    z = torch.linspace(-1, 1, 7, dtype=DTYPE)
+    a, b = mp.derivative(2, n, z)["electrostatic"]
+    torch.testing.assert_close(a, dn(gauss, n)(z))
+    torch.testing.assert_close(b, torch.zeros_like(z))  # no skew profile given
+
+
+def test_derivative_higher_n_terminates():
+    """Regression: the derivative chain used to loop forever for n >= 1 with one harmonic."""
+    mp = MultipoleAnalytical({0: lorentz}, fieldkind="electrostatic", half_extent=10.0)
+    mp.derivative(0, 6, torch.zeros(3, dtype=DTYPE))
+
+
+def test_derivative_skew_and_absent_harmonic():
+    mp = MultipoleAnalytical({2: (gauss, lorentz)}, fieldkind="magnetic", half_extent=10.0)
+    z = torch.linspace(-1, 1, 5, dtype=DTYPE)
+    a, b = mp.derivative(2, 1, z)["magnetic"]
+    torch.testing.assert_close(a, dn(gauss, 1)(z))
+    torch.testing.assert_close(b, dn(lorentz, 1)(z))
+    a0, b0 = mp.derivative(5, 1, z)["magnetic"]  # harmonic that does not exist
+    assert torch.count_nonzero(a0) == 0 and torch.count_nonzero(b0) == 0
+    assert mp.harmonics == (2,) and mp.highest_angular == 2
+
+
+def test_two_fieldkinds_split_correctly():
+    mp = MultipoleAnalytical(
+        {0: lambda z: torch.stack([lorentz(z), gauss(z)])},
+        fieldkind=("electrostatic", "magnetic"),
+        half_extent=10.0,
+    )
+    z = torch.linspace(-1, 1, 5, dtype=DTYPE)
+    d = mp.derivative(0, 2, z)
+    torch.testing.assert_close(d["electrostatic"][0], dn(lorentz, 2)(z))
+    torch.testing.assert_close(d["magnetic"][0], dn(gauss, 2)(z))
+
+
+# ------------------------------------------------------------------ round (m = 0) closed form
+@pytest.mark.parametrize("kind", KINDS)
+def test_round_matches_laplace_series(kind):
+    """m = 0, order 3: V = f - u/4 f'' + u^2/64 f'''', grad V analytically."""
+    f = lorentz
+    d = {n: dn(f, n)(Z.reshape(1)) for n in (1, 2, 3, 4, 5)}
+    x, y = pts()
+    u = x**2 + y**2
+    exp = make({0: f}, kind, order=3)
+    s = SIGN[kind]
+    expected = torch.stack(
+        (
+            x * (-d[2] / 2 + u * d[4] / 16),
+            y * (-d[2] / 2 + u * d[4] / 16),
+            d[1] - u * d[3] / 4 + u**2 * d[5] / 64,
+        ),
+        dim=-1,
+    )
+    torch.testing.assert_close(field(exp, kind, x, y), s * expected, rtol=1e-9, atol=1e-12)
+
+
+def test_round_potential_series():
+    """p = voltage + phi0 - u/4 phi0'' + u^2/64 phi0''''  (physical potential)."""
+    x, y = pts()
+    u = x**2 + y**2
+    exp = make({0: lorentz}, "electrostatic", order=3)
+    _, _, p = exp.evaluate(x, y, Z, voltage=5.0)
+    d = {n: dn(lorentz, n)(Z.reshape(1)) for n in (0, 2, 4)}
+    expected = 5.0 + d[0] - u * d[2] / 4 + u**2 * d[4] / 64
+    torch.testing.assert_close(p, expected, rtol=1e-9, atol=1e-12)
+
+
+def test_no_voltage_returns_no_potential():
+    x, y = pts()
+    assert make({0: lorentz}).evaluate(x, y, Z)[2] is None
+
+
+# ------------------------------------------------------------------ quadrupole
+def test_paraxial_normal_quadrupole():
+    """order 1, m = 2, constant strength g: V = g (x^2 - y^2) -> grad = (2gx, -2gy, 0)."""
+    x, y = pts()
+    exp = make({2: const}, "magnetic", order=1)
+    B = field(exp, "magnetic", x, y)
+    g = 0.7
+    torch.testing.assert_close(B[..., 0], 2 * g * x)
+    torch.testing.assert_close(B[..., 1], -2 * g * y)
+    torch.testing.assert_close(B[..., 2], torch.zeros_like(x))
+
+
+def test_paraxial_skew_quadrupole():
+    """V = g * 2xy -> grad = (2gy, 2gx, 0)."""
+    x, y = pts()
+    exp = make({2: (lambda z: torch.zeros_like(z), const)}, "magnetic", order=1)
+    B = field(exp, "magnetic", x, y)
+    g = 0.7
+    torch.testing.assert_close(B[..., 0], 2 * g * y)
+    torch.testing.assert_close(B[..., 1], 2 * g * x)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("m", [1, 2, 3, 4])
+def test_skew_is_rotated_normal(kind, m):
+    """b_m = a_m profile rotated by pi/(2m): V_b(r) = V_a(R r), so grad V_b = R^T grad V_a(R r).
+    Exact to all orders because r^2 is rotation invariant."""
+    import math
+
+    ang = -math.pi / (2 * m)
+    c, s = math.cos(ang), math.sin(ang)
+    x, y = pts()
+    zero = lambda z: torch.zeros_like(z)
+    fa = field(make({m: gauss}, kind, order=5), kind, c * x - s * y, s * x + c * y)
+    fb = field(make({m: (zero, gauss)}, kind, order=5), kind, x, y)
+    # rotate the transverse components back with R^T
+    fa_x = c * fa[..., 0] + s * fa[..., 1]
+    fa_y = -s * fa[..., 0] + c * fa[..., 1]
+    torch.testing.assert_close(fb[..., 0], fa_x, rtol=1e-8, atol=1e-12)
+    torch.testing.assert_close(fb[..., 1], fa_y, rtol=1e-8, atol=1e-12)
+    torch.testing.assert_close(fb[..., 2], fa[..., 2], rtol=1e-8, atol=1e-12)
+
+
+def test_quadrupole_has_no_axis_field():
+    """On axis only m = 0 survives: a pure m >= 1 field must vanish at x = y = 0."""
+    x = torch.zeros(3, dtype=DTYPE)
+    for m in (1, 2, 3):
+        B = field(make({m: gauss}, "magnetic", order=5), "magnetic", x, x)
+        if m == 1:
+            continue  # a dipole has a constant transverse field on axis
+        torch.testing.assert_close(B, torch.zeros_like(B), atol=1e-14, rtol=0)
+
+
+# ------------------------------------------------------------------ structure of the sum
+@pytest.mark.parametrize("kind", KINDS)
+def test_superposition_of_harmonics(kind):
+    x, y = pts()
+    profiles = {0: lorentz, 2: gauss, 3: (bump, lorentz)}
+    total = field(make(profiles, kind, order=5), kind, x, y)
+    parts = sum(field(make({m: p}, kind, order=5), kind, x, y) for m, p in profiles.items())
+    torch.testing.assert_close(total, parts, rtol=1e-10, atol=1e-13)
+
+
+def test_kinds_are_independent():
+    x, y = pts()
+    both = MultipoleAnalytical(
+        {0: lambda z: torch.stack([lorentz(z), gauss(z)]), 2: lambda z: torch.stack([bump(z), lorentz(z)])},
+        fieldkind=("electrostatic", "magnetic"),
+        half_extent=10.0,
+    )
+    E, B, _ = MultipoleExpansion(both, order=3).evaluate(x, y, Z, voltage=0.0)
+    E_ref = field(make({0: lorentz, 2: bump}, "electrostatic", order=3), "electrostatic", x, y)
+    B_ref = field(make({0: gauss, 2: lorentz}, "magnetic", order=3), "magnetic", x, y)
+    torch.testing.assert_close(E, E_ref)
+    torch.testing.assert_close(B, B_ref)
+
+
+def test_magnetic_only_leaves_E_zero_and_p_is_voltage():
+    x, y = pts()
+    E, _, p = make({0: lorentz}, "magnetic").evaluate(x, y, Z, voltage=7.0)
+    assert torch.count_nonzero(E) == 0
+    torch.testing.assert_close(p, torch.full_like(x, 7.0))
+
+
+# ------------------------------------------------------------------ sign convention
+def test_E_is_positive_grad_of_potential():
+    """Pins the E/p convention: E = -grad(p) with p the physical potential on the trajectory."""
+    exp = make({0: lorentz, 2: gauss, 3: (bump, lorentz)}, "electrostatic", order=5)
+    x, y = pts(3)
+    x, y = x.clone().requires_grad_(), y.clone().requires_grad_()
+    z = Z.clone().requires_grad_()
+    E, _, p = exp.evaluate(x, y, z, voltage=1.0)
+    gx, gy, gz = torch.autograd.grad(p.sum(), (x, y, z))
+    # the series' E_z is a z-derivative at fixed (x, y); p depends on z only through the profiles
+    torch.testing.assert_close(E[..., 0], gx, rtol=1e-6, atol=1e-10)
+    torch.testing.assert_close(E[..., 1], gy, rtol=1e-6, atol=1e-10)
+    torch.testing.assert_close(E[..., 2].sum(), gz, rtol=1e-6, atol=1e-10)
+
+
+# ------------------------------------------------------------------ Maxwell consistency
+def _laplacian_residual(order):
+    exp = make({0: lorentz, 2: gauss, 3: (bump, lorentz)}, "electrostatic", order=order)
+    x = torch.tensor([0.08], dtype=DTYPE, requires_grad=True)
+    y = torch.tensor([-0.05], dtype=DTYPE, requires_grad=True)
+    z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
+    _, _, p = exp.evaluate(x, y, z, voltage=0.0)
+    grads = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
+    lap = sum(torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum() for g, v in zip(grads, (x, y, z)))
+    return lap.abs().item()
+
+
+def test_laplace_residual_shrinks_with_order():
+    """The truncated potential obeys Laplace up to the unpaired top terms: raising the order
+    must cut the residual strongly (it scales like r^order)."""
+    r3, r5, r7 = (_laplacian_residual(n) for n in (3, 5, 7))
+    assert r5 < r3 / 10
+    assert r7 < r5 / 10
+
+
+def test_round_divergence_unpaired_term():
+    """Extension of the old identity test: m = 0, order N, longitudinal L = N + 1.
+    div grad V = unpaired top term of the r-series, ~ r^(2K) f^(2K+2). Checked via Laplace
+    residual falling by the right power when r is halved."""
+    def resid(r):
+        exp = make({0: lorentz}, "electrostatic", order=3, longitudinal_order=4)
+        x = torch.tensor([r], dtype=DTYPE, requires_grad=True)
+        y = torch.zeros(1, dtype=DTYPE, requires_grad=True)
+        z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
+        _, _, p = exp.evaluate(x, y, z, voltage=0.0)
+        gs = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
+        return sum(torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum() for g, v in zip(gs, (x, y, z))).abs().item()
+
+    ratio = resid(0.1) / resid(0.05)
+    assert ratio > 2**3.5  # leading unpaired term scales as r^4 for order 3
+
+
+# ------------------------------------------------------------------ precomputed grid
+@pytest.mark.parametrize("kind", KINDS)
+def test_pre_calc_matches_direct(kind):
+    profiles = {0: lorentz, 2: (gauss, bump)}
+    direct = make(profiles, kind, order=5)
+    cached = make(profiles, kind, order=5)
+    n_steps = 8
+    z0, z1 = -0.5, 0.5
+    cached.pre_calc(z0, z1, n_steps)
+    x, y = pts()
+    for k in range(2 * n_steps + 1):
+        z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=DTYPE)
+        torch.testing.assert_close(field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13)
+    assert cached.misses == 0
+
+
+def test_plan_rebuilds_when_order_changes():
+    exp = make({0: lorentz, 2: gauss}, "magnetic", order=3)
+    x, y = pts()
+    a = field(exp, "magnetic", x, y)
+    exp.radial_order = exp.longitudinal_order = 5
+    b = field(exp, "magnetic", x, y)
+    ref = field(make({0: lorentz, 2: gauss}, "magnetic", order=5), "magnetic", x, y)
+    torch.testing.assert_close(b, ref)
+    assert not torch.allclose(a, b)

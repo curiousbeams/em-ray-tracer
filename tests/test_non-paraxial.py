@@ -4,7 +4,7 @@
 
 import torch
 
-from em_ray_tracer import RoundFieldLens, ODESolver, OpticalSystem, Plane, Rays
+from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, RoundFieldLens
 
 volt = 3e3
 GLASER=dict(B0=1,a=0.03)
