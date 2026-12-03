@@ -1,12 +1,16 @@
-"""Independent reference values for the third-order spherical aberration of a Glaser bell lens.
+"""Independent reference values for the third-order aberrations of a round magnetic lens.
 
-Nothing in here uses em_ray_tracer: only numpy and scipy. Two routes are provided so they can
-check each other:
+Nothing in here uses em_ray_tracer beyond its physical constants: only numpy and scipy. For
+spherical aberration two routes are provided so they can check each other:
 
 * ``glaser_c30``  : the aberration integral, Cs = -4 * integral of the fourth-order term of the
                     reduced Lagrangian over the paraxial object ray (derived below).
 * ``trace_cs``    : brute-force ray tracing with exact kinematics and the off-axis field series
                     to high order, extrapolated to zero aperture.
+
+For off-axis object points, ``round_lens_eikonal`` and ``round_lens_deviation`` give every
+third-order aberration, isotropic and anisotropic, from the fourth-order eikonal (derived
+further down); its spherical part reduces to ``glaser_c30``.
 
 Setup: pure magnetic lens, B(z) = B0 / (1 + ((z - zc)/a)^2) inside [z_start, z_end] and zero
 outside (the same truncation a finite component has). Object point on the axis at z_obj, the
@@ -201,3 +205,104 @@ def trace_cs(
     d1, d2 = delta(a1), delta(a2)
     r = (a1 / a2) ** 2
     return float((r * d2 - d1) / (r - 1.0))  # removes the alpha^2 (fifth-order) term
+
+
+# ------------------------------------------------------------------ off-axis third order
+#
+# For an object point off the axis the rays carry angular momentum, so the reduced radial
+# Lagrangian above is not enough. In complex form, w = x + iy, the full Lagrangian of a round
+# magnetic lens is (over sqrt(phi_hat), with s = eta / sqrt(phi_hat) and A_theta = r a(r^2))
+#
+#     L = sqrt(1 + |w'|^2) - s a(|w|^2) Im(conj(w) w'),   a = B/2 - r^2 B''/16 + ...
+#
+# In the frame rotating with the Larmor angle, w = u e^{i theta}, theta' = beta = s B / 2, and
+# with J = Im(conj(u) u') this becomes L2 = |u'|^2/2 - beta^2 |u|^2/2 (the paraxial equation
+# u'' + beta^2 u = 0) and
+#
+#     L4 = -(|u'|^2 + beta^2 |u|^2 + 2 beta J)^2 / 8 + kappa |u|^2 (J + beta |u|^2),
+#     kappa = s B'' / 16,
+#
+# which for J = 0 is the radial F4 above. Along the paraxial ray u = w g + omega h (g, h the
+# field and axial rays of the object plane, Wronskian 1), |u|^2 and |u'|^2 are linear in
+# a = |w|^2, b = |omega|^2, c = Re(conj(w) omega), and J = d = Im(conj(w) omega) is constant.
+# So the fourth-order eikonal S4 = integral of L4 from the object to the Gaussian image is a
+# quadratic form in (a, b, c, d). First-order perturbation theory (the same Green-function
+# argument as for Cs) gives the third-order deviation at the image, in the image frame with the
+# rotation and the inversion of the image removed:
+#
+#     delta_w = 2 d chi / d conj(omega),   chi = -|M| S4(w, omega).
+#
+# For an axial object point chi = -|M| S[b^2] |omega|^4, i.e. C30 = |M| Cs_object as above.
+
+# monomials of S4 in (a, b, c, d); a^2 is left out (it does not depend on omega)
+MONOMIALS = ("bb", "bc", "bd", "cc", "ab", "cd", "ac", "ad", "dd")
+
+
+def round_lens_eikonal(field, field_dd, voltage: float, z_obj: float, z_max: float, *, rtol=1e-12):
+    """Coefficients of the fourth-order eikonal S4 of a round magnetic lens, object at z_obj.
+
+    ``field(z)`` and ``field_dd(z)`` return B and B'' [T, T/m^2] at z as floats (zero where
+    there is no field). The paraxial rays are traced to the first axis crossing of the axial
+    ray before ``z_max``: the Gaussian image. Returns ``{"S": {monomial: value}, "M": ...,
+    "z_img": ...}``, M being the (real) magnification in the rotating frame.
+    """
+    s = ETA / math.sqrt(relativistic_potential(voltage))
+
+    def rhs(z, y):
+        g, gp, h, hp = y[:4]
+        beta = 0.5 * s * field(z)
+        kappa = s * field_dd(z) / 16.0
+        b2 = beta * beta
+        ra, rb, rc = gp * gp + b2 * g * g, hp * hp + b2 * h * h, gp * hp + b2 * g * h
+        pa, pb, pc = g * g, h * h, g * h
+        kb = kappa * beta
+        return [
+            gp,
+            -b2 * g,
+            hp,
+            -b2 * h,
+            -rb * rb / 8 + kb * pb * pb,  # bb
+            -rb * rc / 2 + 4 * kb * pb * pc,  # bc
+            -beta * rb / 2 + kappa * pb,  # bd
+            -rc * rc / 2 + 4 * kb * pc * pc,  # cc
+            -ra * rb / 4 + 2 * kb * pa * pb,  # ab
+            -beta * rc + 2 * kappa * pc,  # cd
+            -ra * rc / 2 + 4 * kb * pa * pc,  # ac
+            -beta * ra / 2 + kappa * pa,  # ad
+            -b2 / 2,  # dd
+        ]
+
+    def image(z, y):
+        return y[2] if z > z_obj else 1.0
+
+    image.terminal = True
+    image.direction = -1
+
+    y0 = [1.0, 0.0, 0.0, 1.0] + [0.0] * len(MONOMIALS)
+    sol = solve_ivp(rhs, (z_obj, z_max), y0, method="DOP853", rtol=rtol, atol=1e-24, events=image)
+    if not sol.t_events[0].size:
+        raise ValueError("no real image before z_max")
+    y = sol.y_events[0][0]
+    return {"S": dict(zip(MONOMIALS, y[4:])), "M": float(y[0]), "z_img": float(sol.t_events[0][0])}
+
+
+def round_lens_deviation(eikonal: dict, w: np.ndarray, omega: np.ndarray) -> np.ndarray:
+    """Third-order deviation at the Gaussian image, image frame (rotation and inversion
+    removed), for rays leaving object points ``w`` with slopes ``omega`` (complex arrays)."""
+    S, M = eikonal["S"], abs(eikonal["M"])
+    a, b = np.abs(w) ** 2, np.abs(omega) ** 2
+    c, d = (np.conj(w) * omega).real, (np.conj(w) * omega).imag
+    # d/d conj(omega) of a, b, c, d: 0, omega, w/2, i w/2
+    db, dc, dd = omega, w / 2, 1j * w / 2
+    grad = (
+        S["bb"] * 2 * b * db
+        + S["bc"] * (c * db + b * dc)
+        + S["bd"] * (d * db + b * dd)
+        + S["cc"] * 2 * c * dc
+        + S["ab"] * a * db
+        + S["cd"] * (d * dc + c * dd)
+        + S["ac"] * a * dc
+        + S["ad"] * a * dd
+        + S["dd"] * 2 * d * dd
+    )
+    return -2 * M * grad
