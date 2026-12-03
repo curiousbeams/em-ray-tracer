@@ -62,6 +62,18 @@ def test_profile_is_untouched_in_the_core_and_zero_at_the_extent():
     assert lens.axial_derivative(0, ends)["magnetic"].abs().max() == 0
 
 
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_a_hard_cut_has_no_field_outside_its_extent(n):
+    """With taper=0 the profile stops at the extent; it does not continue beyond it."""
+    lens = RoundFieldLens.glaser(**GLASER, z=0.0, taper=0.0)
+    half = float(lens.field.half_extent)
+    z = torch.tensor([-1.5 * half, -half, 0.3 * half, half, 1.5 * half], dtype=DTYPE)
+    got = lens.axial_derivative(n, z)["magnetic"]
+    raw = lens.field.derivative(n, z)["magnetic"]
+    torch.testing.assert_close(got[1:4], raw[1:4], rtol=0, atol=0)
+    assert got[0] == 0 and got[4] == 0
+
+
 # --- why: a cut-off field gives rays a spurious rotation ---
 
 

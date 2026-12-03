@@ -216,8 +216,14 @@ class RoundFieldLens(FieldComponent):
         zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
         half = float(self.field.half_extent)
         width = self.taper * half
-        if width == 0 or bool((zeta.detach().abs() <= half - width).all()):
+        if bool((zeta.detach().abs() <= half - width).all()):
             return self.field.derivative(n, zeta)  # all in the core: the window is 1
+        if width == 0:  # a hard cut: the profile inside the extent, nothing outside
+            inside = zeta.detach().abs() <= half
+            return {
+                kind: torch.where(inside, value, torch.zeros_like(value))
+                for kind, value in self.field.derivative(n, zeta).items()
+            }
         # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
         t = (half - zeta.abs()) / width
         slope = -torch.sign(zeta) / width  # dt/dzeta
@@ -292,8 +298,14 @@ class MultipoleFieldLens(FieldComponent):
         zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
         half = float(self.field.half_extent)
         width = self.taper * half
-        if width == 0 or bool((zeta.detach().abs() <= half - width).all()):
+        if bool((zeta.detach().abs() <= half - width).all()):
             return self.field.derivative(m, n, zeta)  # all in the core: the window is 1
+        if width == 0:  # a hard cut: the strengths inside the extent, nothing outside
+            inside = zeta.detach().abs() <= half
+            return {
+                kind: tuple(torch.where(inside, c, torch.zeros_like(c)) for c in value)
+                for kind, value in self.field.derivative(m, n, zeta).items()
+            }
 
         # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
         t = (half - zeta.abs()) / width
