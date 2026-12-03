@@ -118,11 +118,12 @@ def test_fitted_c30_matches_theory(order):
 
 @pytest.mark.parametrize("order", ORDERS)
 def test_fitted_c30_is_positive(order):
-    """Scherzer: round, static, space-charge-free lenses have positive Cs. A sign flip here
-    points at the fitter's sign convention (for example abTEM-style) or a field-sign error."""
+    """Scherzer: round, static, space-charge-free lenses have positive Cs. The fitter removes
+    the image rotation with the inversion of a real image, so the fitted C30 is positive
+    whatever the sign of M; a negative C30 means a corrected system. A sign flip here points
+    at the fitter's sign convention (for example abTEM-style) or a field-sign error."""
     ref = _theory()
-    M = ref["M"]
-    assert float(_fit(order, z_img=ref["z_img"])["C30"] / M) > 0
+    assert float(_fit(order, z_img=ref["z_img"])["C30"]) > 0
 
 
 def test_c30_independent_of_expansion_order():
@@ -139,8 +140,8 @@ def test_larmor_theta_matches_direct_fit():
     theta_direct = _fit(order, rotation="standard").rotation
     theta_larmor = _fit(order, rotation="larmor").rotation
     d = theta_larmor - theta_direct
-    # defined modulo pi in the joint fit, so compare on the circle of period pi
-    found = (torch.remainder(d + torch.pi / 2, torch.pi) - torch.pi / 2).abs()
+    # both include the inversion of the image, so they agree as full angles (period 2 pi)
+    found = (torch.remainder(d + torch.pi, 2 * torch.pi) - torch.pi).abs()
     assert found < tol
 
 

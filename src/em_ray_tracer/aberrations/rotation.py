@@ -1,7 +1,31 @@
 """Image rotation fitted from the rays (the paraxial Larmor angle is
-``OpticalSystem.larmor_angle``)."""
+``OpticalSystem.larmor_angle``), and the inversion of a real image."""
 
 import torch
+
+from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.rays import Rays
+
+
+def with_inversion(theta: torch.Tensor | float, rays_in: Rays, rays_out: Rays) -> torch.Tensor:
+    """``theta`` or ``theta + pi``: the full image rotation, the inversion of a real image
+    included.
+
+    A rotation fitted from ray positions is defined modulo pi, and the Larmor angle leaves out
+    the pi of an inverted image. Removing too little turns every fitted coefficient's sign, so
+    an uncorrected round lens would show a negative C30 at a real inverted image. The paraxial
+    slope map settles it: the output slopes follow omega_out ~ e^{i theta} D omega_in, and
+    theta + pi is taken where D < 0. With no spread in the input slopes (a parallel beam)
+    ``theta`` is returned as it is.
+    """
+    theta = torch.as_tensor(theta, dtype=DTYPE)
+    weight = rays_out.weight * (rays_in.alive & rays_out.alive)
+    norm = weight.sum(-1, keepdim=True).clamp_min(torch.finfo(DTYPE).tiny)
+    d_omega = rays_in.slope - (rays_in.slope * weight).sum(-1, keepdim=True) / norm
+    # sum_k w_k conj(d_omega_k) omega_out_k ~ e^{i theta} D sum_k w_k |d_omega_k|^2
+    corr = (weight * d_omega.conj() * rays_out.slope).sum(-1)
+    flip = (corr * torch.exp(-1j * theta.detach())).real < 0
+    return torch.where(flip, theta + torch.pi, theta)
 
 
 def _wrap_pi(theta):

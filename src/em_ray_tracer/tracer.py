@@ -12,6 +12,7 @@ import torch
 
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.aberrations.coefficients import AberrationCoefficients
+from em_ray_tracer.aberrations.rotation import with_inversion
 from em_ray_tracer.optimize.objectives import Evaluation, Objective
 from em_ray_tracer.optimize.params import (
     OptimizerParams,
@@ -79,24 +80,26 @@ class RayTracer:
     ) -> AberrationCoefficients:
         """Fit ``basis`` (default: axial to third order) to the rays at ``plane``.
 
-        The image rotation is removed first: "standard" fits it from the rays (defined modulo
-        pi), "larmor" takes the paraxial Larmor angle of the fields between the rays' start and
-        the plane (``OpticalSystem.larmor_angle``, the full angle), and a tensor is used as
-        given.
+        The image rotation is removed first: "standard" fits it from the rays, "larmor" takes
+        the paraxial Larmor angle of the fields between the rays' start and the plane
+        (``OpticalSystem.larmor_angle``), and a tensor is used as given. Both named modes add
+        the pi of a real inverted image, read from the paraxial slope map, so an uncorrected
+        round lens fits a positive C30 and a negative C30 means a corrected system.
         """
         trace = trace or self.trace()
         if isinstance(rotation, str) and rotation == "larmor":
-            z_out = trace.final.z if plane is None else trace.planes[plane].z
-            if not self.system.has_magnetic_field(trace.initial.z, z_out):
+            rays_out = trace.final if plane is None else trace.planes[plane]
+            if not self.system.has_magnetic_field(trace.initial.z, rays_out.z):
                 rotation = "standard"
                 warnings.warn(
                     "system has no magnetic field to retrieve larmor rotation from, "
                     "used standard rotation fitter instead"
                 )
             else:
-                rotation = self.system.larmor_angle(
-                    trace.initial.z, z_out, voltage=trace.initial.voltage
+                theta = self.system.larmor_angle(
+                    trace.initial.z, rays_out.z, voltage=trace.initial.voltage
                 )
+                rotation = with_inversion(theta, trace.initial, rays_out)
         return AberrationCoefficients.from_trace(
             trace, basis or AberrationBasis.axial(), plane, rotation=rotation
         )

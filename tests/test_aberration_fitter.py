@@ -93,7 +93,9 @@ def test_round_lens_fit_at_the_gaussian_image():
     system.add(Plane(z=z_image.item(), name="detector"))
     basis = AberrationBasis.round_lens(order=3)
     coefs = fit_at(system, rays, basis)
-    assert coefs["magnification"].item() == pytest.approx(magnification.item(), rel=1e-10)
+    # the image is inverted: the pi sits in the removed rotation, the fitted term is |M|
+    full = coefs["magnification"] * torch.exp(1j * coefs.rotation)
+    assert full.item() == pytest.approx(magnification.item(), rel=1e-10)
 
     # Coefficients carry units (m / m^3 for distortion), so compare each term's contribution
     # to the ray positions, not its raw value, against the 1e-4 m field of view.
@@ -141,6 +143,27 @@ def test_polar_convention():
     assert polar["C30"] == pytest.approx(C30, rel=1e-8)
     assert polar["C12"] == pytest.approx(C12, rel=1e-8)
     assert polar["phi12"] == pytest.approx(phi12, rel=1e-8)
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_inverted_image_keeps_the_sign_of_c30(inverted):
+    """At a real inverted image the slopes map as omega_out = e^{i theta} D omega with D < 0.
+    The fit removes that pi with the rotation, so a lens with positive Cs (referred to the
+    image-side slopes D omega) fits C30 = Cs |D|^3 > 0 either way."""
+    theta, cs = 0.7, 2.0
+    D = (-1.0 if inverted else 1.0) / 0.5
+    rot = complex(math.cos(theta), math.sin(theta))
+    rays = Rays.from_cone(**CONE)
+    omega = rays.slope
+    omega_out = rot * D * omega
+    w_out = rot * cs * omega_out.abs() ** 2 * (D * omega)  # Cs |omega_i|^2 omega_i, rotated
+    state = torch.stack([w_out.real, omega_out.real, w_out.imag, omega_out.imag], dim=-1)
+    coefs = AberrationCoefficients.from_rays(
+        AberrationBasis.axial(3), rays, Rays.from_state(state)
+    )
+    assert coefs["C30"].item() == pytest.approx(cs * abs(D) ** 3, rel=1e-8)
+    expected = theta + (math.pi if inverted else 0.0)
+    assert abs(angle_diff(coefs.rotation.item(), expected, 2 * math.pi)) < 1e-10
 
 
 def test_rescaled_refers_to_image_side_slopes():

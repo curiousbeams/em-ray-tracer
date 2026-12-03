@@ -8,6 +8,7 @@ import torch
 
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.aberrations.fit import fit_coefficients
+from em_ray_tracer.aberrations.rotation import fit_rotation, with_inversion
 from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.rays import Rays
 
@@ -26,6 +27,10 @@ class AberrationCoefficients:
     reference ray (by default the mean of the alive input rays). A drift of dz past the focus
     therefore fits as C10 = dz. To refer the coefficients to image-side slopes (as a probe's
     Cs usually is), use :meth:`rescaled` with the angular magnification.
+
+    The image rotation is removed before the fit, the inversion of a real image included
+    (``rotation`` holds the angle removed). So an uncorrected round lens fits a positive C30
+    whether its image is inverted or not, and a negative C30 means a corrected system.
 
     ``values`` hold complex tensors for terms with an azimuthal orientation and real tensors
     otherwise. All of them carry gradients back to the system parameters.
@@ -49,7 +54,10 @@ class AberrationCoefficients:
         rotation: torch.Tensor | Literal["standard"] = "standard",
         spread_tol: tuple[float, float] | None = None,
     ) -> Self:
-        """Fit from complex input slopes, input positions and output positions."""
+        """Fit from complex input slopes, input positions and output positions.
+
+        Without output slopes, "standard" can only fit the rotation from positions, modulo pi;
+        :meth:`from_rays` also settles the inversion."""
         values, residual, larmor_rotation = fit_coefficients(
             basis, omega, w, w_out, weight=weight, spread_tol=spread_tol, rotation=rotation
         )
@@ -68,6 +76,10 @@ class AberrationCoefficients:
 
         ``reference`` is ``(w_ref, omega_ref)``; it defaults to the mean input position and
         slope of the rays that reach the output alive. Dead rays get zero weight.
+
+        ``rotation="standard"`` fits the image rotation from the ray positions (modulo pi) and
+        takes the inversion of a real image from the paraxial slope map (``with_inversion``);
+        a tensor is used as given.
         """
         alive = rays_in.alive & rays_out.alive
         weight = rays_out.weight * alive
@@ -78,17 +90,21 @@ class AberrationCoefficients:
         else:
             w_ref, omega_ref = reference
 
-        omega_roundoff_floor = abs(omega_ref) * RTOL
-        w_roundoff_floor = abs(w_ref) * RTOL
+        omega = rays_in.slope - omega_ref
+        w = rays_in.w - w_ref
+        spread_tol = (abs(w_ref) * RTOL, abs(omega_ref) * RTOL)
+        if isinstance(rotation, str) and rotation == "standard":
+            theta = fit_rotation(w, omega, rays_out.w, weight=weight, spread_tol=spread_tol)
+            rotation = with_inversion(theta, rays_in, rays_out)
 
         return cls.fit(
             basis,
-            omega=rays_in.slope - omega_ref,
-            w=rays_in.w - w_ref,
+            omega=omega,
+            w=w,
             w_out=rays_out.w,
             weight=weight,
             rotation=rotation,
-            spread_tol=(w_roundoff_floor, omega_roundoff_floor),
+            spread_tol=spread_tol,
         )
 
     @classmethod
