@@ -24,7 +24,9 @@ CONE = dict(semiangle=1e-2, n_azimuthal=16, n_shells=8)
 
 
 def fit_at(system, rays, basis=None, plane="detector"):
-    return RayTracer.from_models(system, rays).fit_aberrations(basis, plane=plane,rotation="standard")
+    return RayTracer.from_models(system, rays).fit_aberrations(
+        basis, plane=plane, rotation="standard"
+    )
 
 
 def test_defocus_fits_as_C10():
@@ -37,8 +39,10 @@ def test_defocus_fits_as_C10():
             assert value.abs().item() < 1e-12, name
     assert coefs.residual_rms.item() < 1e-15
 
+
 def angle_diff(a, b, period):
     return (a - b + period / 2) % period - period / 2
+
 
 def test_quadrupole_fits_as_C12():
     # source at 0, quadrupole P at L, detector at L + D: w = (L + D) omega - P L D conj(omega)
@@ -116,7 +120,7 @@ def test_synthetic_axial_coefficients_roundtrip(seed):
         truth[term.name] = value
         cols = term.columns(omega, torch.zeros_like(omega))
         w_out = w_out + re * cols[0] + (im * cols[1] if not term.is_real else 0)
-    coefs = AberrationCoefficients.fit(basis, omega, torch.zeros_like(omega), w_out,rotation=0)
+    coefs = AberrationCoefficients.fit(basis, omega, torch.zeros_like(omega), w_out, rotation=0)
     for name, value in truth.items():
         torch.testing.assert_close(coefs[name], value, rtol=1e-8, atol=1e-10)
 
@@ -162,23 +166,27 @@ def test_full_basis_has_no_conjugate_duplicates():
         if (b, a, d, c) != (a, b, c, d):
             assert (b, a, d, c) not in keys
 
+
 def test_aberation_glaser_third():
-    GLASER={"B0":1, "a":1e-3,"z":10e-3}
-    glaser=RoundFieldLens.glaser(**GLASER)
-    system=OpticalSystem.from_components(glaser)
+    GLASER = {"B0": 1, "a": 1e-3, "z": 10e-3}
+    glaser = RoundFieldLens.glaser(**GLASER)
+    system = OpticalSystem.from_components(glaser)
 
-    solver_3th=SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=3))
-    solver_5th=SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=5))
-    solver_7th=SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=7))
-    rays=Rays.from_cone(**CONE,voltage=1e4)
-    
-    coeff_3th=RayTracer.from_models(system=system,rays=rays,solver=solver_3th).fit_aberrations(basis=AberrationBasis.axial(order=7))
-    coeff_5th=RayTracer.from_models(system=system,rays=rays,solver=solver_5th).fit_aberrations(basis=AberrationBasis.axial(order=7))
-    coeff_7th=RayTracer.from_models(system=system,rays=rays,solver=solver_7th).fit_aberrations(basis=AberrationBasis.axial(order=7))
-    
-    torch.testing.assert_close(coeff_5th["C30"],coeff_3th["C30"],rtol=1e-5,atol=1e-5)
-    torch.testing.assert_close(coeff_7th["C30"],coeff_3th["C30"],rtol=1e-5,atol=1e-5)
+    solver_3th = SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=3))
+    solver_5th = SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=5))
+    solver_7th = SolverBase.from_params(params=SolverParams.NonParaxial(expansion_order=7))
+    rays = Rays.from_cone(**CONE, voltage=1e4)
+
+    coeff_3th = RayTracer.from_models(system=system, rays=rays, solver=solver_3th).fit_aberrations(
+        basis=AberrationBasis.axial(order=7)
+    )
+    coeff_5th = RayTracer.from_models(system=system, rays=rays, solver=solver_5th).fit_aberrations(
+        basis=AberrationBasis.axial(order=7)
+    )
+    coeff_7th = RayTracer.from_models(system=system, rays=rays, solver=solver_7th).fit_aberrations(
+        basis=AberrationBasis.axial(order=7)
+    )
+
+    torch.testing.assert_close(coeff_5th["C30"], coeff_3th["C30"], rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(coeff_7th["C30"], coeff_3th["C30"], rtol=1e-5, atol=1e-5)
     # 5th leaks alpha^2 and 7 leakes alpha^4 from 3th order if not allowed in fitting basis
-
-    
-    

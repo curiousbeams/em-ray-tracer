@@ -80,49 +80,77 @@ def glaser_c30(lens: GlaserLens, voltage: float, z_obj: float, *, rtol: float = 
         B, B2 = float(lens.deriv(0, z)), float(lens.deriv(2, z))
         qb2 = q * B * B
         return [
-            gp, -0.25 * qb2 * g, cp, -0.25 * qb2 * c,
-            0.5 * gp**4 + 0.25 * qb2 * g**2 * gp**2 - 0.125 * q * B * B2 * g**4
+            gp,
+            -0.25 * qb2 * g,
+            cp,
+            -0.25 * qb2 * c,
+            0.5 * gp**4
+            + 0.25 * qb2 * g**2 * gp**2
+            - 0.125 * q * B * B2 * g**4
             + (q * q / 32.0) * B**4 * g**4,
         ]
 
     def hits_axis(z, y):
         return y[0]
+
     hits_axis.terminal = True
     hits_axis.direction = -1
 
-    sol = solve_ivp(rhs, (z0, lens.z_end), [g, gp, c, cp, integral], method="DOP853",
-                    rtol=rtol, atol=1e-20, events=hits_axis)
+    sol = solve_ivp(
+        rhs,
+        (z0, lens.z_end),
+        [g, gp, c, cp, integral],
+        method="DOP853",
+        rtol=rtol,
+        atol=1e-20,
+        events=hits_axis,
+    )
     g, gp, c, cp, integral = sol.y[:, -1]
     if sol.t_events[0].size:
-        z_img = float(sol.t_events[0][0])            # image plane inside the field region
+        z_img = float(sol.t_events[0][0])  # image plane inside the field region
     else:
         if gp >= 0:
             raise ValueError("no real image: the object ray never crosses the axis")
-        z_img = lens.z_end - g / gp                   # exact: straight line after the lens
+        z_img = lens.z_end - g / gp  # exact: straight line after the lens
         dz = z_img - lens.z_end
         integral += 0.5 * gp**4 * dz
         c, cp = c + cp * dz, cp
     magnification = float(c)
     cs = float(integral)
-    return {"Cs_object": cs, "Cs_image": magnification**4 * cs, "M": magnification,
-            "z_img": float(z_img)}
+    return {
+        "Cs_object": cs,
+        "Cs_image": magnification**4 * cs,
+        "M": magnification,
+        "z_img": float(z_img),
+    }
 
 
 def _series_field(lens: GlaserLens, x, y, z, nmax=4):
     """B_x, B_y, B_z from the axial profile, Laplace series to r^(2*nmax)."""
     r2 = x * x + y * y
     bz = np.zeros_like(r2)
-    bt = np.zeros_like(r2)       # B_x = x * bt, B_y = y * bt
+    bt = np.zeros_like(r2)  # B_x = x * bt, B_y = y * bt
     for n in range(nmax + 1):
         bz += (-1.0) ** n * r2**n * lens.deriv(2 * n, z) / (4.0**n * math.factorial(n) ** 2)
         if n >= 1:
-            bt += ((-1.0) ** n / (2.0 ** (2 * n - 1) * math.factorial(n - 1) * math.factorial(n))
-                   * r2 ** (n - 1) * lens.deriv(2 * n - 1, z))
+            bt += (
+                (-1.0) ** n
+                / (2.0 ** (2 * n - 1) * math.factorial(n - 1) * math.factorial(n))
+                * r2 ** (n - 1)
+                * lens.deriv(2 * n - 1, z)
+            )
     return x * bt, y * bt, bz
 
 
-def trace_cs(lens: GlaserLens, voltage: float, z_obj: float, z_img: float, magnification: float,
-             alphas=None, nmax: int = 4) -> float:
+def trace_cs(
+    lens: GlaserLens,
+    voltage: float,
+    z_obj: float,
+    z_img: float,
+    magnification: float,
+    alphas=None,
+    nmax: int = 4,
+) -> float:
     """Zero-aperture Cs from exact-kinematics tracing through the series field.
 
     Integrates the exact Lorentz equation in z (state: x, y, ux = x'/rho, uy = y'/rho, plus the
@@ -141,23 +169,29 @@ def trace_cs(lens: GlaserLens, voltage: float, z_obj: float, z_img: float, magni
         uz = math.sqrt(1.0 - ux * ux - uy * uy)
         bx, by, bz = (float(v) for v in _series_field(lens, np.array(x), np.array(y), z, nmax))
         xp, yp = ux / uz, uy / uz
-        return [xp, yp, kappa * (by - bz * yp), kappa * (-bx + bz * xp),
-                0.5 * kappa * float(lens.deriv(0, z))]
+        return [
+            xp,
+            yp,
+            kappa * (by - bz * yp),
+            kappa * (-bx + bz * xp),
+            0.5 * kappa * float(lens.deriv(0, z)),
+        ]
 
     def delta(alpha):
         rho = math.sqrt(1.0 + alpha * alpha)
         ux, uy = alpha / rho, 0.0
         x = y = theta = 0.0
         z = z_obj
-        if z_obj < lens.z_start:                      # exact drift
+        if z_obj < lens.z_start:  # exact drift
             dz = lens.z_start - z_obj
             uz = math.sqrt(1 - ux * ux - uy * uy)
             x, y, z = x + ux / uz * dz, y + uy / uz * dz, lens.z_start
         z_stop = min(z_img, lens.z_end)
-        sol = solve_ivp(rhs, (z, z_stop), [x, y, ux, uy, theta], method="DOP853",
-                        rtol=1e-13, atol=1e-22)
+        sol = solve_ivp(
+            rhs, (z, z_stop), [x, y, ux, uy, theta], method="DOP853", rtol=1e-13, atol=1e-22
+        )
         x, y, ux, uy, theta = sol.y[:, -1]
-        if z_img > z_stop:                            # exact drift to the image plane
+        if z_img > z_stop:  # exact drift to the image plane
             uz = math.sqrt(1 - ux * ux - uy * uy)
             dz = z_img - z_stop
             x, y = x + ux / uz * dz, y + uy / uz * dz
@@ -166,4 +200,4 @@ def trace_cs(lens: GlaserLens, voltage: float, z_obj: float, z_img: float, magni
     (a1, a2) = alphas
     d1, d2 = delta(a1), delta(a2)
     r = (a1 / a2) ** 2
-    return float((r * d2 - d1) / (r - 1.0))        # removes the alpha^2 (fifth-order) term
+    return float((r * d2 - d1) / (r - 1.0))  # removes the alpha^2 (fifth-order) term

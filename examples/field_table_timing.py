@@ -46,7 +46,10 @@ schiske = FieldLens.schiske(k=0.8, a=4e-3, voltage=VOLTAGE, z=-0.02)
 z_samples = torch.linspace(-60e-3, 60e-3, 10**4, dtype=DTYPE)
 with torch.no_grad():
     samples = torch.stack(
-        [glaser.axial_derivative(0, z_samples)["magnetic"], schiske.axial_derivative(0, z_samples)["electrostatic"]]
+        [
+            glaser.axial_derivative(0, z_samples)["magnetic"],
+            schiske.axial_derivative(0, z_samples)["electrostatic"],
+        ]
     )
 field = SampledAxialField(
     z_samples, samples, KINDS, grounded_check=False, extrapolate="clamp", window_size=10, order=7
@@ -73,18 +76,15 @@ class TabulatedField:
         self.spacing = float(field.half_extent) / n_steps  # h / 2
         grid = half_step_grid(field, n_steps)
         with torch.no_grad():
-            self.values = {
-                n: field.derivative(n, grid)
-                for n in range(max_derivative + 1)
-            }
+            self.values = {n: field.derivative(n, grid) for n in range(max_derivative + 1)}
 
     def derivative(self, n: int, z) -> dict:
         k = (z - self.start) / self.spacing
-        idx=torch.round(k)
-        for i,ki in enumerate(k):
-            if abs(round(float(ki))-ki) > 1e-8:
+        idx = torch.round(k)
+        for i, ki in enumerate(k):
+            if abs(round(float(ki)) - ki) > 1e-8:
                 raise ValueError(f"z = {float(z[i]):.6g} m is not on the half-step grid")
-        deriv_dict={field:self.values[n][field][idx.int()] for field in KINDS}
+        deriv_dict = {field: self.values[n][field][idx.int()] for field in KINDS}
         return deriv_dict
 
 

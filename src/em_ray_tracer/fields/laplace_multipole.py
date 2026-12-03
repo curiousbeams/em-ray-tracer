@@ -42,13 +42,15 @@ from em_ray_tracer.fields.base import Field3D, MultipoleField
 def _c(m, k):  # reduces to _c_axial(k) at m = 0
     return (-0.25) ** k * factorial(m) / (factorial(k) * factorial(k + m))
 
+
 class _Plan(NamedTuple):
-    names: tuple     # (kind, m, series) per row of the fused Horner result
+    names: tuple  # (kind, m, series) per row of the fused Horner result
     K: int
-    calls: tuple     # distinct (m, n): one multipole.derivative call each
-    at: dict         # (m, n) -> [(kind, comp), ...] in the order they enter V
+    calls: tuple  # distinct (m, n): one multipole.derivative call each
+    at: dict  # (m, n) -> [(kind, comp), ...] in the order they enter V
     idx: torch.Tensor
     cmat: torch.Tensor
+
 
 class MultipoleExpansion(Field3D):
     """The 3D field of ``axial`` expanded to ``order`` (transverse) and
@@ -65,15 +67,17 @@ class MultipoleExpansion(Field3D):
 
     # name -> (derivative order of term k, constant of term k, source component)
     _SERIES = {  # name -> (component, derivative order of term k, constant of term k)
-        "Pa":  (0, lambda m, k: 2*k,     lambda m, k: _c(m, k)),
-        "Pb":  (1, lambda m, k: 2*k,     lambda m, k: _c(m, k)),
-        "Qa":  (0, lambda m, k: 2*k + 2, lambda m, k: (k + 1) * _c(m, k + 1)),
-        "Qb":  (1, lambda m, k: 2*k + 2, lambda m, k: (k + 1) * _c(m, k + 1)),
-        "Pza": (0, lambda m, k: 2*k + 1, lambda m, k: _c(m, k)),
-        "Pzb": (1, lambda m, k: 2*k + 1, lambda m, k: _c(m, k)),
+        "Pa": (0, lambda m, k: 2 * k, lambda m, k: _c(m, k)),
+        "Pb": (1, lambda m, k: 2 * k, lambda m, k: _c(m, k)),
+        "Qa": (0, lambda m, k: 2 * k + 2, lambda m, k: (k + 1) * _c(m, k + 1)),
+        "Qb": (1, lambda m, k: 2 * k + 2, lambda m, k: (k + 1) * _c(m, k + 1)),
+        "Pza": (0, lambda m, k: 2 * k + 1, lambda m, k: _c(m, k)),
+        "Pzb": (1, lambda m, k: 2 * k + 1, lambda m, k: _c(m, k)),
     }
 
-    def __init__(self, multipole: MultipoleField, order: int = 3, longitudinal_order: int | None = None):
+    def __init__(
+        self, multipole: MultipoleField, order: int = 3, longitudinal_order: int | None = None
+    ):
         super().__init__()
         self.multipole: MultipoleField = multipole
         self.radial_order = order
@@ -89,33 +93,35 @@ class MultipoleExpansion(Field3D):
     def _build_plan(self) -> _Plan:
         N, L = self.radial_order, self.longitudinal_order
 
-        def count(m, nm):                       # number of terms k of series nm for harmonic m
+        def count(m, nm):  # number of terms k of series nm for harmonic m
             if nm.startswith("Pz"):
-                return max(0, (L + 1 - m) // 2 + 1)         # force order m+2k <= L
+                return max(0, (L + 1 - m) // 2 + 1)  # force order m+2k <= L
             if nm[0] == "P":
-                return max(0, (N + 1 - m) // 2 + 1)     # potential order m+2k <= N+1
-            return max(0, (N + 1 - m) // 2)             # Q_k is P_{k+1}'s u-derivative
+                return max(0, (N + 1 - m) // 2 + 1)  # potential order m+2k <= N+1
+            return max(0, (N + 1 - m) // 2)  # Q_k is P_{k+1}'s u-derivative
 
         names = tuple(
             (kd, m, nm)
             for kd in self._present_kinds()
             for m in self.multipole.harmonics
             for nm in self._SERIES
-            if count(m, nm) > 0 and not (m == 0 and nm.endswith("b"))   # s_0 = 0: no skew at m=0
+            if count(m, nm) > 0 and not (m == 0 and nm.endswith("b"))  # s_0 = 0: no skew at m=0
         )
         S = len(names)
         K = max(count(m, nm) for _, m, nm in names)
 
-        used = {(m, order_of(m, k), kd, comp)
-                for kd, m, nm in names
-                for comp, order_of, _ in [self._SERIES[nm]]
-                for k in range(count(m, nm))}
+        used = {
+            (m, order_of(m, k), kd, comp)
+            for kd, m, nm in names
+            for comp, order_of, _ in [self._SERIES[nm]]
+            for k in range(count(m, nm))
+        }
         calls = tuple(sorted({(m, n) for m, n, _, _ in used}, key=lambda t: (t[1], t[0])))
         at = {c: sorted({(kd, comp) for m, n, kd, comp in used if (m, n) == c}) for c in calls}
         sources = [(m, n, kd, comp) for (m, n) in calls for kd, comp in at[(m, n)]]
         pos = {key: i for i, key in enumerate(sources)}
 
-        idx = torch.full((K, S), len(sources), dtype=torch.long)    # pad -> zero entry
+        idx = torch.full((K, S), len(sources), dtype=torch.long)  # pad -> zero entry
         cmat = torch.zeros(K, S, dtype=DTYPE)
         for s, (kd, m, nm) in enumerate(names):
             comp, order_of, c = self._SERIES[nm]
@@ -128,7 +134,7 @@ class MultipoleExpansion(Field3D):
         key = (self.radial_order, self.longitudinal_order, tuple(self.multipole.harmonics))
         if self._plan_cache is None or self._plan_cache[0] != key:
             self._plan_cache = (key, self._build_plan())
-            self._precalc = False 
+            self._precalc = False
         return self._plan_cache[1]
 
     def _present_kinds(self):
@@ -136,13 +142,14 @@ class MultipoleExpansion(Field3D):
         if not kinds:
             raise ValueError("multipole.fieldkind has neither 'magnetic' nor 'electrostatic'")
         return kinds
+
     # ---------------------------------------------------------- coefficients
     def _coefficients(self, z: torch.Tensor) -> torch.Tensor:
         """Coefficient tensor at z: (K, S, 1) for 0-d z, (G, K, S, 1) for z of shape (G,)."""
         p = self._plan()
         vals = []
-        for (m, n) in p.calls:
-            d = self.multipole.derivative(m, n, z)          # {kind: (a, b)}
+        for m, n in p.calls:
+            d = self.multipole.derivative(m, n, z)  # {kind: (a, b)}
             vals.extend(d[kd][comp] for kd, comp in p.at[(m, n)])
         vals.append(torch.zeros_like(vals[0]))
         V = torch.stack(vals)  # (M+1, *z.shape)
@@ -219,22 +226,28 @@ class MultipoleExpansion(Field3D):
             sm.append(s0 * x + c0 * y)
 
         def grad(kind):
-            g = lambda m, nm: s.get((kind, m, nm), zero)
+            def g(m, nm):
+                return s.get((kind, m, nm), zero)
+
             V = Vx = Vy = Vz = zero
             for m in harmonics:
                 Pa, Pb = g(m, "Pa"), g(m, "Pb")
                 Q = cm[m] * g(m, "Qa") + sm[m] * g(m, "Qb")
-                V  = V + cm[m] * Pa + sm[m] * Pb
+                V = V + cm[m] * Pa + sm[m] * Pb
                 Vx = Vx + 2 * x * Q
                 Vy = Vy + 2 * y * Q
                 if m > 0:
-                    Vx = Vx + m * (cm[m-1] * Pa + sm[m-1] * Pb)
-                    Vy = Vy + m * (cm[m-1] * Pb - sm[m-1] * Pa)
+                    Vx = Vx + m * (cm[m - 1] * Pa + sm[m - 1] * Pb)
+                    Vy = Vy + m * (cm[m - 1] * Pb - sm[m - 1] * Pa)
                 Vz = Vz + cm[m] * g(m, "Pza") + sm[m] * g(m, "Pzb")
             return V, torch.stack((Vx, Vy, Vz), dim=-1)
 
         kinds = self._present_kinds()
-        phi_es, E = grad("electrostatic") if "electrostatic" in kinds else (zero, torch.zeros(len(x), 3, dtype=x.dtype, device=x.device))
+        phi_es, E = (
+            grad("electrostatic")
+            if "electrostatic" in kinds
+            else (zero, torch.zeros(len(x), 3, dtype=x.dtype, device=x.device))
+        )
         _, B = grad("magnetic") if "magnetic" in kinds else (zero, torch.zeros_like(E))
         if voltage is None:
             return E, B, None

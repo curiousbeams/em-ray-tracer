@@ -49,7 +49,14 @@ class FieldComponent(ComponentBase):
     Glaser lens fifteenfold and spread C30 across expansion orders by 2e-4, against 1e-6 here.
     """
 
-    def __init__(self, field: AxialField | MultipoleField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
+    def __init__(
+        self,
+        field: AxialField | MultipoleField | Field3D,
+        *,
+        z: float,
+        taper: float = 0.4,
+        **kwargs,
+    ):
         super().__init__(z=z, **kwargs)
         if not 0.0 <= taper <= 1.0:
             raise ValueError(f"taper is a fraction of the half-extent in [0, 1], got {taper}")
@@ -217,7 +224,7 @@ class RoundFieldLens(FieldComponent):
             kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
             for kind in parts[0]
         }
-        
+
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """Constructs local transfer map from the for principal rays.
         order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
@@ -237,27 +244,26 @@ class MultipoleFieldLens(FieldComponent):
 
     is_field = "multipole"
 
-
     @classmethod
     def from_axial_analytical(
         cls,
-        multipole: dict[int,Callable[[torch.Tensor],torch.Tensor]],
+        multipole: dict[int, Callable[[torch.Tensor], torch.Tensor]],
         fieldkind: Literal["electrostatic"] | Literal["magnetic"] | tuple[str, ...],
         z: float,
         half_extent: float,
         **kwargs,
     ) -> Self:
         """Multipole strengths as functions of a single (0-d) z.
-        
-            ``multipole[m]`` is either one callable (normal component a_m only) or a pair of callable's
-            ``(a_m, b_m)`` (normal, skew). Each callable maps a 0-d z to a 0-d tensor
-            (single field kind) or a (K,) tensor, one entry per name in ``fieldkind``.
-            Torch ops only (no .item(), no in-place ops).\n
-        
-            Convention: each callable should return a respective potential i.g. phi_e/phi_b
-            m >= 1 are strengths of the scalar potential; m = 0 is the
-            profile the expansion's m = 0 series expects and which should be returned by the multipole function,
-            this should follow the convention: **E**=grad(phi_e), **B**=grad(phi_b).
+
+        ``multipole[m]`` is either one callable (normal component a_m only) or a pair of callable's
+        ``(a_m, b_m)`` (normal, skew). Each callable maps a 0-d z to a 0-d tensor
+        (single field kind) or a (K,) tensor, one entry per name in ``fieldkind``.
+        Torch ops only (no .item(), no in-place ops).\n
+
+        Convention: each callable should return a respective potential i.g. phi_e/phi_b
+        m >= 1 are strengths of the scalar potential; m = 0 is the
+        profile the expansion's m = 0 series expects and which should be returned by the multipole function,
+        this should follow the convention: **E**=grad(phi_e), **B**=grad(phi_b).
         """
         return cls(
             MultipoleAnalytical(multipole=multipole, fieldkind=fieldkind, half_extent=half_extent),
@@ -288,7 +294,7 @@ class MultipoleFieldLens(FieldComponent):
             )
             for kind in parts[0]
         }
-        
+
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """Constructs local transfer map from the for principal rays.
         order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
@@ -305,14 +311,15 @@ class MultipoleFieldLens(FieldComponent):
 
 class FieldLens(FieldComponent):
     """A lens defined by its 3D field (magnetic and/or electrostatic)."""
-    is_field="3D"
+
+    is_field = "3D"
 
     def __init__(self, field: AxialField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
         super().__init__(field, z=z, taper=taper, **kwargs)
         if self.field.grid[2][-1] != -self.field.origin[2]:
-            self.z_end_rel_cut=self.field.grid[2][-1]
-            self.z_start_rel_cut=self.field.grid[2][0]
-        
+            self.z_end_rel_cut = self.field.grid[2][-1]
+            self.z_start_rel_cut = self.field.grid[2][0]
+
     @classmethod
     def from_3D_samples(
         cls,
@@ -322,12 +329,18 @@ class FieldLens(FieldComponent):
         spacing: tuple[float, float, float],
         z: float,
         B_kwargs: dict = {},
-        **kwargs
+        **kwargs,
     ) -> Self:
-        return cls(FieldMap3D(E,B,origin,spacing,**B_kwargs),z=z,**kwargs)
+        return cls(FieldMap3D(E, B, origin, spacing, **B_kwargs), z=z, **kwargs)
 
-    def evaluate(self, x: torch.Tensor | float, y: torch.Tensor | float, z: torch.Tensor | float, voltage: float = 0) -> dict:
-        return self.field.evaluate(x, y, z-self.z, voltage=voltage)
+    def evaluate(
+        self,
+        x: torch.Tensor | float,
+        y: torch.Tensor | float,
+        z: torch.Tensor | float,
+        voltage: float = 0,
+    ) -> dict:
+        return self.field.evaluate(x, y, z - self.z, voltage=voltage)
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """Constructs local transfer map from the for principal rays.
@@ -337,6 +350,4 @@ class FieldLens(FieldComponent):
         asses around a relevant order of magnitude and prevent blow up."""
         from em_ray_tracer.solvers.ode import field3d_transfer_map
 
-        return field3d_transfer_map(
-            self, order=order, voltage=voltage, r_interest=self.r_interest
-        )
+        return field3d_transfer_map(self, order=order, voltage=voltage, r_interest=self.r_interest)

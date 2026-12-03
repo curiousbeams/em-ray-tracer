@@ -33,17 +33,18 @@ class AxialField(nn.Module, ABC):
     def half_extent(self) -> float:
         """Half-width [m] beyond which the field is negligible; sets the integration span."""
 
+
 class MultipoleField(nn.Module, ABC):
     """Multipole field built upon the electrostatic and magnetic potentials. \n
     Note the sign and constants convention for the used definitions E_z=grad(phi_e), B_z=grad(phi_b)"""
 
     @abstractmethod
-    def derivative(self,m: int ,n: int , z: torch.Tensor) -> dict:
+    def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the m-th angular profile at ``z`` (n = 0 is the profile).
         For n=0 it is simply returns the on axis potential phi_e and phi_b in contrast to AxialField"""
 
     def forward(self, z: torch.Tensor) -> dict:
-        return sum([self.derivative(0, m, z) for m in range(self.highest_angular+1)])
+        return sum([self.derivative(0, m, z) for m in range(self.highest_angular + 1)])
 
     @property
     @abstractmethod
@@ -54,7 +55,6 @@ class MultipoleField(nn.Module, ABC):
     @abstractmethod
     def harmonics(self) -> tuple[int, ...]:
         """sorted tuple of ascending harmonics defined by the multipole component"""
-
 
     @property
     def highest_angular(self) -> int:
@@ -67,6 +67,6 @@ class Field3D(nn.Module, ABC):
 
     @abstractmethod
     def evaluate(
-        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,*, voltage: float = 0
-    ) -> tuple[torch.Tensor, torch.Tensor,torch.Tensor|None]:
+        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor, *, voltage: float = 0
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Return ``(E, B, phi)``, each shaped ``(*x.shape, 3)``."""

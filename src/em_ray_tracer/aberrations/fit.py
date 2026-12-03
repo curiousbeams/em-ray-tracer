@@ -17,7 +17,7 @@ def fit_coefficients(
     weight: torch.Tensor | None = None,
     rotation: torch.Tensor | Literal["standard"] = "standard",
     rcond: float = 1e-10,
-    spread_tol: tuple[float,float]|None = None
+    spread_tol: tuple[float, float] | None = None,
 ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
     """Fit ``w_out ~ sum_k delta_w_k(omega, w)`` for the terms of ``basis``.
 
@@ -38,12 +38,12 @@ def fit_coefficients(
     """
 
     # --- remove rotation ---
-    if rotation == "standard":    
-        rotation = fit_rotation(w,omega,w_out,weight=weight,spread_tol=spread_tol)
-    else :
-        rotation = torch.as_tensor(rotation,dtype=DTYPE).detach()
-    w_out=w_out*torch.exp(-1j*rotation) #de-rotation
-    
+    if rotation == "standard":
+        rotation = fit_rotation(w, omega, w_out, weight=weight, spread_tol=spread_tol)
+    else:
+        rotation = torch.as_tensor(rotation, dtype=DTYPE).detach()
+    w_out = w_out * torch.exp(-1j * rotation)  # de-rotation
+
     # --- final fit ---
     A, index = basis.design_matrix(omega, w)
     if weight is None:
@@ -75,7 +75,3 @@ def fit_coefficients(
         (im if is_imag else re)[name] = xi
     values = {name: torch.complex(re[name], im[name]) if name in im else re[name] for name in re}
     return values, residual_rms, rotation
-
-    
-    
-

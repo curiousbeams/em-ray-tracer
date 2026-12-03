@@ -210,7 +210,7 @@ class LaplaceExpansion(Field3D):
         return acc
 
     def evaluate(
-        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor,*, voltage: float | None = None
+        self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor, *, voltage: float | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         p = self._plan()
         u = torch.addcmul(x * x, y, y)

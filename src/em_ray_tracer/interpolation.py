@@ -1,9 +1,9 @@
-
 """Namespace holding different interpolation methods used throughout em-ray-tracer,
 they allow compatibility with pytorch. \n
 Supported interpolation methods:\n
     B-spline (tensor product, any number of dimensions)
 """
+
 from dataclasses import dataclass
 
 import torch
@@ -51,10 +51,12 @@ def b_spline_make_knots(z: torch.Tensor, p: int, n_spans: int) -> torch.Tensor:
     interior = z[lo] * (1 - frac) + z[hi] * frac
     return torch.cat([z[:1].expand(p + 1), interior, z[-1:].expand(p + 1)])
 
+
 def b_spline_make_knots_interp(z: torch.Tensor, p: int) -> torch.Tensor:
     """Clamped not-a-knot vector for odd p: n samples give exactly n basis functions."""
     h = (p + 1) // 2
-    return torch.cat([z[:1].expand(p + 1), z[h:len(z) - h], z[-1:].expand(p + 1)])
+    return torch.cat([z[:1].expand(p + 1), z[h : len(z) - h], z[-1:].expand(p + 1)])
+
 
 # ---------- B-spline main ----------
 @dataclass
@@ -85,6 +87,7 @@ class b_spline:
         d > 1:  n is a tuple of d ints, e.g. (1, 0, 0) = df/dx, (1, 0, 1) =
                 d2f/dxdz (n = 0 gives the value); z0 is (d,) or (..., d)
     """
+
     z: torch.Tensor | list | tuple
     field_values: torch.Tensor
     order: int | list | tuple = 5
@@ -92,7 +95,7 @@ class b_spline:
     lam: float | list | tuple = 0.0
     penalty_order: int | list | tuple = 2
     extrapolate: str = "error"
-    interpolate: bool = False      # new: exact interpolation (odd order, not-a-knot)
+    interpolate: bool = False  # new: exact interpolation (odd order, not-a-knot)
 
     # --- setup checks ---
     def __post_init__(self):
@@ -113,9 +116,9 @@ class b_spline:
         lams = per_dim(self.lam, "lam")
         penalties = per_dim(self.penalty_order, "penalty_order")
 
-        if self.interpolate and any(l > 0 for l in lams):
+        if self.interpolate and any(lam > 0 for lam in lams):
             raise ValueError("lam > 0 is a smoothing option; use interpolate=False")
-        
+
         for g, p, w in zip(grids, orders, windows):
             if self.interpolate:
                 if p % 2 == 0:
@@ -128,14 +131,14 @@ class b_spline:
                 raise ValueError("z must be strictly ascending")
             if g.dtype != grids[0].dtype or g.device != grids[0].device:
                 raise ValueError("all grid axes must share dtype and device")
-        
+
         if self.extrapolate not in ("error", "clamp", "polynomial"):
             raise ValueError("extrapolate must be 'error', 'clamp' or 'polynomial'")
 
         shape = tuple(len(g) for g in grids)
         if self.field_values.ndim not in (d, d + 1) or self.field_values.shape[:d] != shape:
             raise ValueError(f"field_values must have shape {shape} or {shape} + (C,)")
-        self.squeeze = (self.field_values.ndim == d)
+        self.squeeze = self.field_values.ndim == d
         y = self.field_values.unsqueeze(-1) if self.squeeze else self.field_values
 
         # --- calculation of coefficients ---
@@ -143,17 +146,16 @@ class b_spline:
         # along one axis at a time, never building the full (huge) system.
         knots = []
         coeff = y
-        for axis, (g, p, w, lam, q) in enumerate(
-                zip(grids, orders, windows, lams, penalties)):
+        for axis, (g, p, w, lam, q) in enumerate(zip(grids, orders, windows, lams, penalties)):
             moved = coeff.movedim(axis, 0)
             rest = moved.shape[1:]
             rhs = moved.reshape(len(g), -1)
 
             if self.interpolate:
                 t = b_spline_make_knots_interp(g, p)
-                B = b_spline_design_matrix(t, g, p)            # square (n, n)
+                B = b_spline_design_matrix(t, g, p)  # square (n, n)
                 n_basis = len(g)
-                solved = torch.linalg.solve(B, rhs)            # LU, no BᵀB
+                solved = torch.linalg.solve(B, rhs)  # LU, no BᵀB
             else:
                 n_spans = max(1, len(g) // w)
                 t = b_spline_make_knots(g, p, n_spans)
@@ -163,27 +165,27 @@ class b_spline:
                 B = b_spline_design_matrix(t, g, p)
                 A = B.T @ B
                 if lam > 0:
-                    D = torch.diff(torch.eye(n_basis, dtype=g.dtype, device=g.device),
-                                   n=q, dim=0)
+                    D = torch.diff(torch.eye(n_basis, dtype=g.dtype, device=g.device), n=q, dim=0)
                     A = A + lam * D.T @ D
                 L, info = torch.linalg.cholesky_ex(A)
                 if info.item() != 0:
                     raise ValueError(
                         f"Normal equations are singular/ill-conditioned along axis {axis}: "
                         "too few samples per knot span (Schoenberg-Whitney). Increase "
-                        "window_size, set lam > 0 or use float64.")
+                        "window_size, set lam > 0 or use float64."
+                    )
                 solved = torch.cholesky_solve(B.T @ rhs, L)
 
             coeff = solved.reshape((n_basis,) + rest).movedim(0, axis)
             knots.append(t)
-        
+
         self.ndim = d
         self.orders = orders
         self.knots = knots
         self.lo = torch.stack([t[0] for t in knots])
         self.hi = torch.stack([t[-1] for t in knots])
         self.y = y
-        self.coeff = coeff                            # (nb_1, ..., nb_d, C)
+        self.coeff = coeff  # (nb_1, ..., nb_d, C)
         self._deriv_cache = {}
 
     # --- derivative coefficients ---
@@ -191,7 +193,7 @@ class b_spline:
         """Coefficients, knots and degrees of the n-th (mixed) derivative."""
         knots, degrees = [], []
         for t, p, nd in zip(self.knots, self.orders, n):
-            knots.append(t[nd: len(t) - nd])
+            knots.append(t[nd : len(t) - nd])
             degrees.append(p - nd)
 
         if n in self._deriv_cache:
@@ -201,7 +203,7 @@ class b_spline:
         for axis, (t, p, nd) in enumerate(zip(self.knots, self.orders, n)):
             for _ in range(nd):
                 n_coeff = cn.shape[axis]
-                dt = t[p + 1: p + n_coeff] - t[1: n_coeff]
+                dt = t[p + 1 : p + n_coeff] - t[1:n_coeff]
                 shape = [1] * cn.ndim
                 shape[axis] = -1
                 cn = p * torch.diff(cn, dim=axis) / dt.reshape(shape)
@@ -225,12 +227,12 @@ class b_spline:
 
         z0 = torch.as_tensor(z0, dtype=self.lo.dtype, device=self.lo.device)
         if d == 1:
-            batch = () if z0.ndim == 0 else (z0.numel(),)      # flattens
+            batch = () if z0.ndim == 0 else (z0.numel(),)  # flattens
         else:
             if z0.ndim == 0 or z0.shape[-1] != d:
                 raise ValueError(f"z0 must have shape (..., {d})")
             batch = z0.shape[:-1]
-        x = z0.reshape(-1, d)                                  # (m, d)
+        x = z0.reshape(-1, d)  # (m, d)
         m, C = len(x), self.y.shape[-1]
 
         if ((x < self.lo) | (x > self.hi)).any():
@@ -254,27 +256,31 @@ class b_spline:
                 idx = (k - p).unsqueeze(1) + torch.arange(p + 1, device=x.device)
                 flat = (flat.unsqueeze(2) * cn.shape[axis] + idx.unsqueeze(1)).flatten(1)
                 basis.append(Nv)
-            out = cn.reshape(-1, C)[flat]                      # (m, P, C)
+            out = cn.reshape(-1, C)[flat]  # (m, P, C)
 
             # contract one axis at a time, last axis first
             for Nv in reversed(basis):
                 out = out.reshape(m, out.shape[1] // Nv.shape[1], Nv.shape[1], C)
                 out = (out * Nv[:, None, :, None]).sum(dim=2)
-            out = out[:, 0]                                    # (m, C)
+            out = out[:, 0]  # (m, C)
 
         out = out.reshape(batch + (C,))
         return out[..., 0] if self.squeeze else out
-#endregion ---------- B-spline ----------
 
-#region --- Linear ---
 
-def _segment(zq,z_sample):
-    return (torch.searchsorted(z_sample, zq.contiguous(), right=True) - 1).clamp(0, len(z_sample) - 2)
+# endregion ---------- B-spline ----------
 
-def linear_interpolate(v : torch.Tensor, zq : torch.Tensor, z_sample : torch.Tensor):  
-    i = _segment(zq,z_sample)
+# region --- Linear ---
+
+
+def _segment(zq, z_sample):
+    return (torch.searchsorted(z_sample, zq.contiguous(), right=True) - 1).clamp(
+        0, len(z_sample) - 2
+    )
+
+
+def linear_interpolate(v: torch.Tensor, zq: torch.Tensor, z_sample: torch.Tensor):
+    i = _segment(zq, z_sample)
     t = (zq - z_sample[i]) / (z_sample[i + 1] - z_sample[i])
     t = t.view(-1, *[1] * (v.ndim - 1))
-    return torch.lerp(v[i], v[i + 1], t) 
-
-
+    return torch.lerp(v[i], v[i + 1], t)

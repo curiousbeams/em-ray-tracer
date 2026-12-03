@@ -11,5 +11,5 @@ from em_ray_tracer.components.thin import (
 from em_ray_tracer.components.field_lenses import (
     FieldComponent as FieldComponent,
     FieldLens as FieldLens,
-    RoundFieldLens as RoundFieldLens
+    RoundFieldLens as RoundFieldLens,
 )

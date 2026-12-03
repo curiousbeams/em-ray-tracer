@@ -17,22 +17,23 @@ from em_ray_tracer.transfer_map import TransferMap, drift_map
 if TYPE_CHECKING:
     from em_ray_tracer.system import FieldSpan, OpticalSystem
 
-def _unbiased_weigthed_var(x:torch.Tensor,weights:torch.Tensor):
-    """at dim -1, correction factor is 1 to make it unbiased"""
-    w_sum=weights.sum(dim=-1)
-    mean=(weights*x).sum(dim=-1)/w_sum
-    squared_mean=(weights*x.pow(2)).sum(dim=-1)/w_sum
-    var_bias=squared_mean - mean.pow(2)
 
-    #unbiase the biased variance
-    correction=w_sum.pow(2)/(w_sum.pow(2)-weights.pow(2).sum(dim=-1))
-    var_unbias=var_bias*correction
+def _unbiased_weigthed_var(x: torch.Tensor, weights: torch.Tensor):
+    """at dim -1, correction factor is 1 to make it unbiased"""
+    w_sum = weights.sum(dim=-1)
+    mean = (weights * x).sum(dim=-1) / w_sum
+    squared_mean = (weights * x.pow(2)).sum(dim=-1) / w_sum
+    var_bias = squared_mean - mean.pow(2)
+
+    # unbiase the biased variance
+    correction = w_sum.pow(2) / (w_sum.pow(2) - weights.pow(2).sum(dim=-1))
+    var_unbias = var_bias * correction
     return var_unbias
+
 
 def _weight_hold(v, zq, z_sample):  # previous value, for weights
     i = (torch.searchsorted(z_sample, zq.contiguous(), right=True) - 1).clamp(0, len(z_sample) - 1)
     return v[i]
-
 
 
 @dataclass
@@ -58,7 +59,7 @@ class Trajectory:
             state=torch.stack([r.state for r in snapshots]),
             alive=torch.stack([r.alive for r in snapshots]),
             weight=torch.stack([r.weight for r in snapshots]),
-            _least_rms=None
+            _least_rms=None,
         )
 
     def least_rms(self, domain: tuple[float, float] | None = None):
@@ -74,44 +75,56 @@ class Trajectory:
                 domain[1] = self.z[-1]
 
             x, y, z = self.state[..., X], self.state[..., Y], self.z
-            W=self.weight*self.alive.to(DTYPE)
+            W = self.weight * self.alive.to(DTYPE)
 
             dz_set = z[1:] - z[:-1]
             asc = torch.cat([torch.tensor([True], device=dz_set.device), (dz_set > 0)])
             dz_set = dz_set[dz_set != 0]
             dz = torch.min(dz_set)
-            x, y, z , W= x[asc], y[asc], z[asc], W[asc]
+            x, y, z, W = x[asc], y[asc], z[asc], W[asc]
 
             keep = (z > domain[0]) & (z < domain[1])
             inner = torch.argwhere(keep)
             keep[inner[0] - 1] = True
             keep[inner[-1] + 1] = True
-            x, y, z, W= x[keep], y[keep], z[keep], W[keep]
+            x, y, z, W = x[keep], y[keep], z[keep], W[keep]
 
             n_points = ((domain[1] - domain[0]) / dz + 1).clip(max=1000)
             z_domain = torch.linspace(domain[0], domain[1], int(n_points), dtype=DTYPE)
 
-
-            r2 = _unbiased_weigthed_var(linear_interpolate(x,z_domain,z),_weight_hold(W,z_domain,z)) + _unbiased_weigthed_var(
-                linear_interpolate(y,z_domain,z),_weight_hold(W,z_domain,z))
+            r2 = _unbiased_weigthed_var(
+                linear_interpolate(x, z_domain, z), _weight_hold(W, z_domain, z)
+            ) + _unbiased_weigthed_var(
+                linear_interpolate(y, z_domain, z), _weight_hold(W, z_domain, z)
+            )
             least_rms_arg = torch.argmin(r2)
 
             # extra refinement
             for _ in range(10):
                 z_domain = torch.linspace(
-                    z_domain[least_rms_arg - 1], z_domain[least_rms_arg + 1], int(n_points), dtype=DTYPE
+                    z_domain[least_rms_arg - 1],
+                    z_domain[least_rms_arg + 1],
+                    int(n_points),
+                    dtype=DTYPE,
                 )
-                wh=_weight_hold(W,z_domain,z)
-                r2 = _unbiased_weigthed_var(linear_interpolate(x,z_domain,z),wh) + _unbiased_weigthed_var(
-                    linear_interpolate(y,z_domain,z), wh
-                )
+                wh = _weight_hold(W, z_domain, z)
+                r2 = _unbiased_weigthed_var(
+                    linear_interpolate(x, z_domain, z), wh
+                ) + _unbiased_weigthed_var(linear_interpolate(y, z_domain, z), wh)
                 least_rms_arg = torch.argmin(r2)
-                error=0
-                error += (z_domain[least_rms_arg - 1]-z_domain[least_rms_arg]).abs() if least_rms_arg != 0 else (z_domain[least_rms_arg + 1]-z_domain[least_rms_arg]).abs()
-                error += (z_domain[least_rms_arg + 1]-z_domain[least_rms_arg]).abs() if least_rms_arg != len(z_domain)-1 else (z_domain[least_rms_arg - 1]-z_domain[least_rms_arg]).abs()
-                if error < sqrt(torch.finfo(DTYPE).tiny) :
+                error = 0
+                error += (
+                    (z_domain[least_rms_arg - 1] - z_domain[least_rms_arg]).abs()
+                    if least_rms_arg != 0
+                    else (z_domain[least_rms_arg + 1] - z_domain[least_rms_arg]).abs()
+                )
+                error += (
+                    (z_domain[least_rms_arg + 1] - z_domain[least_rms_arg]).abs()
+                    if least_rms_arg != len(z_domain) - 1
+                    else (z_domain[least_rms_arg - 1] - z_domain[least_rms_arg]).abs()
+                )
+                if error < sqrt(torch.finfo(DTYPE).tiny):
                     break
-
 
             self._least_rms = z_domain[least_rms_arg], torch.sqrt(r2[least_rms_arg])
         return self._least_rms

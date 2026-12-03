@@ -179,7 +179,10 @@ def test_skew_is_rotated_normal(kind, m):
     ang = -math.pi / (2 * m)
     c, s = math.cos(ang), math.sin(ang)
     x, y = pts()
-    zero = lambda z: torch.zeros_like(z)
+
+    def zero(z):
+        return torch.zeros_like(z)
+
     fa = field(make({m: gauss}, kind, order=5), kind, c * x - s * y, s * x + c * y)
     fb = field(make({m: (zero, gauss)}, kind, order=5), kind, x, y)
     # rotate the transverse components back with R^T
@@ -213,7 +216,10 @@ def test_superposition_of_harmonics(kind):
 def test_kinds_are_independent():
     x, y = pts()
     both = MultipoleAnalytical(
-        {0: lambda z: torch.stack([lorentz(z), gauss(z)]), 2: lambda z: torch.stack([bump(z), lorentz(z)])},
+        {
+            0: lambda z: torch.stack([lorentz(z), gauss(z)]),
+            2: lambda z: torch.stack([bump(z), lorentz(z)]),
+        },
         fieldkind=("electrostatic", "magnetic"),
         half_extent=10.0,
     )
@@ -254,7 +260,10 @@ def _laplacian_residual(order):
     z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
     _, _, p = exp.evaluate(x, y, z, voltage=0.0)
     grads = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
-    lap = sum(torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum() for g, v in zip(grads, (x, y, z)))
+    lap = sum(
+        torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum()
+        for g, v in zip(grads, (x, y, z))
+    )
     return lap.abs().item()
 
 
@@ -270,6 +279,7 @@ def test_round_divergence_unpaired_term():
     """Extension of the old identity test: m = 0, order N, longitudinal L = N + 1.
     div grad V = unpaired top term of the r-series, ~ r^(2K) f^(2K+2). Checked via Laplace
     residual falling by the right power when r is halved."""
+
     def resid(r):
         exp = make({0: lorentz}, "electrostatic", order=3, longitudinal_order=4)
         x = torch.tensor([r], dtype=DTYPE, requires_grad=True)
@@ -277,7 +287,14 @@ def test_round_divergence_unpaired_term():
         z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
         _, _, p = exp.evaluate(x, y, z, voltage=0.0)
         gs = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
-        return sum(torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum() for g, v in zip(gs, (x, y, z))).abs().item()
+        return (
+            sum(
+                torch.autograd.grad(g.sum(), v, retain_graph=True)[0].sum()
+                for g, v in zip(gs, (x, y, z))
+            )
+            .abs()
+            .item()
+        )
 
     ratio = resid(0.1) / resid(0.05)
     assert ratio > 2**3.5  # leading unpaired term scales as r^4 for order 3
@@ -295,7 +312,9 @@ def test_pre_calc_matches_direct(kind):
     x, y = pts()
     for k in range(2 * n_steps + 1):
         z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=DTYPE)
-        torch.testing.assert_close(field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13)
+        torch.testing.assert_close(
+            field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13
+        )
     assert cached.misses == 0
 
 

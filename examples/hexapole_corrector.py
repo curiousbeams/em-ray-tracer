@@ -31,11 +31,11 @@ import numpy as np
 import torch
 from matplotlib.patches import Rectangle
 
-from em_ray_tracer import AberrationBasis, RoundFieldLens, OpticalSystem, Plane, Rays, RayTracer
+from em_ray_tracer import AberrationBasis, OpticalSystem, Plane, Rays, RayTracer, RoundFieldLens
 from em_ray_tracer.aberrations.coefficients import AberrationCoefficients
 from em_ray_tracer.components.thin import Multipole
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
-from em_ray_tracer.rays import XP, YP, X, Y
+from em_ray_tracer.rays import X
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.visualization import plot_rays
@@ -48,7 +48,7 @@ SOURCE_ANGLE = 3e-3  # source semi-angle [rad]
 Z_END = 310 * MM  # traced span: 0 to here
 
 # name: (centre, half-width a) [m]
-ORDER_HEXAPOLE=3
+ORDER_HEXAPOLE = 3
 LENSES = {
     "C": (35 * MM, 3 * MM),
     "TL1": (130 * MM, 4 * MM),
@@ -160,7 +160,7 @@ def hexapole(K, centre, length, n, label):
         return []
     n = n if length > 0 else 1
     zs = [centre] if n == 1 else [centre - length / 2 + length * (i + 0.5) / n for i in range(n)]
-    return [Multipole(ORDER_HEXAPOLE,K / n, z=z, name=f"{label}_{i}") for i, z in enumerate(zs)]
+    return [Multipole(ORDER_HEXAPOLE, K / n, z=z, name=f"{label}_{i}") for i, z in enumerate(zs)]
 
 
 def column(B0, K1=0, K2=0, length=LENGTH, n=SLICES):
@@ -174,7 +174,7 @@ def column(B0, K1=0, K2=0, length=LENGTH, n=SLICES):
 
 
 PARAXIAL = ODESolver.paraxial(IntegratorParams.RK4(dz=DZ))
-SOLVER =  ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=DZ))
+SOLVER = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=DZ))
 BASIS = AberrationBasis.axial(order=5)
 FIT_RAYS = Rays.from_cone(semiangle=SOURCE_ANGLE, n_azimuthal=24, n_shells=6, voltage=VOLTAGE)
 

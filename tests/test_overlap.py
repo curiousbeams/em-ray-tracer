@@ -95,7 +95,9 @@ def test_two_half_lenses_at_one_place_equal_the_whole(name):
     solver = solvers()[name]
     half = dict(GLASER, B0=GLASER["B0"] / 2)
     whole = final(solver, RoundFieldLens.glaser(**GLASER, z=0.0))
-    halves = final(solver, RoundFieldLens.glaser(**half, z=0.0), RoundFieldLens.glaser(**half, z=0.0))
+    halves = final(
+        solver, RoundFieldLens.glaser(**half, z=0.0), RoundFieldLens.glaser(**half, z=0.0)
+    )
     torch.testing.assert_close(halves, whole, rtol=1e-12, atol=1e-18)
 
 

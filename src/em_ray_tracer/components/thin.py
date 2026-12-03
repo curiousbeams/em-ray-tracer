@@ -63,36 +63,40 @@ class Quadrupole(ComponentBase):
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         return quadrupole_map(self.power, self.orientation)
 
+
 class Multipole(ComponentBase):
     """Thin multipole : nth order where order 2 is equal to quadrupole, the nth order specifies n-fold multipole"""
 
     config_fields = ("order", "power", "orientation")
 
-    def __init__(self, order: int, power: float | complex,* ,z: float, orientation: float = 0.0, **kwargs):
+    def __init__(
+        self, order: int, power: float | complex, *, z: float, orientation: float = 0.0, **kwargs
+    ):
         super().__init__(z=z, **kwargs)
         if not isinstance(order, int):
             raise TypeError("supply an integer order, non-integer order multipoles do not exist")
         if order < 1:
             raise ValueError(f"order must be larger or equal to 1, it is now {order}")
         if isinstance(power, complex) and power.imag != 0 and orientation != 0:
-            raise ValueError("power is complex while orientation is non-zero, this would compound the rotations. " \
-            "Please only use only one way of specifying rotation")
-        self.order=order
+            raise ValueError(
+                "power is complex while orientation is non-zero, this would compound the rotations. "
+                "Please only use only one way of specifying rotation"
+            )
+        self.order = order
         self.power = as_parameter(power)
         self.orientation = as_parameter(orientation)
 
     def local_transfer_map(self, order=1, voltage=None):
         return None  # nonlinear: crossed by ``apply``
 
-    def apply(self, rays : Rays, **kwargs):
+    def apply(self, rays: Rays, **kwargs):
         s = rays.state.clone()
         w = torch.complex(s[..., X], s[..., Y])
-        strength=self.power * torch.exp(1j * self.order *self.orientation)
-        kick = -strength * w.conj() ** (self.order-1)
+        strength = self.power * torch.exp(1j * self.order * self.orientation)
+        kick = -strength * w.conj() ** (self.order - 1)
         s[..., XP] = s[..., XP] + kick.real
         s[..., YP] = s[..., YP] + kick.imag
         return rays.replace(state=s, z=self.z_end)
-
 
 
 DeflectorKind = Literal["magnetic", "electrostatic", "achromatic"]

@@ -119,9 +119,9 @@ def test_laplace_expansion_divergence_identity():
 def test_quadrupole_matches_multipole_4():
     p = 1
     ori = 1
-    z0=1
-    rays=Rays.from_cone(semiangle=1e-3)
+    z0 = 1
+    rays = Rays.from_cone(semiangle=1e-3)
 
-    quad = Quadrupole(power=p,z=z0,orientation=ori)
-    multi = Multipole(order=2,power=p,z=z0,orientation=ori)
+    quad = Quadrupole(power=p, z=z0, orientation=ori)
+    multi = Multipole(order=2, power=p, z=z0, orientation=ori)
     torch.testing.assert_close(quad.apply(rays=rays), multi.apply(rays=rays))

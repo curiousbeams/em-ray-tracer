@@ -236,9 +236,7 @@ def solver(dz):
 
 def make_lens(data, z=0.05, **spline):
     E, B, origin, spacing = data
-    return FieldLens.from_3D_samples(
-        E, B, origin, spacing, z=z, B_kwargs={**spline}
-    )
+    return FieldLens.from_3D_samples(E, B, origin, spacing, z=z, B_kwargs={**spline})
 
 
 def rays_at_start(lens, state):
