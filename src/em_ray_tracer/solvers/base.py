@@ -1,8 +1,7 @@
 """Solver interface and the trace result it returns."""
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from math import sqrt
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Self
 
 import torch
@@ -50,7 +49,7 @@ class Trajectory:
     state: torch.Tensor
     alive: torch.Tensor
     weight: torch.Tensor
-    _least_rms: tuple[torch.Tensor, torch.Tensor]
+    _least_rms: dict = field(default_factory=dict, repr=False)  # cache, per domain
 
     @classmethod
     def from_snapshots(cls, snapshots: list[Rays]) -> Self:
@@ -59,75 +58,60 @@ class Trajectory:
             state=torch.stack([r.state for r in snapshots]),
             alive=torch.stack([r.alive for r in snapshots]),
             weight=torch.stack([r.weight for r in snapshots]),
-            _least_rms=None,
         )
 
-    def least_rms(self, domain: tuple[float, float] | None = None):
-        if self._least_rms is None or domain is not None:
-            from em_ray_tracer.interpolation import linear_interpolate
+    def least_rms(self, domain: tuple[float | None, float | None] | None = None):
+        """The plane of least RMS spot size within ``domain`` = (z_min, z_max), and that RMS
+        radius. None, for the domain or either end, means the trajectory's own end.
 
-            domain = list(domain)
-            if domain is None:
-                domain = (self.z[0], self.z[-1])
-            if domain[0] is None:
-                domain[0] = self.z[0]
-            if domain[1] is None:
-                domain[1] = self.z[-1]
+        Rays are weighted by ``weight * alive``, and positions between snapshots are
+        interpolated linearly. This is the minimum-RMS plane, not the disc of least confusion
+        (for a uniformly filled aperture they sit at 2/3 and 3/4 of the C30 defocus). The z of
+        the minimum comes from a grid search, so it carries no gradient; the radius does.
+        """
+        lo = self.z[0] if domain is None or domain[0] is None else domain[0]
+        hi = self.z[-1] if domain is None or domain[1] is None else domain[1]
+        key = (float(lo), float(hi))
+        if key not in self._least_rms:
+            self._least_rms[key] = self._least_rms_in(lo, hi)
+        return self._least_rms[key]
 
-            x, y, z = self.state[..., X], self.state[..., Y], self.z
-            W = self.weight * self.alive.to(DTYPE)
+    def _least_rms_in(self, lo, hi):
+        from em_ray_tracer.interpolation import linear_interpolate
 
-            dz_set = z[1:] - z[:-1]
-            asc = torch.cat([torch.tensor([True], device=dz_set.device), (dz_set > 0)])
-            dz_set = dz_set[dz_set != 0]
-            dz = torch.min(dz_set)
-            x, y, z, W = x[asc], y[asc], z[asc], W[asc]
+        x, y, z = self.state[..., X], self.state[..., Y], self.z
+        W = self.weight * self.alive.to(DTYPE)
 
-            keep = (z > domain[0]) & (z < domain[1])
-            inner = torch.argwhere(keep)
-            keep[inner[0] - 1] = True
-            keep[inner[-1] + 1] = True
-            x, y, z, W = x[keep], y[keep], z[keep], W[keep]
+        dz_set = z[1:] - z[:-1]
+        asc = torch.cat([torch.tensor([True], device=dz_set.device), (dz_set > 0)])
+        dz = torch.min(dz_set[dz_set != 0])
+        x, y, z, W = x[asc], y[asc], z[asc], W[asc]
 
-            n_points = ((domain[1] - domain[0]) / dz + 1).clip(max=1000)
-            z_domain = torch.linspace(domain[0], domain[1], int(n_points), dtype=DTYPE)
+        # the samples inside the domain and one neighbour on each side, where there is one
+        keep = (z > lo) & (z < hi)
+        inner = torch.argwhere(keep)
+        keep[max(int(inner[0]) - 1, 0)] = True
+        keep[min(int(inner[-1]) + 1, len(keep) - 1)] = True
+        x, y, z, W = x[keep], y[keep], z[keep], W[keep]
 
-            r2 = _unbiased_weigthed_var(
-                linear_interpolate(x, z_domain, z), _weight_hold(W, z_domain, z)
-            ) + _unbiased_weigthed_var(
-                linear_interpolate(y, z_domain, z), _weight_hold(W, z_domain, z)
-            )
-            least_rms_arg = torch.argmin(r2)
+        def r2_at(zq):
+            w = _weight_hold(W, zq, z)
+            return _unbiased_weigthed_var(
+                linear_interpolate(x, zq, z), w
+            ) + _unbiased_weigthed_var(linear_interpolate(y, zq, z), w)
 
-            # extra refinement
-            for _ in range(10):
-                z_domain = torch.linspace(
-                    z_domain[least_rms_arg - 1],
-                    z_domain[least_rms_arg + 1],
-                    int(n_points),
-                    dtype=DTYPE,
-                )
-                wh = _weight_hold(W, z_domain, z)
-                r2 = _unbiased_weigthed_var(
-                    linear_interpolate(x, z_domain, z), wh
-                ) + _unbiased_weigthed_var(linear_interpolate(y, z_domain, z), wh)
-                least_rms_arg = torch.argmin(r2)
-                error = 0
-                error += (
-                    (z_domain[least_rms_arg - 1] - z_domain[least_rms_arg]).abs()
-                    if least_rms_arg != 0
-                    else (z_domain[least_rms_arg + 1] - z_domain[least_rms_arg]).abs()
-                )
-                error += (
-                    (z_domain[least_rms_arg + 1] - z_domain[least_rms_arg]).abs()
-                    if least_rms_arg != len(z_domain) - 1
-                    else (z_domain[least_rms_arg - 1] - z_domain[least_rms_arg]).abs()
-                )
-                if error < sqrt(torch.finfo(DTYPE).tiny):
-                    break
-
-            self._least_rms = z_domain[least_rms_arg], torch.sqrt(r2[least_rms_arg])
-        return self._least_rms
+        n_points = max(3, int(((hi - lo) / dz + 1).clip(max=1000)))
+        z_grid = torch.linspace(lo, hi, n_points, dtype=DTYPE)
+        r2 = r2_at(z_grid)
+        i = int(torch.argmin(r2))
+        for _ in range(10):  # refine on the bracket around the minimum, clamped at the ends
+            a, b = z_grid[max(i - 1, 0)], z_grid[min(i + 1, len(z_grid) - 1)]
+            if float(b - a) <= 1e-12 * max(1.0, abs(float(z_grid[i]))):
+                break
+            z_grid = torch.linspace(a, b, n_points, dtype=DTYPE)
+            r2 = r2_at(z_grid)
+            i = int(torch.argmin(r2))
+        return z_grid[i], torch.sqrt(r2[i])
 
 
 @dataclass

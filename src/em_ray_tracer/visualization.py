@@ -8,7 +8,7 @@ import numpy as np
 
 from em_ray_tracer.components.thin import Aperture, Biprism, Deflector, Plane, ThinLens
 from em_ray_tracer.rays import Rays, X, Y
-from em_ray_tracer.solvers import IntegratorParams, ODESolver, Trace, Trajectory
+from em_ray_tracer.solvers import IntegratorParams, ODESolver, Trace
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.tracer import RayTracer
 
@@ -244,9 +244,8 @@ class Standardplots:
             else:
                 axis[i + offset].set_title(f"non paraxial order: {2 * i - 1}")
             if POLC_domain is not None:
-                traj: Trajectory = trace.trajectory.least_rms(domain=POLC_domain)
-                z_POLC, r2_POLC = traj
-                r_POLC = r2_POLC.item() * 1e9  # mu
+                z_POLC, r_POLC = trace.trajectory.least_rms(domain=POLC_domain)
+                r_POLC = r_POLC.item() * 1e9  # nm
                 POLC = Plane(z=float(z_POLC), name=f"POLC, radius : {round(r_POLC)} $nm$")
                 system.add(POLC)
                 axis[i + offset], r = plot_rays(
