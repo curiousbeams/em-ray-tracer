@@ -319,14 +319,14 @@ This is the one data structure every other module passes around: a batch of rays
 
 <details><summary><b>Answers</b></summary>
 
-1. **`{"name": "nonparaxial", "expansion_order": 5, "integrator": {"name": "rk4", "dz": 1e-6}}`.** `from_params` returns an `ODESolver` with `NonParaxialEquations(5)` and `RK4(dz=1e-6)`; constructing it succeeds. It fails only when a trace reaches a `FieldLens` and calls the stubbed `bind`. A system of thin elements traces fine. By contrast, `SolverParams.Lorentz()` fails immediately in `from_params`.
+1. **`{"name": "nonparaxial", "expansion_order": 5, "integrator": {"name": "rk4", "dz": 1e-6}}`.** `from_params` returns an `ODESolver` with `NonParaxialEquations(5)` and `RK4(dz=1e-6)`; constructing it succeeds. It fails only when a trace reaches a `RoundFieldLens` and calls the stubbed `bind`. A system of thin elements traces fine. By contrast, `SolverParams.Lorentz()` fails immediately in `from_params`.
 2. The shared loop:
    - walks the segments and applies the exact drift across each gap;
    - records the rays at each `Plane`;
    - builds up the overall transfer map, or gives up with `None`;
    - saves snapshots when `record=True`;
    - packages everything into the `Trace`.
-3. **In slope coordinates a field-free drift is exact at every order and energy,** so no solver could do better, and integrating it would only add error and cost. Nothing is lost: the ODE solver integrates exactly where there is field, inside each `FieldLens`'s span (±10a by default). Field tails beyond that span are ignored, but that's a choice made by the field lens.
+3. **In slope coordinates a field-free drift is exact at every order and energy,** so no solver could do better, and integrating it would only add error and cost. Nothing is lost: the ODE solver integrates exactly where there is field, inside each `RoundFieldLens`'s span (±10a by default). Field tails beyond that span are ignored, but that's a choice made by the field lens.
 4. Three cases:
    - an element with no map (`Biprism`);
    - a field lens under the ODE solver, whose rays are integrated numerically with no map;
@@ -352,7 +352,7 @@ Everything here is fully connected to the rest of the package; only the physics 
 
 **What to notice**
 
-1. **`FieldComponent` / `FieldLens`:**
+1. **`FieldComponent` / `RoundFieldLens`:**
    - The lens occupies `z ± field.half_extent` (10a by default), and the field's own coordinate is measured from the lens centre.
    - Entry points: `glaser`, `schiske`, `from_axial_samples`.
    - `local_transfer_map` is a stub. It will trace `Rays.principal()` through the field with the paraxial solver (step 1, Q6) to get the thick-lens matrix, which for a magnetic lens has the R(θ)·L structure.
@@ -370,13 +370,13 @@ Everything here is fully connected to the rest of the package; only the physics 
 
 **Questions**
 
-1. What span of z does `FieldLens.glaser(B0, a, z=0)` occupy? What happens if you also place a `ThinLens` at z = 5a?
+1. What span of z does `RoundFieldLens.glaser(B0, a, z=0)` occupy? What happens if you also place a `ThinLens` at z = 5a?
 2. Why does `AxialField` expose `derivative(n, z)` rather than just `B(z)`? Which derivatives does the paraxial equation need?
-3. Predict what happens today when you trace a system containing a `FieldLens` with:
+3. Predict what happens today when you trace a system containing a `RoundFieldLens` with:
    - (a) `TransferMatrixSolver()`;
    - (b) `ODESolver.paraxial()`;
    - (c) `ODESolver.paraxial()`, but rays with `voltage=None`.
-4. Once the paraxial equations exist, how would you build `FieldLens.local_transfer_map` in a few lines?
+4. Once the paraxial equations exist, how would you build `RoundFieldLens.local_transfer_map` in a few lines?
 5. You implement `GlaserField.derivative` correctly. What does pytest report for its test, and what should you do? What if your implementation is wrong, so the assertion fails?
 6. Which integrator would you choose for the paraxial Glaser trace, and why not velocity-Verlet?
 
@@ -385,7 +385,7 @@ Everything here is fully connected to the rest of the package; only the physics 
 1. **[−10a, +10a].** The span is `extent · a`, with `extent` = 10 by default, where the field has fallen to 1% of its peak. A `ThinLens` at 5a lies inside it, so `segments()` raises the overlap error; superposing overlapping fields isn't supported yet.
 2. **The off-axis (Laplace) expansion to order N needs derivatives up to 2N+1,** e.g. the 7th at N = 3. Finite differences lose all their significant digits by then, hence the exact formula. The paraxial equation needs B and B′ for a magnetic lens (B′ enters the lab-frame x–y coupling), and φ, φ′, φ″ for an electrostatic one.
 3. Today:
-   - (a) `FieldLens.local_transfer_map` raises `NotImplementedError`.
+   - (a) `RoundFieldLens.local_transfer_map` raises `NotImplementedError`.
    - (b) `ParaxialEquations.bind` raises `NotImplementedError`.
    - (c) `ValueError`: field components need the beam energy. This check runs before `bind`.
 4. **Trace `Rays.principal(z=lens.z_start, voltage=...)` through the lens alone with `ODESolver.paraxial()`.** The final states give the columns of the 4×4 transverse block. Put them in a 6×6 identity; the δ entries stay zero at first order, because chromatic terms (x·δ) are second order.

@@ -36,7 +36,7 @@ from typing import Self
 
 import torch
 
-from em_ray_tracer import FieldLens, OpticalSystem, Rays
+from em_ray_tracer import OpticalSystem, Rays, RoundFieldLens
 from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
 from em_ray_tracer.rays import XP, YP, X, Y
 from em_ray_tracer.solvers.integrators import rk4_step
@@ -48,8 +48,10 @@ A = 4e-3  # half-width of both fields [m]
 FOCUS = 20e-3  # where the parallel beam should first cross the axis [m]
 DZ = 10e-6  # RK4 step [m]
 
-MAGNETIC = FieldLens.glaser(B0=1.0, a=A, z=0.0)  # per tesla: the right-hand side scales it by B0
-ELECTROSTATIC = FieldLens.schiske(k=0.5, a=A, voltage=VOLTAGE, z=0.0)
+MAGNETIC = RoundFieldLens.glaser(
+    B0=1.0, a=A, z=0.0
+)  # per tesla: the right-hand side scales it by B0
+ELECTROSTATIC = RoundFieldLens.schiske(k=0.5, a=A, voltage=VOLTAGE, z=0.0)
 Z_START, Z_END = float(MAGNETIC.z_start), float(MAGNETIC.z_end)
 
 
@@ -192,7 +194,7 @@ print(
 
 package = ODESolver.paraxial(IntegratorParams.RK4(dz=DZ))
 checks = (
-    ("Glaser", FieldLens.glaser(B0=B0, a=A, z=0.0), dict(electrostatic=None)),
+    ("Glaser", RoundFieldLens.glaser(B0=B0, a=A, z=0.0), dict(electrostatic=None)),
     ("Schiske", ELECTROSTATIC, dict(magnetic=None)),
 )
 for name, lens, only in checks:

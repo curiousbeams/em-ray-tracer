@@ -34,7 +34,7 @@ Everything is torch and float64, so any number you compute can be a loss.
 
 ## Design rules
 
-- **One class per swappable thing.** Examples: `ThinLens` vs `FieldLens`, `TransferMatrixSolver` vs `ODESolver`, `AberrationBasis.axial` vs `.round_lens`.
+- **One class per swappable thing.** Examples: `ThinLens` vs `RoundFieldLens`, `TransferMatrixSolver` vs `ODESolver`, `AberrationBasis.axial` vs `.round_lens`.
 - **Classmethods for alternative entry points; a plain `__init__` for the canonical one.** `ThinLens(power=...)` is canonical, and `ThinLens.from_focal_length(f)` converts from the familiar form. Likewise `DoubleDeflector(tilt, pivot=..., beam_shift=...)` is canonical because tilt and shift are what you optimize, and `DoubleDeflector.from_excitations(a1, a2, ...)` converts from coil excitations. The stored parameters are the ones you want to control, so that constraints are exact: a pure pivot is `learn("tilt")` with `beam_shift` frozen.
 - **Dataclasses for configuration.** `SolverParams`, `IntegratorParams`, `OptimizerParams` and `SchedulerParams` are namespaces of `@dataclass`es with a `_name` and a `parse_dict`. A config can therefore be a dataclass or a plain dict (e.g. from YAML):
   ```python
@@ -187,7 +187,7 @@ Higher orders follow the TRANSPORT convention. They are stored in `TransferMap.h
 Solvers never touch components directly. They walk `system.segments(z_start, z_end)`, a list of:
 
 - `Gap(z0, z1)`: field-free space, which every solver treats as a drift. This is exact at every order, because a straight line is linear in slope coordinates.
-- `Element(component)`: a thin element (`z_start == z_end`) or an extended one (`DoubleDeflector`, `FieldLens`).
+- `Element(component)`: a thin element (`z_start == z_end`) or an extended one (`DoubleDeflector`, `RoundFieldLens`).
 
 A component implements `local_transfer_map(order, voltage)`, its map in its own aligned frame. The base class adds misalignment. Elements that are not polynomial maps override `apply(rays)`:
 - **Aperture:** a mask; its map is the identity. With `edge_width > 0` the edge is soft: rays in the band `radius ± edge_width/2` keep a smoothstep fraction of their weight. That makes current and weighted spot sizes differentiable in `radius`, so the aperture can be optimized, e.g. the smallest spot subject to a minimum current (`SpotSize` + `Transmission(target, at_least=True)`; see `examples/optimize_lenses.py`). The gradient comes only from rays inside the band, so it should hold several of them. Use a hard edge for plain simulation.
@@ -202,7 +202,7 @@ A component implements `local_transfer_map(order, voltage)`, its map in its own 
 | thin | its map | its map / `apply` |
 | field (`FieldComponent`) | its thick-lens map | integrate `equations.bind(component, voltage)` with the integrator |
 
-So a system of thin elements traces identically under both solvers (tested). A `FieldLens` traces under the paraxial `ODESolver` today; the transfer-matrix solver needs `FieldLens.local_transfer_map`, which is still a stub.
+So a system of thin elements traces identically under both solvers (tested). A `RoundFieldLens` traces under the paraxial `ODESolver` today; the transfer-matrix solver needs `RoundFieldLens.local_transfer_map`, which is still a stub.
 
 ## Aberrations
 
@@ -232,7 +232,7 @@ The stubs raise `NotImplementedError`, and `tests/test_stubs.py` holds the tests
 
 1. **Done: `GlaserField.derivative` / `SchiskeField.derivative`** (`fields/analytic.py`). The closed-form nth derivative of 1/(a²+z²); the module docstring derives it and shows a symbolic cross-check, and `tests/test_fields.py` checks it against nested autograd up to the 7th derivative.
 2. **Done: `ParaxialEquations.bind`** (`solvers/ode.py`). The lab-frame paraxial equation, written out in the docstring. It is checked against the Glaser closed form (`tests/test_stubs.py`) and, in `tests/test_paraxial.py`, against a weak electrostatic lens's power, the electrostatic Wronskian and the sense of the Larmor rotation.
-3. **`FieldLens.local_transfer_map`** (`components/field_lenses.py`). Integrate the principal rays g and h, then add the Larmor rotation. The test is that the TM solver matches the ODE solver.
+3. **`RoundFieldLens.local_transfer_map`** (`components/field_lenses.py`). Integrate the principal rays g and h, then add the Larmor rotation. The test is that the TM solver matches the ODE solver.
 4. **Second-order maps.** `TransferMap.compose` for `higher`, and second-order maps for field lenses. Chromatic aberration lands here.
 5. **`LaplaceExpansion.evaluate` and `NonParaxialEquations.bind`**, the third-order field and the full equations. The payoff is fitting C30 of a Glaser lens and comparing it with its known closed form. Build `LaplaceExpansion` as the ν = 0 case of the general `MultipoleField` element (milestone M2 in the [roadmap](roadmap.md)), which also covers deflectors, stigmators and correctors.
 6. **`SampledAxialField` and `FieldMap3D`**, plus the Lorentz/Boris solver, for FEM fields.

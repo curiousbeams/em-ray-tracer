@@ -9,17 +9,17 @@ their tails overlap where lenses are close. The lens strengths are solved on the
 summed, tapered profile so that the source is imaged to the crossover between the transfer
 lenses and to the probe, and H1's centre is imaged onto H2's.
 
-Each hexapole is ``n`` thin kicks spread over its length, d(omega) = -(K/n) conj(w)^2 with a
-complex K (strength and orientation). H2's K is solved so that the second-order three-fold
-astigmatism A2 cancels at the probe; the common scale is then set so that C30 vanishes for the
-40 mm hexapoles. The thin hexapole is the one piece the package doesn't have yet.
+Each hexapole is ``n`` thin kicks spread over its length (``Multipole`` of order 3),
+d(omega) = -(K/n) conj(w)^2 with a complex K (strength and orientation). H2's K is solved so
+that the second-order three-fold astigmatism A2 cancels at the probe; the common scale is then
+set so that C30 vanishes for the 40 mm hexapoles.
 
 The figure compares five columns (no corrector, H1 alone, and H1 + H2 at 0, 20 and 40 mm) with
 the rays, the summed axial field, and the spot at the probe. A2 cancels for any hexapole
 length, but the negative C30 that cancels the round lenses' Cs comes only from the hexapoles'
 finite length: the thin pair leaves C30 where it was.
 
-Run (about 80 s): uv run python examples/hexapole_corrector.py [output.png]
+Run (about 15 s): uv run python examples/hexapole_corrector.py [output.png]
 """
 
 import cmath
@@ -43,12 +43,12 @@ from em_ray_tracer.visualization import plot_rays
 MM = 1e-3
 VOLTAGE = 200e3
 Q = ETA**2 / relativistic_potential(VOLTAGE)  # r'' = -(Q B^2 / 4) r in the Larmor frame
-DZ = 20e-5
+DZ = 200e-6
 SOURCE_ANGLE = 3e-3  # source semi-angle [rad]
 Z_END = 310 * MM  # traced span: 0 to here
+ORDER_HEXAPOLE = 3
 
 # name: (centre, half-width a) [m]
-ORDER_HEXAPOLE = 3
 LENSES = {
     "C": (35 * MM, 3 * MM),
     "TL1": (130 * MM, 4 * MM),
@@ -64,24 +64,6 @@ SLICES = 16
 INK, INK_2, SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 RAY = "#2a78d6"
 HEXAPOLE = "#eb6834"
-
-
-"""class ThinHexapole(ComponentBase):
-
-    def __init__(self, strength: complex, *, z: float, **kwargs):
-        super().__init__(z=z, **kwargs)
-        self.strength = complex(strength)
-
-    def local_transfer_map(self, order=1, voltage=None):
-        return None  # nonlinear: crossed by ``apply``
-
-    def apply(self, rays, **kwargs):
-        s = rays.state.clone()
-        w = torch.complex(s[..., X], s[..., Y])
-        kick = -self.strength * w.conj() ** 2
-        s[..., XP] = s[..., XP] + kick.real
-        s[..., YP] = s[..., YP] + kick.imag
-        return rays.replace(state=s, z=self.z_end)"""
 
 
 # region --- design: paraxial radial equation on the summed field ---

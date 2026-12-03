@@ -29,7 +29,7 @@ import time
 
 import torch
 
-from em_ray_tracer import FieldLens, OpticalSystem, Rays
+from em_ray_tracer import OpticalSystem, Rays, RoundFieldLens
 from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields import SampledAxialField
 from em_ray_tracer.solvers.ode import ODESolver
@@ -41,8 +41,8 @@ DZ = float(sys.argv[1]) if len(sys.argv) > 1 else 10e-6  # RK4 step [m]
 KINDS = ("magnetic", "electrostatic")
 
 # a Glaser and a Schiske profile, sampled on 10^4 points and fitted with a spline
-glaser = FieldLens.glaser(B0=0.1, a=4e-3, z=0.03)
-schiske = FieldLens.schiske(k=0.8, a=4e-3, voltage=VOLTAGE, z=-0.02)
+glaser = RoundFieldLens.glaser(B0=0.1, a=4e-3, z=0.03)
+schiske = RoundFieldLens.schiske(k=0.8, a=4e-3, voltage=VOLTAGE, z=-0.02)
 z_samples = torch.linspace(-60e-3, 60e-3, 10**4, dtype=DTYPE)
 with torch.no_grad():
     samples = torch.stack(
@@ -54,7 +54,7 @@ with torch.no_grad():
 field = SampledAxialField(
     z_samples, samples, KINDS, grounded_check=False, extrapolate="clamp", window_size=10, order=7
 )
-lens = FieldLens(field, z=0.06)
+lens = RoundFieldLens(field, z=0.06)
 
 
 def half_step_grid(field, n_steps: int) -> torch.Tensor:
@@ -122,7 +122,7 @@ with torch.no_grad():
     t_fly, fly = timed(lambda: solver.trace(OpticalSystem.from_components(lens), rays))
     # LaplaceExpansion at order N needs derivatives up to N + 1 (of phi)
     t_build, table = timed(lambda: TabulatedField(field, n_steps, ORDER + 1))
-    tabulated = FieldLens(table, z=float(lens.z))
+    tabulated = RoundFieldLens(table, z=float(lens.z))
     t_table, tab = timed(lambda: solver.trace(OpticalSystem.from_components(tabulated), rays))
 
 print(f"on the fly: {t_fly:6.2f} s")

@@ -1,6 +1,6 @@
 import torch
 
-from em_ray_tracer.components import Aperture, FieldLens, Plane
+from em_ray_tracer.components import Aperture, Plane, RoundFieldLens
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.visualization import Standardplots
@@ -18,7 +18,7 @@ def analytic(z: torch.Tensor):
     return phi
 
 
-lens = FieldLens.from_axial_analytical(
+lens = RoundFieldLens.from_axial_analytical(
     axial=analytic, fieldkind="electrostatic", half_extent=50e-3, z=50e-3
 )
 detector = Plane(z=100e-3, name="detector")
