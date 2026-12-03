@@ -282,7 +282,14 @@ class MultipoleFieldLens(FieldComponent):
     def axial_derivative(self, m: int, n: int, z: torch.Tensor | float) -> dict:
         """The n-th z-derivative of harmonic ``m``'s strength at the absolute position ``z``
         (n = 0 is the strength itself), tapered at the ends. Returns {kind: (a, b)} like
-        ``MultipoleField.derivative``. The field's own coordinate is measured from the lens centre."""
+        ``MultipoleField.derivative``. The field's own coordinate is measured from the lens centre.
+
+        The window multiplies the strength, which vanishes at the ends for every m >= 1 and for
+        the grounded electrostatic potential at m = 0. The magnetic scalar potential of a round
+        field does not (a Glaser lens's is B0 a atan(z/a), +-B0 a pi/2 at the ends): windowing it
+        would add a field phi_b w' of order B0 a / (taper width). So for magnetic m = 0 the window
+        multiplies B = phi_b', as ``RoundFieldLens`` does; the potential itself (n = 0) is never
+        used for the magnetic force and is returned as it is."""
         zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
         half = float(self.field.half_extent)
         width = self.taper * half
@@ -295,13 +302,18 @@ class MultipoleFieldLens(FieldComponent):
         window = [smoothstep(j, t) * slope**j for j in range(n + 1)]
         parts = [self.field.derivative(m, k, zeta) for k in range(n + 1)]  # {kind: (a, b)} each
 
-        return {
-            kind: tuple(
-                sum(math.comb(n, k) * parts[k][kind][c] * window[n - k] for k in range(n + 1))
-                for c in (0, 1)  # normal (a) and skew (b) share the same window
-            )
-            for kind in parts[0]
-        }
+        def tapered(kind: str, c: int) -> torch.Tensor:  # c: 0 normal (a), 1 skew (b)
+            if m == 0 and kind == "magnetic":
+                if n == 0:
+                    return parts[0][kind][c]
+                # (phi_b' w)^(n-1) = sum_k C(n-1, k) phi_b^(k+1) w^(n-1-k)
+                return sum(
+                    math.comb(n - 1, k) * parts[k + 1][kind][c] * window[n - 1 - k]
+                    for k in range(n)
+                )
+            return sum(math.comb(n, k) * parts[k][kind][c] * window[n - k] for k in range(n + 1))
+
+        return {kind: (tapered(kind, 0), tapered(kind, 1)) for kind in parts[0]}
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """The map from the principal rays traced through the expansion to ``order``. At order 1

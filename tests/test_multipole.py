@@ -407,6 +407,22 @@ def test_magnetic_quadrupole_lens_kicks_like_a_thin_multipole():
         assert abs(k.real) < 1e-3 * expected  # second-order remainder only
 
 
+def test_round_magnetic_multipole_lens_traces_like_the_glaser_lens():
+    """A Glaser field given as its m = 0 scalar potential, B0 a atan(z/a). That potential is
+    +-B0 a pi/2 at the ends, so the taper must act on B = phi_b' (as for the round lens), not on
+    the potential; both lenses then see the same tapered B and its expansion."""
+    from em_ray_tracer import MultipoleFieldLens, RoundFieldLens
+
+    B0, a = 0.1, 4e-3
+    phi_b = lambda z: B0 * a * torch.atan(z / a)  # noqa: E731
+    state = [[1e-3, 0, 0, 0], [0, 2e-3, 5e-4, 0]]
+    glaser = _trace_to(RoundFieldLens.glaser(B0=B0, a=a, z=0.05), state)
+    multi = MultipoleFieldLens.from_axial_analytical(
+        {0: phi_b}, "magnetic", z=0.05, half_extent=10 * a
+    )
+    torch.testing.assert_close(_trace_to(multi, state).state, glaser.state, rtol=1e-12, atol=1e-15)
+
+
 def test_multipole_lens_needs_the_nonparaxial_equations():
     from em_ray_tracer import MultipoleFieldLens, ODESolver, Rays
 
