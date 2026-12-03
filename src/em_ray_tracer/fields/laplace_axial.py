@@ -13,15 +13,16 @@ same series with F = phi give the potential phi(r, z) (the F_z line) and its gra
 Truncating at N leaves exactly one unpaired term in the divergence,
 (-1)^N / (2^(2N) (N!)^2) r^(2N) F^(2N+1)(z); asserting that identity is a good test.
 
-Order 1 is the paraxial field and order 3 is where spherical aberration appears. Order N keeps
-the transverse field to r^N, the longitudinal field to r^L (L = ``longitudinal_order``, default
-N, so r^(N - 1) for odd N) and the potential to r^(N + 1), which the transverse field needs. The
+Order 1 is the paraxial field. The exact kinematics of the ray equation already add third-order
+terms on top of it (for a strong Glaser lens most of C30, see examples/spherical_aberration.py);
+order 3 adds the field's own third-order terms, which make C30 exact. Order N keeps the
+transverse field to r^N, the longitudinal field to r^L (L = ``longitudinal_order``, default N,
+so r^(N - 1) for odd N) and the potential to r^(N + 1), which the transverse field needs. The
 longitudinal field enters the ray equation multiplied by a slope, so with L = N every term of
-the ray equation through order N is present and none beyond, for both field kinds (the
-``r^2 B''`` term in B_z is most of a magnetic lens's spherical aberration). For odd N the
-truncated field is then divergence-free; pass L = N + 1 instead to make it exactly the gradient
-of the truncated potential. The two choices differ only at order N + 2. Reference implementation:
-``laplaceExpansion`` in the em-widgets kit (kit/nonparaxial.js).
+the ray equation through order N is present and none beyond, for both field kinds. For odd N
+the truncated field is then divergence-free; pass L = N + 1 instead to make it exactly the
+gradient of the truncated potential. The two choices differ only at order N + 2. Reference
+implementation: ``laplaceExpansion`` in the em-widgets kit (kit/nonparaxial.js).
 
 Implementation notes
 --------------------
