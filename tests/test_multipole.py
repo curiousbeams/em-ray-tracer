@@ -111,24 +111,45 @@ def test_two_fieldkinds_split_correctly():
 
 
 # ------------------------------------------------------------------ round (m = 0) closed form
+@pytest.mark.parametrize("longitudinal", [3, 4])
 @pytest.mark.parametrize("kind", KINDS)
-def test_round_matches_laplace_series(kind):
-    """m = 0, order 3: V = f - u/4 f'' + u^2/64 f'''', grad V analytically."""
+def test_round_matches_laplace_series(kind, longitudinal):
+    """m = 0, order 3: V = f - u/4 f'' + u^2/64 f''''. The transverse field is grad V; the
+    longitudinal one stops at r^2 by default (L = 3) and is all of dV/dz with L = 4."""
     f = lorentz
     d = {n: dn(f, n)(Z.reshape(1)) for n in (1, 2, 3, 4, 5)}
     x, y = pts()
     u = x**2 + y**2
-    exp = make({0: f}, kind, order=3)
+    exp = make({0: f}, kind, order=3, longitudinal_order=longitudinal)
     s = SIGN[kind]
+    top = u**2 * d[5] / 64 if longitudinal == 4 else 0.0
     expected = torch.stack(
         (
             x * (-d[2] / 2 + u * d[4] / 16),
             y * (-d[2] / 2 + u * d[4] / 16),
-            d[1] - u * d[3] / 4 + u**2 * d[5] / 64,
+            d[1] - u * d[3] / 4 + top,
         ),
         dim=-1,
     )
     torch.testing.assert_close(field(exp, kind, x, y), s * expected, rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("order", [1, 3, 5])
+@pytest.mark.parametrize("kind", KINDS)
+def test_round_harmonic_matches_axial_expansion(kind, order):
+    """The m = 0 harmonic and LaplaceExpansion truncate the same way at every order. The round
+    expansion takes the axial field itself: phi for the electrostatic kind, B = phi_b' for the
+    magnetic one."""
+    from em_ray_tracer.fields import LaplaceExpansion
+    from em_ray_tracer.fields.analytic import AxialAnalytical
+
+    profile = lorentz if kind == "electrostatic" else torch.func.grad(lorentz)
+    axial = AxialAnalytical(profile, fieldkind=kind, half_extent=10.0)
+    x, y = pts()
+    got = make({0: lorentz}, kind, order=order).evaluate(x, y, Z, voltage=0.0)
+    want = LaplaceExpansion(axial, order=order).evaluate(x, y, Z, voltage=0.0)
+    for g, w in zip(got, want):
+        torch.testing.assert_close(g, w, rtol=1e-12, atol=1e-14)
 
 
 def test_round_potential_series():
@@ -239,8 +260,11 @@ def test_magnetic_only_leaves_E_zero_and_p_is_voltage():
 
 # ------------------------------------------------------------------ sign convention
 def test_E_is_positive_grad_of_potential():
-    """Pins the E/p convention: E = -grad(p) with p the physical potential on the trajectory."""
-    exp = make({0: lorentz, 2: gauss, 3: (bump, lorentz)}, "electrostatic", order=5)
+    """Pins the E/p convention: E = -grad(p) with p the physical potential on the trajectory.
+    With longitudinal_order = order + 1 the field is exactly the gradient of the truncated p."""
+    exp = make(
+        {0: lorentz, 2: gauss, 3: (bump, lorentz)}, "electrostatic", order=5, longitudinal_order=6
+    )
     x, y = pts(3)
     x, y = x.clone().requires_grad_(), y.clone().requires_grad_()
     z = Z.clone().requires_grad_()

@@ -1,31 +1,32 @@
-"""Off-axis expansion of an axisymmetric field from its axial profile.
+"""Off-axis expansion of a multipole field from its axial harmonics.
 
-Laplace's equation fixes the off-axis field term by term from the axial profile F(z):
+Each harmonic m of the scalar potential is set by two axial strengths, a normal a_m(z) (the
+cos(m theta) part) and a skew b_m(z) (sin(m theta): the same pattern rotated by 90/m degrees):
 
-    F_z = sum_{n=0..N}  (-1)^n / (2^(2n) (n!)^2)       r^(2n)   F^(2n)(z)
-    F_x = sum_{n=1..N}  (-1)^n / (2^(2n-1) (n-1)! n!)  x r^(2n-2) F^(2n-1)(z)
-    F_y = the same with y in place of x
+    V = sum_m sum_k c(m, k) r^(m + 2k) [a_m^(2k)(z) cos(m theta) + b_m^(2k)(z) sin(m theta)],
+    c(m, k) = (-1/4)^k m! / (k! (k + m)!).
 
-Truncating at N leaves exactly one unpaired term in the divergence,
-(-1)^N / (2^(2N) (N!)^2) r^(2N) F^(2N+1)(z); asserting that identity is a good test.
+Near the axis a_m is the coefficient of r^m cos(m theta); the k >= 1 terms are the corrections
+Laplace's equation requires where the strength changes along z. m = 0 is the round part (a_0 is
+the axial potential) and has no skew. Texts that write the series with (r/2)^(m + 2k) /
+(k! (k + m)!) use c_m = 2^m m! a_m.
 
-Order 1 is the paraxial field and order 3 is where spherical aberration appears. Truncating the
-longitudinal sum one order below the transverse one gives the strictly linearized field (the
-``r^2 B''`` term in B_z is most of a magnetic lens's spherical aberration). Reference
-implementation: ``laplaceExpansion`` in the em-widgets kit (kit/nonparaxial.js).
+Truncation: order N keeps the transverse field to r^N, the longitudinal field to r^L (L =
+``longitudinal_order``, default N) and the potential to r^(N + 1), which the transverse field
+needs. The longitudinal field enters the ray equation multiplied by a slope, so with L = N every
+term of the ray equation through order N is present and none beyond, for both field kinds and
+the same way as ``LaplaceExpansion``. Pass L = N + 1 to make the field exactly the gradient of
+the truncated potential.
 
 Implementation notes
 --------------------
-``axial.derivative(n, z)`` returns a dict ``{"magnetic": ..., "electrostatic": ...}``; there is no
-field-kind attribute any more. Which of the two fields exist is read once from that dict (keys that
-are present and not None). All the series (Bz, Bt, phiz, phit, phi) are polynomials in u = r^2
-with coefficients ``const_k * d^(m_k)/dz^(m_k)`` of the axial profile, so they are evaluated together:
-
-  * a one-off *plan* lists the distinct (kind, derivative order) pairs that are needed and a
-    gather-index / constant matrix that turns those derivatives into a coefficient tensor
-    ``(K, S, 1)`` (K = max number of terms, S = number of series; short series are zero padded);
-  * ``axial.derivative`` is called once per distinct order (not once per series and term);
-  * one fused Horner pass (K-1 ``addcmul`` calls) evaluates all S series at once.
+Per harmonic and component (a or b) there are three series in u = r^2: ``P`` (the potential),
+``Q`` (its u-derivative, for the transverse gradient 2 (x, y) dP/du) and ``Pz`` (its
+z-derivative, the longitudinal field). r^m cos(m theta) and r^m sin(m theta) are the real and
+imaginary parts of (x + i y)^m, built by recurrence (no atan2, no complex dtype). As in
+``LaplaceExpansion``, a one-off plan gathers the needed derivatives into one coefficient tensor,
+``multipole.derivative`` is called once per distinct (m, n), and one fused Horner pass evaluates
+every series.
 """
 
 from __future__ import annotations
@@ -53,10 +54,9 @@ class _Plan(NamedTuple):
 
 
 class MultipoleExpansion(Field3D):
-    """The 3D field of ``axial`` expanded to ``order`` (transverse) and
-    ``longitudinal_order`` (defaults to ``order``). Phi can also be returned using phi = True.
-    The convention was used such that for order k the highest r term present in the force field expansion
-    is r^k and in the energy r^k+1
+    """The 3D field of ``multipole`` expanded to ``order`` (transverse) and
+    ``longitudinal_order`` (defaults to ``order``); the module docstring gives the truncation.
+    ``evaluate`` also returns the potential when it is given a ``voltage``.
     """
 
     # field kind -> series it needs
@@ -95,7 +95,7 @@ class MultipoleExpansion(Field3D):
 
         def count(m, nm):  # number of terms k of series nm for harmonic m
             if nm.startswith("Pz"):
-                return max(0, (L + 1 - m) // 2 + 1)  # force order m+2k <= L
+                return max(0, (L - m) // 2 + 1)  # force order m+2k <= L
             if nm[0] == "P":
                 return max(0, (N + 1 - m) // 2 + 1)  # potential order m+2k <= N+1
             return max(0, (N + 1 - m) // 2)  # Q_k is P_{k+1}'s u-derivative

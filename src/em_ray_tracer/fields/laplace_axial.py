@@ -9,10 +9,15 @@ Laplace's equation fixes the off-axis field term by term from the axial profile 
 Truncating at N leaves exactly one unpaired term in the divergence,
 (-1)^N / (2^(2N) (N!)^2) r^(2N) F^(2N+1)(z); asserting that identity is a good test.
 
-Order 1 is the paraxial field and order 3 is where spherical aberration appears. Truncating the
-longitudinal sum one order below the transverse one gives the strictly linearized field (the
-``r^2 B''`` term in B_z is most of a magnetic lens's spherical aberration). Reference
-implementation: ``laplaceExpansion`` in the em-widgets kit (kit/nonparaxial.js).
+Order 1 is the paraxial field and order 3 is where spherical aberration appears. Order N keeps
+the transverse field to r^N, the longitudinal field to r^L (L = ``longitudinal_order``, default
+N, so r^(N - 1) for odd N) and the potential to r^(N + 1), which the transverse field needs. The
+longitudinal field enters the ray equation multiplied by a slope, so with L = N every term of
+the ray equation through order N is present and none beyond, for both field kinds (the
+``r^2 B''`` term in B_z is most of a magnetic lens's spherical aberration). For odd N the
+truncated field is then divergence-free; pass L = N + 1 instead to make it exactly the gradient
+of the truncated potential. The two choices differ only at order N + 2. Reference implementation:
+``laplaceExpansion`` in the em-widgets kit (kit/nonparaxial.js).
 
 Implementation notes
 --------------------
@@ -58,9 +63,8 @@ class _Plan(NamedTuple):
 
 class LaplaceExpansion(Field3D):
     """The 3D field of ``axial`` expanded to ``order`` (transverse) and
-    ``longitudinal_order`` (defaults to ``order``). Phi can also be returned using phi = True.
-    The convention was used such that for order k the highest r term present in the force field expansion
-    is r^k and in the energy r^k+1
+    ``longitudinal_order`` (defaults to ``order``); the module docstring gives the truncation.
+    ``evaluate`` also returns the potential when it is given a ``voltage``.
     """
 
     # field kind -> series it needs
@@ -108,7 +112,7 @@ class LaplaceExpansion(Field3D):
         counts = {  # number of terms of each series
             "Bz": L // 2 + 1,
             "Bt": max(0, (N - 1) // 2 + 1),
-            "phiz": (L + 1) // 2 + 1,
+            "phiz": L // 2 + 1,
             "phit": max(0, (N + 1) // 2),
             "phi": (N + 1) // 2 + 1,
         }
