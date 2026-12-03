@@ -194,8 +194,8 @@ class Rays:
         return cls(state=state, z=z, voltage=voltage)
 
     @classmethod
-    def principal(cls, z: float = 0.0, voltage: float | None = None,r_interest: float|None=None) -> Self:
-        """The four unit rays g_x, h_x, g_y, h_y (unit position or unit slope in x and y).
+    def principal(cls, z: float = 0.0, voltage: float | None = None,r_interest: float|None=None,principal_delta=True) -> Self:
+        """The four unit rays g_x, h_x, g_y, h_y (unit position or unit slope in x and y) and the principal delta(=1) ray .
 
         Traced through a linear system, their final states are the columns of its matrix.
         """
@@ -204,8 +204,12 @@ class Rays:
         else:
             scale=1
 
-        state = torch.zeros(4, STATE_DIM, dtype=DTYPE)
-        state[:, :4] = scale*torch.eye(4, dtype=DTYPE)
+        if principal_delta:
+            state = torch.eye(STATE_DIM,dtype=DTYPE)
+            state[:4,:4] *= scale
+        else:
+            state = torch.zeros(4,STATE_DIM,dtype=DTYPE)
+            state[:, :4] = scale*torch.eye(4, dtype=DTYPE)
         
         return cls(state=state, z=z, voltage=voltage)
 

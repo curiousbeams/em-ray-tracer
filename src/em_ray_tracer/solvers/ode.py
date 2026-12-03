@@ -17,7 +17,7 @@ from em_ray_tracer.components.field_lenses import FieldLens
 from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion
-from em_ray_tracer.rays import STATE_DIM, XP, YP, Rays, X, Y
+from em_ray_tracer.rays import STATE_DIM, XP, YP, Rays, X, Y, DELTA
 from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.integrators import RHS, rk4_step
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
@@ -327,8 +327,8 @@ def span_transfer_map(
     else:
         solver = ODESolver.nonparaxial(expansion_order=order)
     out_rays = solver.cross(span, principal)[0].state
-    out_states = torch.cat([out_rays[:, :STATE_DIM] / scale, torch.zeros(STATE_DIM).unsqueeze(0)])
-    return TransferMap.from_affine(out_states.mT, torch.zeros(5))
+    out_states=torch.cat([out_rays[:4,:]/scale,out_rays[4,:].unsqueeze(dim=0)])
+    return TransferMap.from_affine(out_states.mT,torch.zeros(STATE_DIM))
 
 def field3d_transfer_map(
     fc: FieldLens, order: int = 1, voltage: float | None = None, r_interest: float | None = None
@@ -342,5 +342,5 @@ def field3d_transfer_map(
     scale = 1 if r_interest is None else r_interest
     solver = ODESolver.nonparaxial(expansion_order=order)
     out_rays = solver.single_3D(fc, principal)[0].state
-    out_states = torch.cat([out_rays[:, :STATE_DIM] / scale, torch.zeros(STATE_DIM).unsqueeze(0)])
+    out_states=torch.cat([out_rays[:4,:]/scale,out_rays[4,:].unsqueeze(dim=0)])
     return TransferMap.from_affine(out_states.mT, torch.zeros(5))

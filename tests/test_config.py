@@ -99,9 +99,9 @@ def test_principal_rays_trace_out_the_matrix_columns():
         ThinLens(power=0.7, z=1.0, rotation=0.3), Deflector((1e-3, 0.0), z=1.2)
     )
     trace = TransferMatrixSolver().trace(system, Rays.principal(), z_end=2.0)
-    linear = trace.transfer_map.linear[:4, :4]
-    offset = trace.transfer_map.offset[:4]
-    torch.testing.assert_close(trace.final.state[:, :4] - offset, linear.T)
+    linear = trace.transfer_map.linear
+    offset = trace.transfer_map.offset
+    torch.testing.assert_close(trace.final.state - offset, linear.T)
 
 
 def test_parameters_are_named_by_component():
