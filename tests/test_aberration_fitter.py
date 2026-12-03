@@ -166,6 +166,67 @@ def test_inverted_image_keeps_the_sign_of_c30(inverted):
     assert abs(angle_diff(coefs.rotation.item(), expected, 2 * math.pi)) < 1e-10
 
 
+def field_points(r: float, n: int) -> torch.Tensor:
+    """The axis and two rings of ``n`` points (radii r/2 and r), closed under negation and
+    conjugation so the bundle is centred and mirror symmetric."""
+    rings = [
+        (rad * math.cos(2 * math.pi * k / n + off), rad * math.sin(2 * math.pi * k / n + off))
+        for rad, off in ((r / 2, 0.0), (r, math.pi / n))
+        for k in range(n)
+    ]
+    return torch.tensor([(0.0, 0.0), *rings], dtype=torch.float64)
+
+
+def synthetic_field_rays(basis, isotropic, inverted, theta=0.7, seed=0, n=4):
+    """Rays at a plane built from known coefficients of ``basis``, each term contributing about
+    1 um, then rotated by ``theta`` and inverted if asked. The output slopes follow a paraxial
+    map with angular magnification 2 (-2 when inverted). Returns (rays_in, rays_out, truth)."""
+    gen = torch.Generator().manual_seed(seed)
+    rays = Rays.from_object_points(field_points(1e-4, n), **CONE)
+    omega, w = rays.slope, rays.w
+    truth, dw = {}, torch.zeros_like(omega)
+    for term in basis:
+        cols = term.columns(omega, w)
+        size = float(max(col.abs().max() for col in cols))
+        re, im = (torch.randn(2, generator=gen, dtype=torch.float64) * 1e-6 / size).unbind()
+        if term.name == "magnification":
+            re = re.abs()  # an upright image; the inversion is applied below
+        if isotropic or term.is_real:
+            im = torch.zeros_like(im)
+        truth[term.name] = re if term.is_real else torch.complex(re, im)
+        dw = dw + re * cols[0] + (im * cols[1] if not term.is_real else 0)
+    rot = complex(math.cos(theta), math.sin(theta)) * (-1.0 if inverted else 1.0)
+    w_out, omega_out = rot * dw, rot * (2.0 * omega + 0.3 * w)
+    state = torch.stack([w_out.real, omega_out.real, w_out.imag, omega_out.imag], dim=-1)
+    return rays, Rays.from_state(state), truth
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+@pytest.mark.parametrize("basis", ["round_lens", "full"])
+def test_field_coefficients_roundtrip_with_explicit_rotation(basis, inverted):
+    """Off-axis terms, isotropic and anisotropic, come back exactly once the full rotation
+    (inversion included) is removed."""
+    basis = getattr(AberrationBasis, basis)(order=3)
+    rays_in, rays_out, truth = synthetic_field_rays(basis, isotropic=False, inverted=inverted, n=8)
+    rotation = torch.tensor(0.7 + (math.pi if inverted else 0.0), dtype=torch.float64)
+    coefs = AberrationCoefficients.from_rays(basis, rays_in, rays_out, rotation=rotation)
+    for name, value in truth.items():
+        torch.testing.assert_close(coefs[name], value, rtol=1e-8, atol=1e-6 * 1e-8)
+
+
+@pytest.mark.parametrize("inverted", [False, True])
+def test_field_coefficients_roundtrip_with_fitted_rotation(inverted):
+    """With rotation="standard" the fit finds the rotation from the rays (modulo pi) and the
+    inversion from their slopes, so isotropic field terms come back with their own signs."""
+    basis = AberrationBasis.round_lens(order=3)
+    rays_in, rays_out, truth = synthetic_field_rays(basis, isotropic=True, inverted=inverted)
+    coefs = AberrationCoefficients.from_rays(basis, rays_in, rays_out)
+    expected = 0.7 + (math.pi if inverted else 0.0)
+    assert abs(angle_diff(coefs.rotation.item(), expected, 2 * math.pi)) < 1e-10
+    for name, value in truth.items():
+        torch.testing.assert_close(coefs[name], value, rtol=1e-8, atol=1e-6 * 1e-8)
+
+
 def test_rescaled_refers_to_image_side_slopes():
     omega = Rays.from_cone(**CONE).slope
     w_out = 2.0 * omega.abs() ** 2 * omega
