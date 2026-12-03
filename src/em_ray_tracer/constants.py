@@ -17,6 +17,7 @@ ETA = math.sqrt(E_CHARGE / (2 * M_E))
 """sqrt(|e| / 2m), the constant the magnetic ray equation carries [C^0.5 kg^-0.5]."""
 
 DTYPE = torch.float64
+CDTYPE= torch.complex128
 """Default dtype. Third-order ray aberrations sit ~1e-6 below the paraxial terms, which is
 too close to float32 resolution to fit them reliably."""
 

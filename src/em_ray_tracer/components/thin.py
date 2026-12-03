@@ -4,7 +4,6 @@ Drifts are not components: they are the gaps between component positions, filled
 ``OpticalSystem.segments``.
 """
 
-import cmath
 from typing import Literal, Self
 
 import torch
@@ -88,7 +87,7 @@ class Multipole(ComponentBase):
     def apply(self, rays : Rays, **kwargs):
         s = rays.state.clone()
         w = torch.complex(s[..., X], s[..., Y])
-        strength=self.power * cmath.exp(1j * self.order *self.orientation)
+        strength=self.power * torch.exp(1j * self.order *self.orientation)
         kick = -strength * w.conj() ** (self.order-1)
         s[..., XP] = s[..., XP] + kick.real
         s[..., YP] = s[..., YP] + kick.imag

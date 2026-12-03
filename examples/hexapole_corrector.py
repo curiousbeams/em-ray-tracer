@@ -31,9 +31,9 @@ import numpy as np
 import torch
 from matplotlib.patches import Rectangle
 
-from em_ray_tracer import AberrationBasis, FieldLens, OpticalSystem, Plane, Rays, RayTracer
+from em_ray_tracer import AberrationBasis, RoundFieldLens, OpticalSystem, Plane, Rays, RayTracer
 from em_ray_tracer.aberrations.coefficients import AberrationCoefficients
-from em_ray_tracer.components.base import ComponentBase
+from em_ray_tracer.components.thin import Multipole
 from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
 from em_ray_tracer.rays import XP, YP, X, Y
 from em_ray_tracer.solvers.ode import ODESolver
@@ -43,11 +43,12 @@ from em_ray_tracer.visualization import plot_rays
 MM = 1e-3
 VOLTAGE = 200e3
 Q = ETA**2 / relativistic_potential(VOLTAGE)  # r'' = -(Q B^2 / 4) r in the Larmor frame
-DZ = 20e-6
+DZ = 20e-5
 SOURCE_ANGLE = 3e-3  # source semi-angle [rad]
 Z_END = 310 * MM  # traced span: 0 to here
 
 # name: (centre, half-width a) [m]
+ORDER_HEXAPOLE=3
 LENSES = {
     "C": (35 * MM, 3 * MM),
     "TL1": (130 * MM, 4 * MM),
@@ -65,9 +66,7 @@ RAY = "#2a78d6"
 HEXAPOLE = "#eb6834"
 
 
-class ThinHexapole(ComponentBase):
-    """A thin magnetic hexapole kick, d(omega) = -strength conj(w)^2, with a complex strength
-    K e^{3 i phi} (phi the orientation). The piece the package is missing."""
+"""class ThinHexapole(ComponentBase):
 
     def __init__(self, strength: complex, *, z: float, **kwargs):
         super().__init__(z=z, **kwargs)
@@ -82,7 +81,7 @@ class ThinHexapole(ComponentBase):
         kick = -self.strength * w.conj() ** 2
         s[..., XP] = s[..., XP] + kick.real
         s[..., YP] = s[..., YP] + kick.imag
-        return rays.replace(state=s, z=self.z_end)
+        return rays.replace(state=s, z=self.z_end)"""
 
 
 # region --- design: paraxial radial equation on the summed field ---
@@ -93,7 +92,7 @@ def unit_profiles(z):
     out = {}
     for name, (zc, a) in LENSES.items():
         sign = -1.0 if name == "TL2" else 1.0
-        lens = FieldLens.glaser(B0=sign, a=a, z=zc)
+        lens = RoundFieldLens.glaser(B0=sign, a=a, z=zc)
         with torch.no_grad():
             out[name] = lens.axial_derivative(0, z)["magnetic"]
     return out
@@ -152,7 +151,7 @@ def lenses(B0):
     out = []
     for name, (zc, a) in LENSES.items():
         sign = -1.0 if name == "TL2" else 1.0
-        out.append(FieldLens.glaser(B0=sign * B0[name], a=a, z=zc, name=name))
+        out.append(RoundFieldLens.glaser(B0=sign * B0[name], a=a, z=zc, name=name))
     return out
 
 
@@ -161,7 +160,7 @@ def hexapole(K, centre, length, n, label):
         return []
     n = n if length > 0 else 1
     zs = [centre] if n == 1 else [centre - length / 2 + length * (i + 0.5) / n for i in range(n)]
-    return [ThinHexapole(K / n, z=z, name=f"{label}_{i}") for i, z in enumerate(zs)]
+    return [Multipole(ORDER_HEXAPOLE,K / n, z=z, name=f"{label}_{i}") for i, z in enumerate(zs)]
 
 
 def column(B0, K1=0, K2=0, length=LENGTH, n=SLICES):
@@ -174,8 +173,8 @@ def column(B0, K1=0, K2=0, length=LENGTH, n=SLICES):
     )
 
 
-SOLVER = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=DZ))
 PARAXIAL = ODESolver.paraxial(IntegratorParams.RK4(dz=DZ))
+SOLVER =  ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=DZ))
 BASIS = AberrationBasis.axial(order=5)
 FIT_RAYS = Rays.from_cone(semiangle=SOURCE_ANGLE, n_azimuthal=24, n_shells=6, voltage=VOLTAGE)
 
@@ -230,7 +229,6 @@ def main(output=None):
             f"{plane:9s}: rotation {rot:+.4f} rad, slope scale {scale:.4f}, "
             f"paraxial spot / source slope {spot:.1e} m (0 at an exact image)"
         )
-
     round_only = fit(column(B0), ref)
     c0 = float(round_only["probe"]["C30"])
     k2 = {(LENGTH, SLICES): solve_corrector(B0, ref, LENGTH, SLICES)}

@@ -4,7 +4,7 @@ from time import time
 import numpy as np
 import torch
 
-from em_ray_tracer.components import FieldLens
+from em_ray_tracer.components import RoundFieldLens
 from em_ray_tracer.components.thin import Aperture, Plane, ThinLens
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.system import OpticalSystem
@@ -16,8 +16,8 @@ SCHISKE= dict(k=0.7, a=4e-3, voltage= volt )
 delimiter=","
 
 # --- create sample field file ---
-lens_B=FieldLens.glaser(**GLASER,z=0)
-lens_E=FieldLens.schiske(**SCHISKE,z=-20e-3)
+lens_B=RoundFieldLens.glaser(**GLASER,z=0)
+lens_E=RoundFieldLens.schiske(**SCHISKE,z=-20e-3)
 z_sample_space=torch.linspace(-60e-3,60e-3,10**4)
 
 B_sampled=lens_B.axial_derivative(0,z_sample_space)["magnetic"]
@@ -33,7 +33,7 @@ np.savetxt("examples/combined_field_lens_sampled.csv",torch.stack([z_sample_spac
 t0=time()
 
 B_kwargs= {"window_size" : 14,"order" : 7,"lam" : 0} #Parameters for B-spline -- set lam=0.1 for smoothing of noise
-fieldlens=FieldLens.from_file_with_axial_samples(
+fieldlens=RoundFieldLens.from_file_with_axial_samples(
     "examples/combined_field_lens_sampled.csv",
     kind_set=("magnetic","electrostatic"),z=60e-3,name="F0",
     delimiter=delimiter,grounded_check=False, 

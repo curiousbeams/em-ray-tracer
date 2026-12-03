@@ -189,9 +189,7 @@ def _efield_to_potential_fft(E,spacing):
     """
     nx,ny,nz,_ = E.shape
     dx,dy,dz=spacing
-    
-    # 1. Compute the divergence of the E-field: div(E) = dEx/dx + dEy/dy
-    # We use central differences for the divergence
+
     dEx_dx=torch.zeros_like(E)[...,0]
     dEy_dy=torch.zeros_like(E)[...,1]
     dEz_dz=torch.zeros_like(E)[...,2]
@@ -208,23 +206,21 @@ def _efield_to_potential_fft(E,spacing):
     rho_p=torch.nn.functional.pad(rho,pad)
     Nx,Ny,Nz=rho_p.shape
     
-    # Transform to frequency domain
+
     rho_fft = torch.fft.rfftn(rho_p)
-    # Create frequency coordinates
+
     kx = 2 * torch.pi * torch.fft.fftfreq(Nx, d=dx,dtype=DTYPE)
     ky = 2 * torch.pi * torch.fft.fftfreq(Ny, d=dy,dtype=DTYPE)
     kz = 2 * torch.pi * torch.fft.rfftfreq(Nz, d=dz,dtype=DTYPE)
     KX, KY, KZ = torch.meshgrid(kx,ky,kz, indexing='ij')
     
-    # Laplacian operator in Fourier space is -(kx^2 + ky^2)
+    # Laplacian operator in Fourier space 
     denom = -(KX**2 + KY**2 + KZ**2)
-    denom[0, 0, 0] = 1.0  # Prevent division by zero at the DC component
+    denom[0, 0, 0] = 1.0  # Prevent division by zero
     
-    # Solve in Fourier domain: Phi_fft = rho_fft / laplacian_fft
     Phi_fft = rho_fft / denom
     Phi_fft[0,0,0]=0.0
     
-    # 5. Transform back to spatial domain
     Phi = torch.fft.irfftn(Phi_fft, s=rho_p.shape)
     Phi=Phi[px:px + nx, py:py + ny, pz:pz + nz]
     Phi -= Phi[:,:,0].mean()
