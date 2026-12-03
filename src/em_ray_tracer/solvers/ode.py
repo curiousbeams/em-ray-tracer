@@ -231,10 +231,11 @@ class NonParaxialEquations(EquationsOfMotion):
             phi_hat = relativistic_potential(p)
             s = ETA / torch.sqrt(phi_hat)
 
-            dxpdz = w**2 * (gamma / (2 * phi_hat)) * (e_x - xp * e_z) + s * w * (
+            # E is the physical field; the electron's charge is -e, hence the minus sign
+            dxpdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_x - xp * e_z) + s * w * (
                 b_y * (1 + xp**2) - b_z * yp - xp * yp * b_x
             )
-            dypdz = w**2 * (gamma / (2 * phi_hat)) * (e_y - yp * e_z) - s * w * (
+            dypdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_y - yp * e_z) - s * w * (
                 b_x * (1 + yp**2) - b_z * xp - xp * yp * b_y
             )
 

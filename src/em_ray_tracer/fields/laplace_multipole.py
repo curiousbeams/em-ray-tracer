@@ -11,6 +11,12 @@ Laplace's equation requires where the strength changes along z. m = 0 is the rou
 the axial potential) and has no skew. Texts that write the series with (r/2)^(m + 2k) /
 (k! (k + m)!) use c_m = 2^m m! a_m.
 
+Signs: ``evaluate`` returns the physical electric field, E = -grad V (V the electrostatic
+potential), and B = +grad V for the magnetic kind, which defines the sign of the magnetic scalar
+potential here (texts that write B = -mu0 grad Phi_m have V = -mu0 Phi_m). The force on an
+electron rotates the magnetic pattern by 90/m degrees against the electrostatic one: a magnetic
+cos(m theta) potential kicks like an electrostatic sin(m theta) one.
+
 Truncation: order N keeps the transverse field to r^N, the longitudinal field to r^L (L =
 ``longitudinal_order``, default N) and the potential to r^(N + 1), which the transverse field
 needs. The longitudinal field enters the ray equation multiplied by a slope, so with L = N every
@@ -243,12 +249,10 @@ class MultipoleExpansion(Field3D):
             return V, torch.stack((Vx, Vy, Vz), dim=-1)
 
         kinds = self._present_kinds()
-        phi_es, E = (
-            grad("electrostatic")
-            if "electrostatic" in kinds
-            else (zero, torch.zeros(len(x), 3, dtype=x.dtype, device=x.device))
-        )
-        _, B = grad("magnetic") if "magnetic" in kinds else (zero, torch.zeros_like(E))
+        none = torch.zeros(len(x), 3, dtype=x.dtype, device=x.device)
+        phi_e, grad_e = grad("electrostatic") if "electrostatic" in kinds else (zero, none)
+        _, B = grad("magnetic") if "magnetic" in kinds else (zero, none)
+        E = -grad_e  # the physical field: E = -grad(phi)
         if voltage is None:
             return E, B, None
-        return E, B, phi_es + voltage
+        return E, B, phi_e + voltage

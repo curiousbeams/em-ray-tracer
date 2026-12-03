@@ -18,7 +18,7 @@ from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields.analytic import MultipoleAnalytical
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion  # adjust import path
 
-E_SIGN = 1.0  # E = E_SIGN * (gradient of the electrostatic series)
+E_SIGN = -1.0  # E = E_SIGN * (gradient of the electrostatic series): the physical field
 
 KINDS = ["electrostatic", "magnetic"]
 SIGN = {"electrostatic": E_SIGN, "magnetic": 1.0}
@@ -259,7 +259,7 @@ def test_magnetic_only_leaves_E_zero_and_p_is_voltage():
 
 
 # ------------------------------------------------------------------ sign convention
-def test_E_is_positive_grad_of_potential():
+def test_E_is_minus_grad_of_potential():
     """Pins the E/p convention: E = -grad(p) with p the physical potential on the trajectory.
     With longitudinal_order = order + 1 the field is exactly the gradient of the truncated p."""
     exp = make(
@@ -271,9 +271,9 @@ def test_E_is_positive_grad_of_potential():
     E, _, p = exp.evaluate(x, y, z, voltage=1.0)
     gx, gy, gz = torch.autograd.grad(p.sum(), (x, y, z))
     # the series' E_z is a z-derivative at fixed (x, y); p depends on z only through the profiles
-    torch.testing.assert_close(E[..., 0], gx, rtol=1e-6, atol=1e-10)
-    torch.testing.assert_close(E[..., 1], gy, rtol=1e-6, atol=1e-10)
-    torch.testing.assert_close(E[..., 2].sum(), gz, rtol=1e-6, atol=1e-10)
+    torch.testing.assert_close(E[..., 0], -gx, rtol=1e-6, atol=1e-10)
+    torch.testing.assert_close(E[..., 1], -gy, rtol=1e-6, atol=1e-10)
+    torch.testing.assert_close(E[..., 2].sum(), -gz, rtol=1e-6, atol=1e-10)
 
 
 # ------------------------------------------------------------------ Maxwell consistency

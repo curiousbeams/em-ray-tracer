@@ -1,14 +1,11 @@
-"""Sampled fields from FEM simulations (COMSOL, FEMM, ...). STUBS.
-
-Two cases, in order of how soon they are likely to be needed:
+"""Sampled fields from FEM simulations (COMSOL, FEMM, ...).
 
 - ``SampledAxialField``: an on-axis profile B_z(z) or phi(z) exported from an axisymmetric FEM
-  model. Differentiate it with a smoothing spline or a Hermite-function fit, not finite
-  differences: the non-paraxial expansion needs derivatives up to order 2N + 1.
-- ``FieldMap3D``: E and B on a regular 3D grid, for elements without rotational symmetry
-  (multipoles, misaligned pole pieces). Interpolate with
-  ``torch.nn.functional.grid_sample`` (trilinear, differentiable), and trace it with the
-  time-domain Lorentz solver (``SolverParams.Lorentz``, Boris pusher).
+  model, differentiated through a B-spline fit (not finite differences: the non-paraxial
+  expansion needs derivatives up to order N + 1).
+- ``FieldMap3D``: the physical E and B on a regular 3D grid, for elements without rotational
+  symmetry, interpolated with a tensor-product B-spline (``interpolation.b_spline``) and traced
+  by ``ODESolver`` with the non-paraxial equations.
 """
 
 from typing import Self, Tuple
@@ -115,7 +112,10 @@ class SampledAxialField(AxialField):
 
 
 class FieldMap3D(Field3D):
-    """E and B sampled on a regular grid with the given ``origin`` and ``spacing`` [m]."""
+    """The physical E [V/m] and B [T], as exported by a field solver, sampled on a regular grid
+    with the given ``origin`` and ``spacing`` [m]. The potential is recovered from E by an FFT
+    solve of laplacian(Phi) = -div(E) (E = -grad(Phi)), referenced to the mean of the first z
+    slice; that suits maps whose box edges are grounded."""
 
     def __init__(
         self,
@@ -199,10 +199,7 @@ class FieldMap3D(Field3D):
 
 
 def _efield_to_potential_fft(E, spacing):
-    """
-    Reconstructs 2D Potential Phi from E-field on a uniform grid using FFT.
-    E = grad(Phi)
-    """
+    """The potential Phi of the physical field E = -grad(Phi) on a uniform 3D grid, by FFT."""
     nx, ny, nz, _ = E.shape
     dx, dy, dz = spacing
 
@@ -214,8 +211,8 @@ def _efield_to_potential_fft(E, spacing):
     dEy_dy[:, 1:-1, :] = (E[:, 2:, :, 1] - E[:, :-2, :, 1]) / (2 * dy)
     dEz_dz[:, :, 1:-1] = (E[:, :, 2:, 2] - E[:, :, :-2, 2]) / (2 * dz)
 
-    # Poisson equation: laplacian(Phi) = div(E)
-    rho = dEx_dx + dEy_dy + dEz_dz
+    # Poisson equation: laplacian(Phi) = -div(E), as E = -grad(Phi)
+    rho = -(dEx_dx + dEy_dy + dEz_dz)
     px, py, pz = nx // 2, ny // 2, nz // 2
     pad = (pz, pz, py, py, px, px)
     rho_p = torch.nn.functional.pad(rho, pad)

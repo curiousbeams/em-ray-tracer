@@ -1,7 +1,7 @@
 """Tests for the 3D field setup: b_spline (3-D), FieldMap3D, FieldLens and 3D tracing.
 
 Conventions these tests assume (change the test if you decide otherwise):
-- E is the physical field in V/m, so E = grad(Phi).
+- E is the physical field in V/m, so E = -grad(Phi).
 - Phi is the potential relative to the field-free surroundings (added to the beam voltage).
 - The map's ``origin`` is relative to the lens centre; ``FieldLens.evaluate`` takes lab z.
 - ``FieldLens.evaluate`` accepts the keywords x, y, z, n and returns (E, B, Phi).
@@ -42,7 +42,7 @@ def gaussian(x, y, z, centre=(0.0, 0.0, 0.0)):
     """Potential V and field E = -grad V of a Gaussian bump."""
     d = torch.stack([x - centre[0], y - centre[1], z - centre[2]], dim=-1)
     V = V0 * torch.exp(-(d**2).sum(-1) / (2 * SIGMA**2))
-    E = -d / SIGMA**2 * V[..., None]
+    E = d / SIGMA**2 * V[..., None]  # grad V = -d / SIGMA^2 V
     return V, E
 
 
@@ -191,13 +191,13 @@ def test_potential_is_zero_in_field_free_region(gaussian_map):
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["x", "y", "z"])
-def test_gradient_of_phi_is_E(gaussian_map, axis):
+def test_gradient_of_phi_is_minus_E(gaussian_map, axis):
     x, y, z = points()
     n = tuple(int(i == axis) for i in range(3))
     E = gaussian_map.evaluate(x, y, z)[0]
     dphi = gaussian_map.evaluate(x, y, z, n=n)[2]
     scale = float(E.abs().max())
-    torch.testing.assert_close(dphi, E[:, axis], rtol=0, atol=3e-2 * scale)
+    torch.testing.assert_close(dphi, -E[:, axis], rtol=0, atol=3e-2 * scale)
 
 
 # --------------------------------------------------------------------------- FieldLens

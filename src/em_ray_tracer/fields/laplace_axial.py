@@ -6,6 +6,10 @@ Laplace's equation fixes the off-axis field term by term from the axial profile 
     F_x = sum_{n=1..N}  (-1)^n / (2^(2n-1) (n-1)! n!)  x r^(2n-2) F^(2n-1)(z)
     F_y = the same with y in place of x
 
+For a magnetic lens F is the axial B_z and (F_x, F_y, F_z) is B. For an electrostatic lens the
+same series with F = phi give the potential phi(r, z) (the F_z line) and its gradient;
+``evaluate`` returns the physical field E = -grad(phi).
+
 Truncating at N leaves exactly one unpaired term in the divergence,
 (-1)^N / (2^(2N) (N!)^2) r^(2N) F^(2N+1)(z); asserting that identity is a good test.
 
@@ -221,8 +225,8 @@ class LaplaceExpansion(Field3D):
         u = torch.addcmul(x * x, y, y)
         s = dict(zip(p.names, self._horner(self._coeffs(z), u).unbind(0)))
         n = len(x)
-        if "phiz" in s:
-            E = torch.stack((x * s["phit"], y * s["phit"], s["phiz"]), dim=-1)
+        if "phiz" in s:  # the series are grad(phi); the physical field is E = -grad(phi)
+            E = -torch.stack((x * s["phit"], y * s["phit"], s["phiz"]), dim=-1)
         else:
             E = x.new_zeros(n, 3)
         if "Bz" in s:

@@ -35,8 +35,12 @@ class AxialField(nn.Module, ABC):
 
 
 class MultipoleField(nn.Module, ABC):
-    """Multipole field built upon the electrostatic and magnetic potentials. \n
-    Note the sign and constants convention for the used definitions E_z=grad(phi_e), B_z=grad(phi_b)"""
+    """A multipole field given by the axial strengths of its scalar-potential harmonics: per
+    harmonic m a normal (cos(m theta)) and a skew (sin(m theta)) strength, for the electrostatic
+    potential phi_e and/or the magnetic scalar potential phi_b.
+
+    Signs: E = -grad(phi_e) is the physical field, and B = +grad(phi_b), which fixes the sign of
+    phi_b (texts that write B = -mu0 grad(Phi_m) have phi_b = -mu0 Phi_m)."""
 
     @abstractmethod
     def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
@@ -63,10 +67,12 @@ class MultipoleField(nn.Module, ABC):
 
 
 class Field3D(nn.Module, ABC):
-    """A full electromagnetic field, E(x, y, z) [V/m], B(x, y, z) [T] and Phi(x,y,z) [V]."""
+    """A full static field: E(x, y, z) [V/m], B(x, y, z) [T] and the potential Phi(x, y, z) [V].
+    E is the physical field, E = -grad(Phi) (static, so no dA/dt term)."""
 
     @abstractmethod
     def evaluate(
         self, x: torch.Tensor, y: torch.Tensor, z: torch.Tensor, *, voltage: float = 0
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """Return ``(E, B, phi)``, each shaped ``(*x.shape, 3)``."""
+        """Return ``(E, B, phi)``: E and B shaped ``(*x.shape, 3)``, phi (the beam potential,
+        ``voltage`` included) shaped ``x.shape``."""

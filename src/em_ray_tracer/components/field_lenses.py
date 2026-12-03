@@ -261,17 +261,16 @@ class MultipoleFieldLens(FieldComponent):
         half_extent: float,
         **kwargs,
     ) -> Self:
-        """Multipole strengths as functions of a single (0-d) z.
+        """Multipole strengths as functions of a single (0-d) z, centred on ``z``.
 
-        ``multipole[m]`` is either one callable (normal component a_m only) or a pair of callable's
-        ``(a_m, b_m)`` (normal, skew). Each callable maps a 0-d z to a 0-d tensor
-        (single field kind) or a (K,) tensor, one entry per name in ``fieldkind``.
-        Torch ops only (no .item(), no in-place ops).\n
+        ``multipole[m]`` is either one callable (normal component a_m only) or a pair of
+        callables ``(a_m, b_m)`` (normal, skew). Each maps a 0-d z to a 0-d tensor (one field
+        kind) or a (K,) tensor, one entry per name in ``fieldkind``. Torch ops only (no
+        ``.item()``, no in-place ops).
 
-        Convention: each callable should return a respective potential i.g. phi_e/phi_b
-        m >= 1 are strengths of the scalar potential; m = 0 is the
-        profile the expansion's m = 0 series expects and which should be returned by the multipole function,
-        this should follow the convention: **E**=grad(phi_e), **B**=grad(phi_b).
+        The strengths are those of the scalar potential: the coefficient of r^m cos(m theta)
+        or r^m sin(m theta) near the axis, and for m = 0 the axial potential itself (phi_e, or
+        phi_b with B_z = phi_b'). E = -grad(phi_e) and B = +grad(phi_b); see ``MultipoleField``.
         """
         return cls(
             MultipoleAnalytical(multipole=multipole, fieldkind=fieldkind, half_extent=half_extent),
