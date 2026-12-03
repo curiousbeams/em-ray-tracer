@@ -1,9 +1,14 @@
-"""ODE ray tracing through field components. The non-paraxial equations of motion are a STUB.
+"""ODE ray tracing through field components.
 
-The solver is fully wired: gaps are exact drifts, thin elements act as they do under the
-transfer-matrix solver, and field components are integrated with the chosen integrator. The
-paraxial equations are implemented; only ``NonParaxialEquations.bind`` remains. A system of
-thin elements traces identically under either solver.
+Gaps are exact drifts, thin elements act as they do under the transfer-matrix solver, and fields
+are integrated with the chosen integrator (fixed-step RK4):
+
+- round fields arrive as ``FieldSpan`` segments (``cross``), superposed where they overlap, and
+  work with both the paraxial and the non-paraxial equations;
+- multipole and 3D components are integrated on their own over their extent
+  (``integrate_field``), with the non-paraxial equations only.
+
+A system of thin elements traces identically under either solver.
 """
 
 import math
@@ -13,7 +18,7 @@ from typing import Self
 import torch
 
 from em_ray_tracer.components.base import ComponentBase
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer.components.field_lenses import FieldComponent, MultipoleFieldLens
 from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion
@@ -158,9 +163,23 @@ class ParaxialEquations(EquationsOfMotion):
         self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
 
 
+class _LensHarmonics:
+    """A ``MultipoleFieldLens`` seen as a ``MultipoleField`` in lab z, tapered at its ends: the
+    interface ``MultipoleExpansion`` reads (``FieldSpan`` plays the same part for round fields)."""
+
+    def __init__(self, lens: MultipoleFieldLens):
+        self.lens = lens
+        self.harmonics = lens.field.harmonics
+        self.fieldkind = lens.field.fieldkind
+
+    def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
+        return self.lens.axial_derivative(m, n, z)
+
+
 class NonParaxialEquations(EquationsOfMotion):
-    """The coupled 3D ray equations, with the off-axis field from ``LaplaceExpansion`` to
-    ``expansion_order``.
+    """The coupled 3D ray equations, with the off-axis field to ``expansion_order``: from
+    ``LaplaceExpansion`` for round fields, ``MultipoleExpansion`` for multipole lenses, or the
+    3D map itself.
 
     Port ``equationsOfMotion`` from the em-widgets kit (kit/nonparaxial.js). That version
     leaves out the kinematic factor w = sqrt(1 + x'^2 + y'^2), which contributes third-order
@@ -176,7 +195,7 @@ class NonParaxialEquations(EquationsOfMotion):
         self.expansion_order = expansion_order
         self.f: RHS | None = None
 
-    def bind(self, field_component: FieldSpan | FieldLens, voltage: float):
+    def bind(self, field_component: FieldSpan | FieldComponent, voltage: float):
         # the expansion of the summed profiles, in lab z; it lives here, not on a component
         self.field_component = field_component
         match field_component.is_field:
@@ -185,7 +204,9 @@ class NonParaxialEquations(EquationsOfMotion):
             case "3D":
                 self.field = field_component
             case "multipole":
-                self.field = MultipoleExpansion(field_component, order=self.expansion_order)
+                self.field = MultipoleExpansion(
+                    _LensHarmonics(field_component), order=self.expansion_order
+                )
             case _:
                 raise TypeError(
                     f"type of field component is unknown, got {field_component.is_field}"
@@ -222,7 +243,15 @@ class NonParaxialEquations(EquationsOfMotion):
         self.f = f
 
     def pre_calc(self, n_steps: int):
-        self.field.pre_calc(self.field_component.z0, self.field_component.z1, n_steps=n_steps)
+        """Tabulate the expansion's coefficients on the RK4 half-step grid of the bound span or
+        component (a 3D map is interpolated as it is, so it has nothing to tabulate)."""
+        fc = self.field_component
+        if not hasattr(self.field, "pre_calc"):
+            return
+        if isinstance(fc, FieldSpan):
+            self.field.pre_calc(fc.z0, fc.z1, n_steps=n_steps)
+        else:
+            self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
 
 
 class ODESolver(SolverBase):
@@ -247,8 +276,8 @@ class ODESolver(SolverBase):
     ) -> tuple[Rays, TransferMap | None, list[Rays] | None]:
         if component.is_field == "axial":  # on its own, outside a schedule
             return self.cross(FieldSpan.of(component), rays, snapshots=snapshots)
-        elif component.is_field == "3D":
-            return self.single_3D(component, rays, snapshots=snapshots)
+        if component.is_field in ("multipole", "3D"):  # always on their own
+            return self.integrate_field(component, rays, snapshots=snapshots)
         current = component.apply(rays)
         if snapshots is not None:
             snapshots.append(current)
@@ -279,15 +308,15 @@ class ODESolver(SolverBase):
                 raise NotImplementedError(f"{type(self.integrator).__name__} integration")
         return rays.replace(state=state, z=z1), None, snapshots
 
-    def single_3D(
-        self, lens: FieldLens, rays: Rays, snapshots: list[Rays] | None = None
+    def integrate_field(
+        self, lens: FieldComponent, rays: Rays, snapshots: list[Rays] | None = None
     ) -> tuple[Rays, None, list[Rays] | None]:
-        """Integrate through the superposed fields of ``span``, from ``span.z0`` to ``span.z1``."""
+        """Integrate through one multipole or 3D field component over its whole extent."""
         if rays.voltage is None:
             raise ValueError("Field components need the beam energy: set Rays(voltage=...)")
         if isinstance(self.equations, ParaxialEquations):
             raise ValueError(
-                "Paraxial equations can't be used for 3D field, switch to non-paraxial"
+                f"{type(lens).__name__} needs the non-paraxial equations: use ODESolver.nonparaxial"
             )
         self.equations.bind(lens, rays.voltage)
         f = self.equations
@@ -298,6 +327,8 @@ class ODESolver(SolverBase):
                 n = max(1, math.ceil(length / dz))
                 h = (z1 - z0) / n
                 state = rays.state
+                if length > 0:
+                    f.pre_calc(n_steps=n)
                 for i in range(n):
                     state = rk4_step(f, z0 + i * h, state, h)
                     if snapshots is not None:
@@ -335,17 +366,19 @@ def span_transfer_map(
     return TransferMap.from_affine(out_states.mT, torch.zeros(STATE_DIM))
 
 
-def field3d_transfer_map(
-    fc: FieldLens, order: int = 1, voltage: float | None = None, r_interest: float | None = None
+def field_transfer_map(
+    fc: FieldComponent,
+    order: int = 1,
+    voltage: float | None = None,
+    r_interest: float | None = None,
 ) -> TransferMap:
-    """The map across ``span`` from its principal rays, traced through the superposed fields.
-
-    Order 1 traces them with the paraxial equations, higher orders with the non-paraxial ones
-    (all with RK4). ``r_interest`` scales the principal rays to a ray height of interest.
+    """The map across a multipole or 3D field component from its principal rays, traced with
+    the non-paraxial equations to ``order`` (RK4). ``r_interest`` scales the principal rays to a
+    ray height of interest.
     """
     principal = Rays.principal(z=float(fc.z_start), voltage=voltage, r_interest=r_interest)
     scale = 1 if r_interest is None else r_interest
     solver = ODESolver.nonparaxial(expansion_order=order)
-    out_rays = solver.single_3D(fc, principal)[0].state
+    out_rays = solver.integrate_field(fc, principal)[0].state
     out_states = torch.cat([out_rays[:4, :] / scale, out_rays[4, :].unsqueeze(dim=0)])
     return TransferMap.from_affine(out_states.mT, torch.zeros(5))

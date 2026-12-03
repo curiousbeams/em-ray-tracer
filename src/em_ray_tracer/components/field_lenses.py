@@ -1,16 +1,19 @@
-"""Extended (thick) elements defined by a field rather than a matrix. The transfer map is a STUB.
+"""Extended (thick) elements defined by a field rather than a matrix.
 
-A ``FieldLens`` occupies [z - half_extent, z + half_extent]. Solvers handle it in two ways:
+Three kinds, by how the field is given (``is_field``):
 
-- ``ODESolver`` integrates the ray equation through the field directly.
-- ``TransferMatrixSolver`` asks for ``transfer_map``, the thick-lens matrix. At first order
-  this means integrating the principal rays g (g = 1, g' = 0) and h (h = 0, h' = 1) with the
-  paraxial solver: their final values are the columns of the radial 2x2 block. A magnetic
-  lens then adds its Larmor rotation, theta = integral of eta B / (2 sqrt(phi_hat)) dz, which
-  couples x and y in the lab frame. Higher orders need either differential algebra (TEMGYM
-  Advanced's approach) or a polynomial fit to traced rays.
+- ``RoundFieldLens`` ("axial"): a round lens from its axial profile, B(z) or phi(z). The
+  schedule superposes overlapping round fields into ``FieldSpan`` segments.
+- ``MultipoleFieldLens`` ("multipole"): the axial strengths of multipole harmonics, expanded off
+  the axis by ``MultipoleExpansion``.
+- ``FieldLens`` ("3D"): a sampled 3D field map.
 
-The field's own z coordinate is measured from the lens centre ``z``.
+Multipole and 3D components are integrated on their own over their whole extent, and cannot
+overlap other components yet. ``ODESolver`` integrates the ray equation through the field.
+``TransferMatrixSolver`` uses the map from the principal rays g (g = 1, g' = 0) and h (h = 0,
+h' = 1) traced through it: at first order, the thick-lens matrix with the Larmor rotation.
+
+The field's own z coordinate is measured from the component's centre ``z``.
 """
 
 import math
@@ -240,7 +243,12 @@ class RoundFieldLens(FieldComponent):
 
 
 class MultipoleFieldLens(FieldComponent):
-    """A round lens defined by its axial field (magnetic or electrostatic)."""
+    """A multipole element defined by the axial strengths of its harmonics, magnetic or
+    electrostatic: m = 0 round, 1 dipole, 2 quadrupole, 3 hexapole, and so on.
+
+    Traced by ``ODESolver`` with the non-paraxial equations (``MultipoleExpansion``) over its
+    whole extent; it cannot overlap other components yet.
+    """
 
     is_field = "multipole"
 
@@ -296,17 +304,14 @@ class MultipoleFieldLens(FieldComponent):
         }
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
-        """Constructs local transfer map from the for principal rays.
-        order 1 uses paraxial while higher orders use non-paraxial laplace expansion, all use RK4.
+        """The map from the principal rays traced through the expansion to ``order``. At order 1
+        only the round, dipole and quadrupole parts act: a hexapole or higher harmonic has no
+        field terms that are linear in the ray height.
 
-        Higher order transfer maps may benefit from adjusting r in order to
-        asses around a relevant order of magnitude and prevent blow up."""
-        from em_ray_tracer.solvers.ode import span_transfer_map
-        from em_ray_tracer.system import FieldSpan
+        Higher-order maps may need ``r_interest`` to sample a relevant ray height."""
+        from em_ray_tracer.solvers.ode import field_transfer_map
 
-        return span_transfer_map(
-            FieldSpan.of(self), order=order, voltage=voltage, r_interest=self.r_interest
-        )
+        return field_transfer_map(self, order=order, voltage=voltage, r_interest=self.r_interest)
 
 
 class FieldLens(FieldComponent):
@@ -348,6 +353,6 @@ class FieldLens(FieldComponent):
 
         Higher order transfer maps may benefit from adjusting r in order to
         asses around a relevant order of magnitude and prevent blow up."""
-        from em_ray_tracer.solvers.ode import field3d_transfer_map
+        from em_ray_tracer.solvers.ode import field_transfer_map
 
-        return field3d_transfer_map(self, order=order, voltage=voltage, r_interest=self.r_interest)
+        return field_transfer_map(self, order=order, voltage=voltage, r_interest=self.r_interest)

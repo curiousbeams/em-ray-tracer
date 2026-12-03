@@ -351,3 +351,68 @@ def test_plan_rebuilds_when_order_changes():
     ref = field(make({0: lorentz, 2: gauss}, "magnetic", order=5), "magnetic", x, y)
     torch.testing.assert_close(b, ref)
     assert not torch.allclose(a, b)
+
+
+# ------------------------------------------------------------------ tracing a MultipoleFieldLens
+TRACE_VOLTAGE = 1e4
+
+
+def _trace_to(lens, state, z_out=0.1, order=3):
+    from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays
+    from em_ray_tracer.solvers.params import IntegratorParams
+
+    solver = ODESolver.nonparaxial(order, IntegratorParams.RK4(dz=2e-5))
+    system = OpticalSystem.from_components(lens, Plane(z=z_out, name="out"))
+    rays = Rays.from_state(torch.tensor(state, dtype=DTYPE), z=0.0, voltage=TRACE_VOLTAGE)
+    with torch.no_grad():
+        return solver.trace(system, rays).planes["out"]
+
+
+def einzel(z):
+    return -5e3 * torch.exp(-((z / 4e-3) ** 2))
+
+
+def test_round_multipole_lens_traces_like_the_round_lens():
+    """m = 0 alone is a round electrostatic lens: the same profile as a RoundFieldLens."""
+    from em_ray_tracer import MultipoleFieldLens, RoundFieldLens
+
+    state = [[1e-3, 0, 0, 0], [0, 2e-3, 5e-4, 0]]
+    kw = dict(z=0.05, half_extent=20e-3)
+    round_ = _trace_to(RoundFieldLens.from_axial_analytical(einzel, "electrostatic", **kw), state)
+    multi = _trace_to(
+        MultipoleFieldLens.from_axial_analytical({0: einzel}, "electrostatic", **kw), state
+    )
+    torch.testing.assert_close(multi.state, round_.state, rtol=1e-12, atol=1e-15)
+
+
+def test_magnetic_quadrupole_lens_kicks_like_a_thin_multipole():
+    """A weak magnetic quadrupole, potential a2(z) (x^2 - y^2), against the thin kick
+    d(omega) = -K conj(w): K = 2i s int(a2) dz with s = eta / sqrt(phi_hat). The magnetic force
+    turns the potential's pattern by 90/m degrees, hence the factor i."""
+    import math
+
+    from em_ray_tracer import MultipoleFieldLens
+    from em_ray_tracer.constants import ETA, relativistic_potential
+
+    amp, width, x0 = 2e-2, 3e-3, 1e-4
+    a2 = lambda z: amp * torch.exp(-((z / width) ** 2))  # noqa: E731
+    lens = MultipoleFieldLens.from_axial_analytical({2: a2}, "magnetic", z=0.05, half_extent=15e-3)
+    out = _trace_to(lens, [[x0, 0, 0, 0], [0, 0, x0, 0]])
+    k_from_x = -complex(float(out.xp[0]), float(out.yp[0])) / x0  # conj(w) = x0
+    k_from_y = -complex(float(out.xp[1]), float(out.yp[1])) / complex(0, -x0)  # conj(i x0)
+    s = ETA / math.sqrt(relativistic_potential(TRACE_VOLTAGE))
+    expected = 2 * s * amp * width * math.sqrt(math.pi)
+    for k in (k_from_x, k_from_y):
+        assert k.imag == pytest.approx(expected, rel=1e-4)
+        assert abs(k.real) < 1e-3 * expected  # second-order remainder only
+
+
+def test_multipole_lens_needs_the_nonparaxial_equations():
+    from em_ray_tracer import MultipoleFieldLens, ODESolver, Rays
+
+    lens = MultipoleFieldLens.from_axial_analytical(
+        {0: einzel}, "electrostatic", z=0.0, half_extent=20e-3
+    )
+    rays = Rays.from_parallel(1e-3, 3, z=float(lens.z_start), voltage=TRACE_VOLTAGE)
+    with pytest.raises(ValueError, match="non-paraxial"):
+        ODESolver.paraxial().propagate(lens, rays)
