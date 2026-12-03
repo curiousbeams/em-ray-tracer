@@ -68,3 +68,25 @@ def test_sampled_derivatives():
     torch.testing.assert_close(
         E_dsample, lens_E.field.derivative(n, z_test - lens_E.z)["electrostatic"]
     )
+
+
+def test_sampled_lens_away_from_the_origin_traces_nonparaxially():
+    """The expansion reads the span's field kinds; it must not probe the field at z = 0, which
+    lies outside these samples (with the default extrapolate="error" that used to raise)."""
+    from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays
+    from em_ray_tracer.solvers.params import IntegratorParams
+
+    zs = torch.linspace(-0.2, 0.2, 2001, dtype=DTYPE)  # +-50a
+    b = lens_B.field.derivative(0, zs)["magnetic"].detach()
+    sampled = RoundFieldLens.from_axial_samples(
+        z_samples=zs, values=b.unsqueeze(0), kind_set=("magnetic",), z=0.3
+    )
+    analytic = RoundFieldLens.glaser(**GLASER, z=0.3, extent=50)
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=2e-4))
+    rays = Rays.from_parallel(1e-3, 3, z=0.05, voltage=VOLTAGE)
+    finals = []
+    for lens in (sampled, analytic):
+        system = OpticalSystem.from_components(lens, Plane(z=0.6, name="out"))
+        with torch.no_grad():
+            finals.append(solver.trace(system, rays).final.state)
+    torch.testing.assert_close(finals[0], finals[1], rtol=1e-6, atol=1e-12)

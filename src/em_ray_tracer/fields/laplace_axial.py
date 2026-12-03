@@ -91,9 +91,10 @@ class LaplaceExpansion(Field3D):
 
     # ------------------------------------------------------------------ plan
     def _present_kinds(self) -> tuple:
-        """Which of the two fields the axial profile provides: its ``kinds`` if it has them
-        (a ``FieldSpan`` does), else one probe call at z = 0, order 0."""
-        present = getattr(self.axial, "fieldkind", None)
+        """Which of the two fields the axial profile provides: its ``kinds`` (a ``FieldSpan``)
+        or ``fieldkind`` (an ``AxialAnalytical``) if it has them, else one probe call at z = 0,
+        order 0. A span in lab z need not contain z = 0, so it must not be probed there."""
+        present = getattr(self.axial, "kinds", None) or getattr(self.axial, "fieldkind", None)
         if present is None:
             probe = self.axial.derivative(0, torch.zeros(1, dtype=DTYPE))
             present = tuple(k for k, v in probe.items() if v is not None)
