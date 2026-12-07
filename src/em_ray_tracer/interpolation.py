@@ -8,8 +8,42 @@ from dataclasses import dataclass
 
 import torch
 
+from functools import lru_cache
+from math import comb, factorial, perm
+
+import numpy as np
+from numpy.polynomial import polynomial as P
+
 
 # region ---------- B-spline ----------
+@lru_cache(maxsize=None)
+def _hermite_tail_coeffs(m: int) -> tuple[tuple[float, ...], ...]:
+    """Monomial coefficients (ascending, length 2m) of the m polynomials H_k(u), k = 0..m-1.
+
+    H_k has H_k^(j)(0) = delta_jk and H_k^(j)(1) = 0 for j < m, i.e. it carries the
+    k-th derivative at u = 0 down to zero value and zero derivatives at u = 1:
+        H_k(u) = u^k / k! * (1-u)^m * sum_{j<m-k} C(m-1+j, j) u^j
+    """
+    rows = []
+    for k in range(m):
+        s = [comb(m - 1 + j, j) for j in range(m - k)]
+        q = P.polymul(s, P.polypow([1.0, -1.0], m))
+        q = P.polymul(q, [0.0] * k + [1.0 / factorial(k)])
+        row = np.zeros(2 * m)
+        row[: len(q)] = q
+        rows.append(tuple(row))
+    return tuple(rows)
+
+
+def _hermite_tail_deriv(m: int, k: int, n: int, u: torch.Tensor) -> torch.Tensor:
+    """n-th derivative w.r.t. u of H_k at u (u clamped to <= 1 by the caller)."""
+    if n >= 2 * m:
+        return torch.zeros_like(u)
+    c = _hermite_tail_coeffs(m)[k]
+    out = torch.zeros_like(u)
+    for i in range(n, 2 * m):
+        out = out + c[i] * perm(i, n) * u ** (i - n)
+    return out
 # ---------- B-spline internals ----------
 def b_spline_basis_funs(t: torch.Tensor, x: torch.Tensor, p: int):
     """Values of the p+1 nonzero B-splines at each x.
@@ -86,6 +120,13 @@ class b_spline:
         d = 1:  n is an int; z0 is a scalar or (m,)
         d > 1:  n is a tuple of d ints, e.g. (1, 0, 0) = df/dx, (1, 0, 1) =
                 d2f/dxdz (n = 0 gives the value); z0 is (d,) or (..., d)
+    
+    extrapolate   'error' | 'clamp' | 'polynomial' | 'smoothoff'
+    'smoothoff': beyond the sampled range the field continues as a
+    Hermite polynomial matching the spline's value and first (order-1)
+    derivatives at the edge and going smoothly to 0 (with the same
+    derivatives vanishing) over smooth_width. Exactly 0 further out.
+    smooth_width  length of the tail per dimension (default: 10 % of that axis' range)
     """
 
     z: torch.Tensor | list | tuple
@@ -96,6 +137,8 @@ class b_spline:
     penalty_order: int | list | tuple = 2
     extrapolate: str = "error"
     interpolate: bool = False  # new: exact interpolation (odd order, not-a-knot)
+    smooth_width: float | list | tuple | None = None  # only for extrapolate='smoothoff'
+
 
     # --- setup checks ---
     def __post_init__(self):
@@ -132,8 +175,15 @@ class b_spline:
             if g.dtype != grids[0].dtype or g.device != grids[0].device:
                 raise ValueError("all grid axes must share dtype and device")
 
-        if self.extrapolate not in ("error", "clamp", "polynomial"):
-            raise ValueError("extrapolate must be 'error', 'clamp' or 'polynomial'")
+        if self.extrapolate not in ("error", "clamp", "polynomial", "smoothoff"):
+            raise ValueError("extrapolate must be 'error', 'clamp', 'polynomial' or 'smoothoff'")
+
+        widths = per_dim(self.smooth_width, "smooth_width")
+        self.widths = [
+            0.1 * float(g[-1] - g[0]) if w is None else float(w) for g, w in zip(grids, widths)
+        ]
+        if any(w <= 0 for w in self.widths):
+            raise ValueError("smooth_width must be positive")
 
         shape = tuple(len(g) for g in grids)
         if self.field_values.ndim not in (d, d + 1) or self.field_values.shape[:d] != shape:
@@ -235,37 +285,83 @@ class b_spline:
         x = z0.reshape(-1, d)  # (m, d)
         m, C = len(x), self.y.shape[-1]
 
-        if ((x < self.lo) | (x > self.hi)).any():
-            if self.extrapolate == "error":
-                raise ValueError("z0 outside sample range")
-            if self.extrapolate == "clamp":
-                x = x.clamp(self.lo, self.hi)
-            if self.extrapolate == "polynomial":
-                raise NotImplementedError()
-
-        if any(nd > p for nd, p in zip(n, self.orders)):
-            out = x.new_zeros(m, C)
+        if self.extrapolate == "smoothoff":
+            out = self._eval_smoothoff(n, x)
         else:
-            cn, knots, degrees = self._derivative_coeff(n)
-
-            # flat indices of the (p_1+1)*...*(p_d+1) coefficients around each point
-            flat = torch.zeros(m, 1, dtype=torch.long, device=x.device)
-            basis = []
-            for axis, (t, p) in enumerate(zip(knots, degrees)):
-                k, Nv = b_spline_basis_funs(t, x[:, axis], p)
-                idx = (k - p).unsqueeze(1) + torch.arange(p + 1, device=x.device)
-                flat = (flat.unsqueeze(2) * cn.shape[axis] + idx.unsqueeze(1)).flatten(1)
-                basis.append(Nv)
-            out = cn.reshape(-1, C)[flat]  # (m, P, C)
-
-            # contract one axis at a time, last axis first
-            for Nv in reversed(basis):
-                out = out.reshape(m, out.shape[1] // Nv.shape[1], Nv.shape[1], C)
-                out = (out * Nv[:, None, :, None]).sum(dim=2)
-            out = out[:, 0]  # (m, C)
+            if ((x < self.lo) | (x > self.hi)).any():
+                if self.extrapolate == "error":
+                    print("erronous call: ",x)
+                    raise ValueError("z0 outside sample range")
+                if self.extrapolate == "clamp":
+                    x = x.clamp(self.lo, self.hi)
+                if self.extrapolate == "polynomial":
+                    raise NotImplementedError()
+            out = self._eval_inside(n, x)
 
         out = out.reshape(batch + (C,))
         return out[..., 0] if self.squeeze else out
+
+    def _eval_inside(self, n: tuple, x: torch.Tensor) -> torch.Tensor:
+        """The spline's n-th (mixed) derivative at points x (m, d) inside the box -> (m, C)."""
+        m, C = len(x), self.y.shape[-1]
+        if any(nd > p for nd, p in zip(n, self.orders)):
+            return x.new_zeros(m, C)
+
+        cn, knots, degrees = self._derivative_coeff(n)
+
+        # flat indices of the (p_1+1)*...*(p_d+1) coefficients around each point
+        flat = torch.zeros(m, 1, dtype=torch.long, device=x.device)
+        basis = []
+        for axis, (t, p) in enumerate(zip(knots, degrees)):
+            k, Nv = b_spline_basis_funs(t, x[:, axis], p)
+            idx = (k - p).unsqueeze(1) + torch.arange(p + 1, device=x.device)
+            flat = (flat.unsqueeze(2) * cn.shape[axis] + idx.unsqueeze(1)).flatten(1)
+            basis.append(Nv)
+        out = cn.reshape(-1, C)[flat]  # (m, P, C)
+
+        # contract one axis at a time, last axis first
+        for Nv in reversed(basis):
+            out = out.reshape(m, out.shape[1] // Nv.shape[1], Nv.shape[1], C)
+            out = (out * Nv[:, None, :, None]).sum(dim=2)
+        return out[:, 0]  # (m, C)
+
+    def _eval_smoothoff(self, n: tuple, x: torch.Tensor, ax: int = 0) -> torch.Tensor:
+        """n-th (mixed) derivative with the smooth-off tails, handled one axis at a time.
+
+        Outside axis `ax` the field is P(t) = sum_k f_t^(k)(edge) L^k H_k(t/L), t the distance
+        past the edge and f_t^(k) the k-th derivative in the outward direction, taken at the
+        edge point (itself extended along the remaining axes). So in d > 1 it is a tensor
+        product of 1-D tails.
+        """
+        if ax == self.ndim:
+            return self._eval_inside(n, x)
+
+        C = self.y.shape[-1]
+        out = torch.zeros(len(x), C, dtype=self.coeff.dtype, device=x.device)
+        xa = x[:, ax]
+        lo, hi = self.lo[ax], self.hi[ax]
+        p, L = self.orders[ax], self.widths[ax]
+
+        inside = (xa >= lo) & (xa <= hi)
+        if inside.any():
+            out[inside] = self._eval_smoothoff(n, x[inside], ax + 1)
+
+        for side, edge, mask in ((1, hi, xa > hi), (-1, lo, xa < lo)):
+            if not mask.any():
+                continue
+            xs = x[mask]
+            u = side * (xs[:, ax] - edge) / L
+            live = (u < 1).to(u.dtype)  # exactly zero beyond the tail
+            u = u.clamp(max=1.0)
+            xe = xs.clone()
+            xe[:, ax] = edge
+            acc = torch.zeros(len(xs), C, dtype=out.dtype, device=x.device)
+            for k in range(p):  # derivatives 0..p-1 at the edge: C^(p-1), like the spline
+                a_k = self._eval_smoothoff(n[:ax] + (k,) + n[ax + 1 :], xe, ax + 1)
+                h = _hermite_tail_deriv(p, k, n[ax], u)
+                acc = acc + (side ** (k + n[ax])) * L ** (k - n[ax]) * a_k * h[:, None]
+            out[mask] = acc * live[:, None]
+        return out
 
 
 # endregion ---------- B-spline ----------
