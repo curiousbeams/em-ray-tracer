@@ -361,6 +361,34 @@ class FieldLens(FieldComponent):
     ) -> Self:
         return cls(FieldMap3D(E, B, origin, spacing, **B_kwargs), z=z, **kwargs)
 
+    @classmethod
+    def from_csv(
+        cls,
+        path: str,
+        *,
+        delimiter: str = ",",
+        centerxy: tuple[float,float]|None = None,
+        columns: dict[str, str] | None = None,
+        skip_header: int = 0,
+        z: float,
+        B_kwargs: dict = {},
+        **kwargs,
+    ) -> Self:
+        
+        return cls(
+            FieldMap3D.from_csv(
+                        path= path,
+                        delimiter = delimiter,
+                        centerxy=centerxy,
+                        columns=columns,
+                        skip_header=skip_header,
+                        **B_kwargs,
+            ),
+            z=z,
+            **kwargs,
+        )
+
+
     def evaluate(
         self,
         x: torch.Tensor | float,

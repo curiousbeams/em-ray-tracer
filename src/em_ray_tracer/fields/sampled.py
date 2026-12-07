@@ -157,6 +157,124 @@ class FieldMap3D(Field3D):
         self.grid = grid
         self.half_extent = torch.as_tensor(0.5 * (nz - 1) * spacing[2], dtype=DTYPE)
 
+    # unit suffix -> factor to SI. Matched case-sensitively, so mT (milli) and T differ.
+    _LENGTH_UNITS = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9}
+    _B_UNITS = {"T": 1.0, "mT": 1e-3, "uT": 1e-6, "G": 1e-4}
+
+    @staticmethod
+    def _grid_axis(values: np.ndarray) -> tuple[float, float, int]:
+        """(origin, spacing, n) of a regular axis from the coordinate column of every row."""
+        span = float(values.max() - values.min())
+        if span == 0.0:
+            raise ValueError("A grid axis has a single coordinate; need at least 2 points")
+        # merge coordinates that differ only by text-roundoff in the file
+        unique = np.unique(np.round(values / span, 9)) * span
+        steps = np.diff(unique)
+        spacing = float(steps.mean())
+        if not np.allclose(steps, spacing, rtol=1e-3):
+            raise ValueError("Grid axis is not uniformly spaced")
+        return float(unique[0]), spacing, len(unique)
+
+    @classmethod
+    def _split_unit(cls, header: str) -> tuple[str, float]:
+        """('bz_T' -> ('bz', 1.0)), ('x_mm' -> ('x', 1e-3)). Headers without a recognised
+        unit suffix are returned lowercased with factor 1 (already SI)."""
+        base, sep, unit = header.rpartition("_")
+        if sep:
+            kind = base.lower()
+            if kind in ("x", "y", "z") and unit in cls._LENGTH_UNITS:
+                return kind, cls._LENGTH_UNITS[unit]
+            if kind in ("bx", "by", "bz") and unit in cls._B_UNITS:
+                return kind, cls._B_UNITS[unit]
+        return header.lower(), 1.0
+
+    @classmethod
+    def from_csv(
+        cls,
+        path: str,
+        *,
+        delimiter: str = ",",
+        centerxy: tuple[float,float]|None = None,
+        columns: dict[str, str] | None = None,
+        skip_header: int = 0,
+        **B_kwargs,
+    ) -> Self:
+        """A CSV with one row per grid point and a header line naming the columns
+        ``x, y, z`` and any of ``Ex, Ey, Ez`` [V/m] and ``Bx, By, Bz``
+        (names case-insensitive). The rows may come in any order but must fill a regular
+        (nx, ny, nz) grid completely.
+
+        Units are read from a suffix on the header and converted to SI (m, T):
+        ``x_mm`` is converted from mm to m, ``Bz_T`` is already tesla, and ``Bx_mT``
+        is converted from mT. Supported: m, cm, mm, um, nm for the axes; T, mT, uT, G for B.
+        A header without a suffix is taken as SI. E must be in V/m.
+
+        ``columns`` renames file headers to the expected names, e.g.
+        ``{"bz": "field_z_T"}`` (keys are the expected names, values the file's headers,
+        case-insensitive). The unit suffix of the file header still applies.
+        Lines starting with ``#`` are ignored.
+        """
+        data = np.genfromtxt(
+            path,
+            delimiter=delimiter,
+            names=True,
+            skip_header=skip_header,
+            comments="#",
+            case_sensitive=True,  # keep the case: "mT" is not "MT"
+            dtype=float,
+        )
+        rename = {v.lower(): k.lower() for k, v in (columns or {}).items()}
+
+        table: dict[str, np.ndarray] = {}
+        for header in data.dtype.names:
+            name, scale = cls._split_unit(header)
+            name = rename.get(header.lower(), name)
+            table[name] = data[header] * scale
+
+        def col(name: str) -> np.ndarray | None:
+            return table.get(name)
+
+        coords = [col(c) for c in "xyz"]
+        if any(c is None for c in coords):
+            raise ValueError(f"CSV needs x, y, z columns; found {sorted(table)}")
+
+        axes = [cls._grid_axis(c) for c in coords]
+        file_origin = tuple(a[0] for a in axes)          # for placing rows (file frame)
+        spacing = tuple(a[1] for a in axes)
+        shape = tuple(a[2] for a in axes)
+
+        # origin handed to the lens: shifted so centerxy becomes (0, 0)
+        # in from_csv, replacing the origin line
+        cx, cy = (0.0, 0.0) if centerxy is None else centerxy
+        z_origin = -0.5 * (shape[2] - 1) * spacing[2]      # centre the grid on z = 0
+        origin = (file_origin[0] - cx, file_origin[1] - cy, z_origin)
+        if len(data) != int(np.prod(shape)):
+            raise ValueError(
+                f"{len(data)} rows do not fill a {shape} grid ({int(np.prod(shape))} points)"
+            )
+
+        # each row's position in the grid, so row order in the file doesn't matter
+        idx = tuple(
+            np.rint((c - o) / s).astype(int) for c, o, s in zip(coords, file_origin, spacing)
+        )
+        if len(np.unique(np.ravel_multi_index(idx, shape))) != len(data):
+            raise ValueError("Duplicate grid points in CSV")
+
+        def field(prefix: str) -> np.ndarray | None:
+            comps = [col(f"{prefix}{a}") for a in "xyz"]
+            if all(c is None for c in comps):
+                return None
+            if any(c is None for c in comps):
+                raise ValueError(f"CSV has only some of {prefix}x, {prefix}y, {prefix}z")
+            out = np.empty((*shape, 3))
+            out[idx] = np.stack(comps, axis=-1)
+            return out
+
+        E, B = field("e"), field("b")
+        if E is None and B is None:
+            raise ValueError("CSV has neither E (Ex, Ey, Ez) nor B (Bx, By, Bz) columns")
+        return cls(E=E, B=B, origin=origin, spacing=spacing, **B_kwargs)
+    
     @classmethod
     def from_npz(cls, path: str, **B_kwargs) -> Self:
         """An ``.npz`` with arrays ``E`` and/or ``B`` of shape (nx, ny, nz, 3), plus ``origin``
@@ -176,6 +294,7 @@ class FieldMap3D(Field3D):
         B_kwargs = self.B_kwargs
         B_kwargs.setdefault("order", 7)
         B_kwargs.setdefault("interpolate", True)
+        B_kwargs.setdefault("extrapolate", "smoothoff")
 
         fieldvalues = torch.cat([self.E, self.B, phi.unsqueeze(dim=-1)], dim=-1).to(DTYPE)
         self.splined = b_spline(self.grid, field_values=fieldvalues, **B_kwargs)
@@ -191,6 +310,11 @@ class FieldMap3D(Field3D):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.splined is None:
             self.setup()
+        eps = 1e-9 * float(self.spacing[2])
+        z = z.clamp(float(self.grid[2][0]), float(self.grid[2][-1])) if (
+            (z < self.grid[2][0]).any() or (z > self.grid[2][-1]).any()
+        ) and float(torch.max(torch.maximum(self.grid[2][0] - z, z - self.grid[2][-1]))) < eps else z
+
         field_val: torch.Tensor = self.splined(
             n, z0=torch.stack(torch.broadcast_tensors(x, y, z), dim=-1)
         )
