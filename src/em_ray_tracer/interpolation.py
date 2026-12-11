@@ -137,7 +137,7 @@ class b_spline:
     lam: float | list | tuple = 0.0
     penalty_order: int | list | tuple = 2
     extrapolate: str = "error"
-    interpolate: bool = True  # new: exact interpolation (odd order, not-a-knot)
+    interpolate: bool = False  # exact interpolation (odd order, not-a-knot)
     smooth_width: float | list | tuple | None = None  # only for extrapolate='smoothoff'
 
     # --- setup checks ---
