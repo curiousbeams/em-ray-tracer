@@ -2,6 +2,7 @@
 they allow compatibility with pytorch. \n
 Supported interpolation methods:\n
     B-spline (tensor product, any number of dimensions)
+    Linear interpolator (simpler, faster)
 """
 
 from dataclasses import dataclass
@@ -136,7 +137,7 @@ class b_spline:
     lam: float | list | tuple = 0.0
     penalty_order: int | list | tuple = 2
     extrapolate: str = "error"
-    interpolate: bool = False  # new: exact interpolation (odd order, not-a-knot)
+    interpolate: bool = True  # new: exact interpolation (odd order, not-a-knot)
     smooth_width: float | list | tuple | None = None  # only for extrapolate='smoothoff'
 
 

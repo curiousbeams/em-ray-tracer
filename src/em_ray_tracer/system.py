@@ -418,7 +418,7 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         z_start: torch.Tensor | float,
         z_end: torch.Tensor | float,
         voltage: float,
-        points: int = 2001,
+        points: int = 10001,
     ) -> torch.Tensor:
         """The paraxial image rotation from ``z_start`` to ``z_end``,
         theta = integral of eta B / (2 sqrt(phi_hat)) dz over the superposed fields, with
