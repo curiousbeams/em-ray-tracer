@@ -162,6 +162,43 @@ def test_from_npz(tmp_path):
     assert field.E.abs().max() == 0
 
 
+def write_csv(path, header, xs, ys, zs, bz):
+    """One shuffled row per grid point: x, y, z, Bx, By, Bz in the units the header names."""
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+    zero = np.zeros(X.size)
+    rows = np.stack([X.ravel(), Y.ravel(), Z.ravel(), zero, zero, bz(X, Y, Z).ravel()], -1)
+    np.random.default_rng(0).shuffle(rows)
+    np.savetxt(path, rows, delimiter=",", header=header, comments="")
+
+
+@pytest.mark.parametrize(
+    "header, columns",
+    [
+        ("x_mm,y_mm,z_mm,Bx_mT,By_mT,Bz_mT", None),
+        (
+            "pos_x_mm,pos_y_mm,pos_z_mm,Bx_mT,By_mT,field_z_mT",
+            {"x": "pos_x_mm", "y": "pos_y_mm", "z": "pos_z_mm", "bz": "field_z_mT"},
+        ),
+    ],
+)
+def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns):
+    """Rows in any order fill the grid; the unit suffixes apply to renamed columns too."""
+    xs, ys, zs = np.linspace(9, 11, 5), np.linspace(-1, 1, 5), np.linspace(40, 48, 17)  # mm
+
+    def bz(X, Y, Z):  # mT
+        return 500 * np.exp(-(((Z - 44) / 2) ** 2)) * (1 + 0.1 * (X - 10))
+
+    path = tmp_path / "map.csv"
+    write_csv(path, header, xs, ys, zs, bz)
+    field = FieldMap3D.from_csv(str(path), columns=columns, centerxy=(10e-3, 0.0))
+
+    np.testing.assert_allclose(field.spacing, (0.5e-3, 0.5e-3, 0.5e-3), rtol=1e-9)
+    np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, -4e-3), rtol=1e-9, atol=1e-15)
+    expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
+    np.testing.assert_allclose(field.B[..., 2].numpy(), expected, rtol=1e-12)
+    assert field.B[..., :2].abs().max() == 0
+
+
 def test_evaluate_shapes_and_values(gaussian_map):
     x, y, z = points()
     E, B, phi = gaussian_map.evaluate(x, y, z)

@@ -176,6 +176,19 @@ class FieldMap3D(Field3D):
         return float(unique[0]), spacing, len(unique)
 
     @classmethod
+    def _unit_scale(cls, name: str, header: str) -> float:
+        """Factor to SI from the unit suffix of ``header`` for the column ``name`` (x, y, z, bx,
+        by or bz); 1 when the header has no recognised suffix (already SI)."""
+        _, sep, unit = header.rpartition("_")
+        if not sep:
+            return 1.0
+        if name in ("x", "y", "z"):
+            return cls._LENGTH_UNITS.get(unit, 1.0)
+        if name in ("bx", "by", "bz"):
+            return cls._B_UNITS.get(unit, 1.0)
+        return 1.0
+
+    @classmethod
     def _split_unit(cls, header: str) -> tuple[str, float]:
         """('bz_T' -> ('bz', 1.0)), ('x_mm' -> ('x', 1e-3)). Headers without a recognised
         unit suffix are returned lowercased with factor 1 (already SI)."""
@@ -210,9 +223,13 @@ class FieldMap3D(Field3D):
         A header without a suffix is taken as SI. E must be in V/m.
 
         ``columns`` renames file headers to the expected names, e.g.
-        ``{"bz": "field_z_T"}`` (keys are the expected names, values the file's headers,
+        ``{"bz": "field_z_mT"}`` (keys are the expected names, values the file's headers,
         case-insensitive). The unit suffix of the file header still applies.
         Lines starting with ``#`` are ignored.
+
+        ``centerxy`` is the point (x, y) of the file's grid, in metres, that becomes the optical
+        axis; by default the axis is at the file's x = y = 0. The file's z coordinates are not
+        kept: the grid is centred on the lens's own z.
         """
         data = np.genfromtxt(
             path,
@@ -227,8 +244,11 @@ class FieldMap3D(Field3D):
 
         table: dict[str, np.ndarray] = {}
         for header in data.dtype.names:
-            name, scale = cls._split_unit(header)
-            name = rename.get(header.lower(), name)
+            if header.lower() in rename:
+                name = rename[header.lower()]
+                scale = cls._unit_scale(name, header)
+            else:
+                name, scale = cls._split_unit(header)
             table[name] = data[header] * scale
 
         def col(name: str) -> np.ndarray | None:
@@ -244,7 +264,6 @@ class FieldMap3D(Field3D):
         shape = tuple(a[2] for a in axes)
 
         # origin handed to the lens: shifted so centerxy becomes (0, 0)
-        # in from_csv, replacing the origin line
         cx, cy = (0.0, 0.0) if centerxy is None else centerxy
         z_origin = -0.5 * (shape[2] - 1) * spacing[2]  # centre the grid on z = 0
         origin = (file_origin[0] - cx, file_origin[1] - cy, z_origin)
