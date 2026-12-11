@@ -122,8 +122,8 @@ def main(output=None):
 
     # --- separate panel: a_2(z) of the field lens and the position of the thin quadrupole
     z_lab = torch.linspace(0.0, Z_OUT, 2000, dtype=DTYPE)
-    z_loc = z_lab - ZC
-    a2 = profile(z_loc) * (z_loc.abs() <= HALF)  # the field lens is cut off at +-HALF
+    with torch.no_grad():  # the lens's own profile: zero outside +-HALF, tapered towards it
+        a2 = quad.axial_derivative(2, 0, z_lab)["magnetic"][0]
     prof.axvspan((ZC - HALF) * 1e3, (ZC + HALF) * 1e3, color=FIELD, alpha=0.08, lw=0)
     prof.fill_between(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, alpha=0.25, lw=0)
     prof.plot(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, lw=1.3, label="field lens a₂(z)")
