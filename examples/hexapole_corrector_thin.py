@@ -43,7 +43,7 @@ from em_ray_tracer.visualization import plot_rays
 MM = 1e-3
 VOLTAGE = 200e3
 Q = ETA**2 / relativistic_potential(VOLTAGE)  # r'' = -(Q B^2 / 4) r in the Larmor frame
-DZ = 200e-6
+DZ = 200e-5
 SOURCE_ANGLE = 3e-3  # source semi-angle [rad]
 Z_END = 310 * MM  # traced span: 0 to here
 ORDER_HEXAPOLE = 3

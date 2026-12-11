@@ -40,12 +40,13 @@ B_kwargs = {
     "window_size": 14,
     "order": 7,
     "lam": 0,
+    "interpolate": False
 }  # Parameters for B-spline -- set lam=0.1 for smoothing of noise
 fieldlens = RoundFieldLens.from_file_with_axial_samples(
     "examples/combined_field_lens_sampled.csv",
     kind_set=("magnetic", "electrostatic"),
     z=60e-3,
-    name="F0",
+    name="Field lens 1",
     delimiter=delimiter,
     grounded_check=False,
     B_kwargs=B_kwargs,
@@ -54,15 +55,33 @@ fieldlens = RoundFieldLens.from_file_with_axial_samples(
 t1 = time()
 print(f"spline fitting time:{round(t1 - t0, 2)}")
 
-thinlens = ThinLens.from_focal_length(10e-3, z=150e-3, name="T0")
-aperture = Aperture(radius=2e-3, z=130e-3, name="A0")
+thinlens = ThinLens.from_focal_length(10e-3, z=70e-3, name="T0")
+aperture = Aperture(radius=4e-4,edge_width=2e-5, z=60e-3, name="A0")
+plane = Plane(z=100e-3, name="detector")
 
-plane = Plane(z=180e-3, name="detector")
+
+Q_learn=torch.nn.parameter(1e3)
+
+def analytic(z: torch.Tensor):
+    phi0 = 8e3
+    Q = Q_learn
+    K = 1
+    width = 10e-3
+    phi = phi0 * (
+        torch.exp(K * torch.arctan(Q * (z + width / 2)))
+        - torch.exp(K * torch.arctan(Q * (z - width / 2)))
+    )
+    return phi
 
 
-system = OpticalSystem.from_components(fieldlens, thinlens, aperture, plane)
+analyticlens = RoundFieldLens.from_axial_analytical(
+    axial=analytic, fieldkind="electrostatic", half_extent=50e-3, z=50e-3
+)
 
-rays = Rays.from_parallel(radius=2e-3, num_rays=32, voltage=volt)
+
+system = OpticalSystem.from_components(fieldlens,thinlens, aperture, plane, analyticlens)
+
+rays = Rays.from_parallel(radius=1e-3, num_rays=32, voltage=volt)
 # rays=Rays.from_disk(semiangle=0.01,num_rays=32,voltage=volt)
 
 
@@ -70,7 +89,8 @@ Standardplots.multi_order(
     system=system,
     rays=rays,
     highest_order=5,
-    step_size=1e-5,
+    step_size=1e-3,
     show_fields=True,
     fname="examples/Combined_lens_multi-order.png",
+    POLC_domain=(0.075,None)
 )

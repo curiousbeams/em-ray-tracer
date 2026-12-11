@@ -66,7 +66,6 @@ def parallel_rays(points) -> Rays:
     state[:, 2] = torch.tensor([p.imag for p in points], dtype=DTYPE)
     return Rays.from_state(state, z=0.0, voltage=VOLTAGE)
 
-
 def main(output=None):
     plt.rcParams.update(
         {
@@ -78,18 +77,18 @@ def main(output=None):
             "ytick.color": INK_2,
         }
     )
-    fig, (left, right) = plt.subplots(
-        1,
-        2,
-        figsize=(11.5, 4.8),
-        facecolor=SURFACE,
-        gridspec_kw=dict(width_ratios=[1.35, 1], wspace=0.28),
-    )
+    fig = plt.figure(figsize=(11.5, 6.4), facecolor=SURFACE)
+    outer = fig.add_gridspec(1, 2, width_ratios=[1.35, 1], wspace=0.28)
+    lgrid = outer[0].subgridspec(2, 1, height_ratios=[3, 1.1], hspace=0.08)
+    left = fig.add_subplot(lgrid[0])
+    prof = fig.add_subplot(lgrid[1], sharex=left)  # field profile + thin quad position
+    right = fig.add_subplot(outer[1])
 
     # --- quadrupole: thin focal length 0.2 m
     g2 = 1 / 0.2 / (2 * S * WIDTH * math.sqrt(math.pi))
+    profile = gaussian(g2)
     quad = MultipoleFieldLens.from_axial_analytical(
-        {2: gaussian(g2)}, "magnetic", z=ZC, half_extent=HALF
+        {2: profile}, "magnetic", z=ZC, half_extent=HALF
     )
     thin_quad = Multipole(2, thin_power(2, g2), z=ZC)
     u, v = complex(1, 1) / math.sqrt(2), complex(1, -1) / math.sqrt(2)
@@ -110,15 +109,31 @@ def main(output=None):
     left.plot([], [], "-", color=INK_2, label="field lens")
     left.plot([], [], "--", color=INK_2, label="thin Multipole(2, 2i s ∫a₂)")
     left.legend(frameon=False, fontsize=8, loc="upper left")
-    left.set_xlabel("z [mm]")
     left.set_ylabel("offset along its own diagonal [mm]")
     left.set_title("Magnetic quadrupole field: focusing along the 45° diagonal", fontsize=10)
+    left.tick_params(labelbottom=False)
     end_f, end_t = field_t.state[-1], thin_t.state[-1]
     gap = float((end_f[:, [0, 2]] - end_t[:, [0, 2]]).abs().max())
     print(
         f"quadrupole: largest field-lens vs thin-kick difference at z = {Z_OUT} m: "
         f"{gap * 1e6:.2f} um (rays up to {max(offsets) * 1e3} mm off axis)"
     )
+
+    # --- separate panel: a_2(z) of the field lens and the position of the thin quadrupole
+    z_lab = torch.linspace(0.0, Z_OUT, 2000, dtype=DTYPE)
+    z_loc = z_lab - ZC
+    a2 = profile(z_loc) * (z_loc.abs() <= HALF)  # the field lens is cut off at +-HALF
+    prof.axvspan((ZC - HALF) * 1e3, (ZC + HALF) * 1e3, color=FIELD, alpha=0.08, lw=0)
+    prof.fill_between(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, alpha=0.25, lw=0)
+    prof.plot(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, lw=1.3, label="field lens a₂(z)")
+    prof.axvline(ZC * 1e3, color=INK, ls="--", lw=1.0)
+    prof.plot([ZC * 1e3], [g2 * 1.12], "v", color=INK, ms=6, clip_on=False,
+              label=f"thin quadrupole, z = {ZC * 1e3:.0f} mm")
+    prof.set_ylim(0, g2 * 1.3)
+    prof.set_xlim(0, Z_OUT * 1e3)
+    prof.set_xlabel("z [mm]")
+    prof.set_ylabel("a₂(z)")
+    prof.legend(frameon=False, fontsize=8, loc="upper right")
 
     # --- hexapole: a parallel beam turned into three-fold figures
     g3 = 2.0e2
@@ -152,7 +167,7 @@ def main(output=None):
         f"hexapole: largest field-lens vs thin-kick difference: {gap3 * 1e3:.2f} um "
         f"(figures {np.abs(at_f).max():.3f} mm across)"
     )
-    for ax in (left, right):
+    for ax in (left, prof, right):
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
 
@@ -161,7 +176,6 @@ def main(output=None):
         print(f"saved {output}")
     else:
         plt.show()
-
 
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else None)
