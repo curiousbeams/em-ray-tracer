@@ -2,7 +2,11 @@
 
 Axial profile: B(z) = B0 / (1 + (z/a)^2)^p. Changing p reshapes the width and tails of the
 bell non-linearly, so it is not a pure scaling in field value or z. p is learnable.
+
+Run: uv run python examples/soft_edge_optim.py [output.png]
 """
+
+import sys
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -163,5 +167,8 @@ ax.set_ylabel("shape parameter p")
 ax.set_title("Learned parameter")
 ax.grid(alpha=0.3)
 
-fig.savefig("examples/analytic_lens_transmission.png", dpi=150)
-plt.show()
+if len(sys.argv) > 1:
+    fig.savefig(sys.argv[1], dpi=150)
+    print(f"saved {sys.argv[1]}")
+else:
+    plt.show()

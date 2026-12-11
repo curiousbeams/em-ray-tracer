@@ -27,17 +27,17 @@ E_sampled = lens_E.field.derivative(0, z_space - lens_E.z)["electrostatic"]
 # --- end ---
 
 
-def test_sampled_axial_from_file():
-    # create sample file:
+def test_sampled_axial_from_file(tmp_path):
+    path = tmp_path / "glaser_schiske.csv"
     numpy.savetxt(
-        "tests/test_utilities/testdata_glaserschiske.csv",
+        path,
         torch.stack([z_space, B_sampled, E_sampled], dim=-1),
         delimiter=delimiter,
     )
 
     # extract sample field:
     axial = SampledAxialField.from_file(
-        "tests/test_utilities/testdata_glaserschiske.csv",
+        str(path),
         ("magnetic", "electrostatic"),
         delimiter=delimiter,
         grounded_check=False,

@@ -1,6 +1,6 @@
 """Plot the soft aperture edge: a smoothstep in r^2 across the band radius +- edge_width / 2.
 
-Usage: python soft_aperture_plot.py [output.png]
+Run: uv run python examples/plot_softedge_aperture.py [output.png]
 """
 
 import sys

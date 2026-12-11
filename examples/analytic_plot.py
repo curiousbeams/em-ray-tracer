@@ -3,7 +3,7 @@
     Phi(z) = Phi0 [ exp(K atan(Q (z + w/2))) - exp(K atan(Q (z - w/2))) ]
     E_z(z) = -dPhi/dz   (by autograd)
 
-Usage: python analytic_potential_plot.py [output.png]   (use .pdf or .svg for vector output)
+Run: uv run python examples/analytic_plot.py [output.png]   (use .pdf or .svg for vector output)
 """
 
 import sys

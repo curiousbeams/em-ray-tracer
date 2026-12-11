@@ -359,8 +359,9 @@ def figure_slices(E, B, origin, spacing, zs, traj, path, dpi):
         f"tilted {math.degrees(LOOP_TILT):.0f} deg; mid-plane slices with ray projections",
         fontsize=11,
     )
-    fig.savefig(path, dpi=dpi)
-    plt.close(fig)
+    if path is not None:
+        fig.savefig(path, dpi=dpi)
+        plt.close(fig)
 
 
 # --------------------------------------------------------------------------- figure 2
@@ -437,8 +438,9 @@ def figure_accuracy(E, B, origin, spacing, zs, traj, path, dpi):
         "with direct Biot-Savart",
         fontsize=11,
     )
-    fig.savefig(path, dpi=dpi)
-    plt.close(fig)
+    if path is not None:
+        fig.savefig(path, dpi=dpi)
+        plt.close(fig)
 
     print(f"{'dz [mm]':>10} {'position err [m]':>18} {'slope err':>12}")
     for dz, ep, es in zip(DZ_SWEEP, err_pos, err_slope):
@@ -449,11 +451,12 @@ def figure_accuracy(E, B, origin, spacing, zs, traj, path, dpi):
 # --------------------------------------------------------------------------- main
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--outdir", default="figures")
+    parser.add_argument("--outdir", default=None, help="write the figures here (default: show)")
     parser.add_argument("--dpi", type=int, default=160)
     args = parser.parse_args()
-    out = Path(args.outdir)
-    out.mkdir(parents=True, exist_ok=True)
+    out = Path(args.outdir) if args.outdir else None
+    if out is not None:
+        out.mkdir(parents=True, exist_ok=True)
 
     print(f"loop current {LOOP_I:.0f} A-turns, peak |B| at centre {LOOP_B0 * 1e3:.0f} mT")
     symmetry_report()
@@ -463,9 +466,12 @@ def main():
     z_start_local = float(lens.z_start) - Z0
     zs, traj = sample_trajectory(E, B, origin, spacing, z_start_local)
 
-    figure_slices(E, B, origin, spacing, zs, traj, out / "loop_field_slices.png", args.dpi)
-    figure_accuracy(E, B, origin, spacing, zs, traj, out / "loop_accuracy.png", args.dpi)
-    print(f"wrote figures to {out.resolve()}")
+    figure_slices(E, B, origin, spacing, zs, traj, out and out / "loop_field_slices.png", args.dpi)
+    figure_accuracy(E, B, origin, spacing, zs, traj, out and out / "loop_accuracy.png", args.dpi)
+    if out is None:
+        plt.show()
+    else:
+        print(f"wrote figures to {out.resolve()}")
 
 
 if __name__ == "__main__":

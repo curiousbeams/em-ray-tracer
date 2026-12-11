@@ -9,7 +9,7 @@ The derivatives matter: LaplaceExpansion of order N needs axial derivatives up t
 
 The file z is mapped to lab z from the field lens's own extent (z_start .. z_end), and the
 evaluation stays MARGIN inside it. The mapping and range are printed. Run from the repo root:
-    python sampled_field_plot.py [output.png]
+    uv run python examples/plot_sampled.py [output.png]
 """
 
 import sys

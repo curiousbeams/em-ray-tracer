@@ -5,12 +5,14 @@ Compares
   2. larmor : fit_aberrations(..., rotation="larmor").rotation
   3. direct : fit_aberrations(..., rotation="standard").rotation
 
-Run from the repository root:  python compare_glaser_rotation.py
+Run: uv run python examples/glaser_rotation.py [output.png]
 """
+
+import sys
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from test_utilities.glaser_reference import GlaserLens, glaser_c30
 
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.components.field_lenses import RoundFieldLens
@@ -19,6 +21,9 @@ from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.params import IntegratorParams, SolverParams
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.tracer import RayTracer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30  # noqa: E402
 
 # ----------------------------------------------------------------------------- CONFIG
 FACTOR_A = 60
@@ -32,7 +37,6 @@ EXPANSION_ORDER = 5  # field expansion order of the non-paraxial solver
 BASIS_ORDER = 7  # order of the axial aberration basis
 B0_NOMINAL = 1.0  # T
 B0_SWEEP = np.linspace(0.4, 1.6, 13)  # T
-OUTFILE = "glaser_rotation_comparison.png"
 # ----------------------------------------------------------------------------------------
 
 E = 1.602176634e-19  # C
@@ -95,7 +99,7 @@ def print_row(r: dict) -> None:
     )
 
 
-def main() -> None:
+def main(output=None) -> None:
     header = (
         f"{'B0 [T]':>6} {'(z-zc)/a':>12} {'theory':>11} {'larmor':>11} {'direct':>11} "
         f"{'larmor [mrad]':>13} {'direct [mrad]':>13}"
@@ -136,9 +140,12 @@ def main() -> None:
     ax_err.legend()
 
     fig.tight_layout()
-    fig.savefig(OUTFILE, dpi=200)
-    plt.show()
+    if output:
+        fig.savefig(output, dpi=200)
+        print(f"saved {output}")
+    else:
+        plt.show()
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1] if len(sys.argv) > 1 else None)

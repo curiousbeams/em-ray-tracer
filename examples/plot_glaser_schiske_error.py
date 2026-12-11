@@ -3,7 +3,7 @@
 Glaser:   B_z(z) = B0 / (1 + (z/a)^2)
 Schiske:  Phi(z) = Phi0 * (1 - k^2 / (1 + (z/a)^2))
 
-Usage: python lens_profiles_plot.py [output.png]
+Run: uv run python examples/plot_glaser_schiske_error.py [output.png]
 """
 
 import sys

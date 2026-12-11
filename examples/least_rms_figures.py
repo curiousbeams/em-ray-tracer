@@ -1,10 +1,17 @@
-"""Schematic figures of the least-RMS grid search (synthetic rays, arbitrary units)."""
+"""Schematic figures of the least-RMS grid search (synthetic rays, arbitrary units).
 
-import matplotlib
+Run: uv run python examples/least_rms_figures.py [output_dir]
+(writes fig1_sampling, fig2_refinement and fig3_spots as .pdf and .png there; shows them
+otherwise)
+"""
 
-matplotlib.use("Agg")
+import sys
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
+
+OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else None
 
 plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False})
 
@@ -26,8 +33,11 @@ def rms(zq):
 
 
 def save(fig, name):
-    fig.savefig(name + ".pdf", bbox_inches="tight")
-    fig.savefig(name + ".png", dpi=170, bbox_inches="tight")
+    if OUT is None:
+        return
+    OUT.mkdir(parents=True, exist_ok=True)
+    fig.savefig(OUT / f"{name}.pdf", bbox_inches="tight")
+    fig.savefig(OUT / f"{name}.png", dpi=170, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -108,3 +118,6 @@ for k, (p, ax) in enumerate(zip(planes, axes[1:])):
         title=["before", "least RMS", "after"][k],
     )
 save(fig, "fig3_spots")
+
+if OUT is None:
+    plt.show()

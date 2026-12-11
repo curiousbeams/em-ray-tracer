@@ -1,3 +1,6 @@
+import sys
+import tempfile
+from pathlib import Path
 from time import time
 
 import numpy as np
@@ -26,8 +29,9 @@ B_sampled = (
 Phi_sampled = lens_E.axial_derivative(0, z_sample_space)["electrostatic"]
 Phi_sampled = Phi_sampled  # + max(Phi_sampled)*torch.rand_like(Phi_sampled)*1e-3
 
+data_file = Path(tempfile.mkdtemp()) / "combined_field_lens_sampled.csv"
 np.savetxt(
-    "examples/combined_field_lens_sampled.csv",
+    data_file,
     torch.stack([z_sample_space, B_sampled, Phi_sampled], dim=-1),
     delimiter=delimiter,
 )
@@ -43,7 +47,7 @@ B_kwargs = {
     "interpolate": False,
 }  # Parameters for B-spline -- set lam=0.1 for smoothing of noise
 fieldlens = RoundFieldLens.from_file_with_axial_samples(
-    "examples/combined_field_lens_sampled.csv",
+    str(data_file),
     kind_set=("magnetic", "electrostatic"),
     z=60e-3,
     name="Field lens 1",
@@ -86,6 +90,6 @@ Standardplots.multi_order(
     highest_order=5,
     step_size=1e-3,
     show_fields=True,
-    fname="examples/Combined_lens_multi-order.png",
+    fname=sys.argv[1] if len(sys.argv) > 1 else None,
     POLC_domain=(0.075, None),
 )
