@@ -60,19 +60,13 @@ aperture = Aperture(radius=4e-4, edge_width=2e-5, z=60e-3, name="A0")
 plane = Plane(z=100e-3, name="detector")
 
 
-Q_learn = torch.nn.parameter(1e3)
-
-
-def analytic(z: torch.Tensor):
-    phi0 = 8e3
-    Q = Q_learn
-    K = 1
-    width = 10e-3
-    phi = phi0 * (
+def analytic(z: torch.Tensor, phi0=8e3, Q=1e3, K=1.0, width=10e-3):
+    """An electrostatic lens with soft edges: the difference of two arctan steps. The keyword
+    arguments become the lens's parameters, e.g. ``analyticlens.learn("field.params.Q")``."""
+    return phi0 * (
         torch.exp(K * torch.arctan(Q * (z + width / 2)))
         - torch.exp(K * torch.arctan(Q * (z - width / 2)))
     )
-    return phi
 
 
 analyticlens = RoundFieldLens.from_axial_analytical(
