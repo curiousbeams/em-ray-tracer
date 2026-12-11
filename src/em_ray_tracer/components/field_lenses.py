@@ -191,20 +191,25 @@ class RoundFieldLens(FieldComponent):
     @classmethod
     def from_axial_analytical(
         cls,
-        axial: Callable[[torch.Tensor], torch.Tensor],
+        axial: Callable[..., torch.Tensor],
         fieldkind: Literal["electrostatic"] | Literal["magnetic"] | tuple[str, ...],
         z: float,
-        half_extent: float,
+        half_extent: float | Callable[..., float],
+        params: dict[str, float] | None = None,
         **kwargs,
     ) -> Self:
         """On-axis profile given as a function of a single (0-d) z.
 
         ``axial`` maps a 0-d tensor z to a 0-d tensor (single field kind) or to a
         tensor of shape (K,) (one entry per name in ``fieldkind``, same order).
-        It must be written with torch ops only (no .item(), no in-place ops).
+        It must be written with torch ops only (no .item(), no in-place ops). Its keyword
+        arguments after z, with their defaults overridden by ``params``, become the field's
+        parameters ``"field.params.<name>"`` (``fields.analytic.AxialAnalytical``).
         """
         return cls(
-            AxialAnalytical(axial=axial, fieldkind=fieldkind, half_extent=half_extent),
+            AxialAnalytical(
+                axial=axial, fieldkind=fieldkind, half_extent=half_extent, params=params
+            ),
             z=z,
             **kwargs,
         )
