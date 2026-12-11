@@ -190,7 +190,7 @@ class AxialAnalytical(AxialField):
             raise TypeError(f"no value (or default) given for parameter(s) {missing}")
 
         self.params = nn.ParameterDict({n: as_parameter(v) for n, v in values.items()})
-        # the derivative chain nests jacfwd over the bound function, which reads the parameters
+        # the derivative chain nests jacrev over the bound function, which reads the parameters
         # at call time
         self._dlist = [self._bound]
 
@@ -218,7 +218,7 @@ class AxialAnalytical(AxialField):
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the axial profile at ``z`` (n = 0 is the profile)."""
         while len(self._dlist) <= n:
-            self._dlist.append(torch.func.jacfwd(self._dlist[-1]))
+            self._dlist.append(torch.func.jacrev(self._dlist[-1]))
         val = torch.vmap(self._dlist[n])(z.reshape(-1)).reshape(*z.shape, -1)
         if val.shape[-1] != len(self.fieldkind):
             raise ValueError(
@@ -269,7 +269,7 @@ class MultipoleAnalytical(MultipoleField):
     def _deriv_fn(self, m: int, comp: int, n: int):
         chain = self.dlist[(m, comp)]
         while len(chain) <= n:  # was len(self.dlist): never grew
-            chain.append(torch.func.jacfwd(chain[-1]))
+            chain.append(torch.func.jacrev(chain[-1]))
         return chain[n]
 
     def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
