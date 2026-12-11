@@ -33,13 +33,34 @@ The tests check it against nested autograd instead (tests/test_fields.py).
 """
 
 import math
-from typing import Callable, Literal
+from typing import Literal
+import inspect
+import statistics
+import warnings
+
+from collections import defaultdict
+from collections.abc import Callable
+
 
 import torch
+from torch import nn
 
 from em_ray_tracer.fields.base import AxialField, MultipoleField
 from em_ray_tracer.utilities.utils import as_parameter
+import time
+import statistics
+from collections import defaultdict
 
+
+def _timed(fn, z):
+    """Run fn(z) and return (result, wall time in seconds), syncing CUDA if needed."""
+    if z.is_cuda:
+        torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    out = fn(z)
+    if z.is_cuda:
+        torch.cuda.synchronize()
+    return out, time.perf_counter() - t0
 
 def pole_derivative(n: int, z: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
     """The n-th derivative of 1 / (a^2 + z^2) at ``z`` (module docstring)."""
@@ -141,33 +162,154 @@ class AxialAnalytical(AxialField):
 
     def __init__(
         self,
-        axial: Callable[[torch.Tensor], torch.Tensor],
-        fieldkind: Literal["electrostatic"] | Literal["magnetic"] | tuple[str, ...],
-        half_extent: float,
+        axial: Callable[..., torch.Tensor],
+        fieldkind: Literal["electrostatic", "magnetic"] | tuple[str, ...],
+        half_extent: float | Callable[..., float],
+        params: dict[str, float] | None = None,
     ) -> None:
         super().__init__()
-        self.dlist = [axial]
+        self.axial = axial
         self.fieldkind = (fieldkind,) if isinstance(fieldkind, str) else tuple(fieldkind)
         self._half_extent = half_extent
 
+        sig = inspect.signature(axial)
+        names = list(sig.parameters)
+        if not names:
+            raise TypeError("axial must take z as its first argument")
+        defaults = {
+            n: p.default
+            for n, p in list(sig.parameters.items())[1:]
+            if p.default is not inspect.Parameter.empty
+        }
+        values = {**defaults, **(params or {})}
+
+        has_var_kw = any(p.kind is p.VAR_KEYWORD for p in sig.parameters.values())
+        unknown = [n for n in values if n not in sig.parameters and not has_var_kw]
+        if unknown:
+            raise TypeError(f"axial has no keyword argument(s) {unknown}; has {names[1:]}")
+        missing = [
+            n for n, p in list(sig.parameters.items())[1:]
+            if p.default is inspect.Parameter.empty
+            and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+            and n not in values
+        ]
+        if missing:
+            raise TypeError(f"no value (or default) given for parameter(s) {missing}")
+        for n in values:
+            if hasattr(self, n) or not n.isidentifier():
+                # ParameterDict keys live in their own namespace, but keep names sane
+                pass
+
+        self.params = nn.ParameterDict({n: as_parameter(v) for n, v in values.items()})
+
+        # derivative chain over the *bound* function: parameters are read at call time, so
+        # learn(), functional_call and load_state_dict all take effect without a rebuild
+        self._dlist = [self._bound]
+        self._dlist_rev = [self._bound]
+        self.benchmark = False
+        self.timings = {"fwd": defaultdict(list), "rev": defaultdict(list)}
+        self._ncalls = 0
+
+    def _bound(self, z: torch.Tensor) -> torch.Tensor:
+        return self.axial(z, **{k: v for k, v in self.params.items()})
+
+    def learn(self, *names: str):
+        """Unfreeze parameters by their short name (``"B0"``), or full name (``"params.B0"``)."""
+        return super().learn(*(n if n.startswith("params.") else f"params.{n}" for n in names))
+
+    
+    def _ensure_bench_state(self):
+        # Better: move these three lines into __init__
+        if not hasattr(self, "_dlist_rev"):
+            self._dlist_rev = [self.dlist[0]]
+            self.timings = {"fwd": defaultdict(list), "rev": defaultdict(list)}
+            self._ncalls = 0
+
+
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the axial profile at ``z`` (n = 0 is the profile)."""
-        while len(self.dlist) <= n:
-            self.dlist.append(torch.func.jacfwd(self.dlist[-1]))
-        val = torch.vmap(self.dlist[n])(z.reshape(-1))
-        val = val.reshape(*z.shape, -1)
+        while len(self._dlist) <= n:
+            self._dlist.append(torch.func.jacfwd(self._dlist[-1]))
+        z_flat = z.reshape(-1)
+        fwd = lambda x: torch.vmap(self._dlist[n])(x)
+
+        if self.benchmark:
+            while len(self._dlist_rev) <= n:
+                self._dlist_rev.append(torch.func.jacrev(self._dlist_rev[-1]))
+            rev = lambda x: torch.vmap(self._dlist_rev[n])(x)
+            runners = {"fwd": fwd, "rev": rev}
+            order = ("fwd", "rev") if self._ncalls % 2 == 0 else ("rev", "fwd")
+            self._ncalls += 1
+            results = {}
+            for mode in order:
+                results[mode], dt = _timed(runners[mode], z_flat)
+                self.timings[mode][n].append(dt)
+            if not torch.allclose(results["fwd"], results["rev"], rtol=1e-5, atol=1e-8):
+                warnings.warn(
+                    f"order {n}: fwd and rev results differ "
+                    f"(max abs diff {(results['fwd'] - results['rev']).abs().max():.3e})"
+                )
+            out = results["fwd"]
+        else:
+            out = fwd(z_flat)
+
+        val = out.reshape(*z.shape, -1)
         if val.shape[-1] != len(self.fieldkind):
             raise ValueError(
                 f"axial returned {val.shape[-1]} component(s) but fieldkind has {len(self.fieldkind)}"
             )
         return {name: val[..., i] for i, name in enumerate(self.fieldkind)}
 
+
+    def timing_stats(self, skip_first: int = 1, verbose: bool = True) -> dict:
+        """Statistics of the recorded times per derivative order and mode.
+
+        skip_first: discard this many initial calls per (order, mode); the first call
+        includes vmap/tracing warm-up and would skew the mean.
+        """
+        self._ensure_bench_state()
+        stats = {}
+        for n in sorted(set(self.timings["fwd"]) | set(self.timings["rev"])):
+            stats[n] = {}
+            for mode in ("fwd", "rev"):
+                t = self.timings[mode][n][skip_first:]
+                if not t:
+                    continue
+                stats[n][mode] = {
+                    "count": len(t),
+                    "mean": statistics.fmean(t),
+                    "std": statistics.stdev(t) if len(t) > 1 else float("nan"),
+                    "median": statistics.median(t),
+                    "min": min(t),
+                    "max": max(t),
+                }
+            if "fwd" in stats[n] and "rev" in stats[n]:
+                stats[n]["mean_ratio_rev_over_fwd"] = (
+                    stats[n]["rev"]["mean"] / stats[n]["fwd"]["mean"]
+                )
+
+        if verbose:
+            print(f"{'order':>5} {'mode':>4} {'n':>5} {'mean [ms]':>11} {'std [ms]':>10} "
+                f"{'median [ms]':>12} {'min [ms]':>10} {'max [ms]':>10}")
+            for n, d in stats.items():
+                for mode in ("fwd", "rev"):
+                    if mode in d:
+                        s = d[mode]
+                        print(f"{n:>5} {mode:>4} {s['count']:>5} {s['mean']*1e3:>11.4f} "
+                            f"{s['std']*1e3:>10.4f} {s['median']*1e3:>12.4f} "
+                            f"{s['min']*1e3:>10.4f} {s['max']*1e3:>10.4f}")
+                if "mean_ratio_rev_over_fwd" in d:
+                    print(f"{'':>5} rev/fwd mean ratio: {d['mean_ratio_rev_over_fwd']:.2f}x")
+        return stats
+
     @property
     def half_extent(self) -> float:
-        """Half-width [m] beyond which the field is negligible; sets the integration span."""
-        return self._half_extent
+        h = self._half_extent
+        if callable(h):
+            h = h(**{k: v.detach() for k, v in self.params.items()})
+        return float(h)
 
-
+    
 class MultipoleAnalytical(MultipoleField):
     """Multipole strengths as functions of a single (0-d) z.
 
