@@ -37,7 +37,7 @@ def f_signal(z):
 
 
 def f_signal2(z):
-    return np.cos(3 * z) * np.exp(-z**2)
+    return np.cos(3 * z) * np.exp(-(z**2))
 
 
 def uniform_grid(n=200, lo=-1.0, hi=1.0):
@@ -156,7 +156,10 @@ def test_smoothing_reduces_noise():
     rng = np.random.default_rng(3)
     clean = f_signal(z)
     y = clean + 1e-2 * rng.standard_normal(len(z))
-    err = lambda s: np.sqrt(np.mean((s(0, tt(z)).numpy() - clean) ** 2))
+
+    def err(s):
+        return np.sqrt(np.mean((s(0, tt(z)).numpy() - clean) ** 2))
+
     rough = err(b_spline(tt(z), tt(y), order=5, window_size=10, lam=0.0))
     best = min(
         err(b_spline(tt(z), tt(y), order=5, window_size=10, lam=lam))

@@ -22,7 +22,7 @@ Z_LENS, Z_APERTURE, Z_DET = 50e-3, 150e-3, 200e-3
 TARGET = 0.3
 N_ITERS = 20
 
-p0 = torch.as_tensor(0,dtype=DTYPE)
+p0 = torch.as_tensor(0, dtype=DTYPE)
 
 
 def profile(z: torch.Tensor, shape_p=p0) -> torch.Tensor:
@@ -99,7 +99,9 @@ for i in range(N_ITERS):
 # --- after ---
 trace_after = record_trajectories()
 field_after = axial_field(z_axis)
-print(f"final:   p = {lens.field.params.shape_p.item():.4f}, transmission = {t_hist[-1]:.4f} (target {TARGET})")
+print(
+    f"final:   p = {lens.field.params.shape_p.item():.4f}, transmission = {t_hist[-1]:.4f} (target {TARGET})"
+)
 
 # --- figure ---
 fig, axes = plt.subplots(2, 3, figsize=(15, 8.5), constrained_layout=True)
@@ -110,8 +112,14 @@ for ax, trace, title in (
     (axes[0, 1], trace_after, f"Rays after (p = {lens.field.params.shape_p.item():.3f})"),
 ):
     plot_rays(
-        trace, system=None, ax=ax, color="tab:blue", linewidth=0.7,
-        off_axis_scale="mm", on_axis_scale="mm", invert_orientation=True,
+        trace,
+        system=None,
+        ax=ax,
+        color="tab:blue",
+        linewidth=0.7,
+        off_axis_scale="mm",
+        on_axis_scale="mm",
+        invert_orientation=True,
     )
     ax.axhline(Z_LENS * 1e3, color="gray", ls=":", lw=0.8)
     ax.axhline(Z_APERTURE * 1e3, color="tab:red", ls="--", lw=0.8)

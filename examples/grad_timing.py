@@ -1,12 +1,12 @@
-import torch
 from time import perf_counter
+
+import torch
 
 from em_ray_tracer.components import Aperture, Plane, RoundFieldLens
 from em_ray_tracer.rays import Rays
+from em_ray_tracer.solvers import IntegratorParams, SolverParams
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.tracer import RayTracer
-from em_ray_tracer.solvers import SolverParams, IntegratorParams, SolverBase
-from em_ray_tracer.visualization import Standardplots
 
 
 def analytic(z: torch.Tensor):
@@ -31,31 +31,33 @@ aperture = Aperture(5e-5, z=50e-3, edge_width=1e-5)
 system = OpticalSystem.from_components(lens, detector, aperture).train(True)
 
 
-tracer=RayTracer.from_models(system=system,rays=rays, solver=SolverParams.NonParaxial(expansion_order=5,integrator=IntegratorParams.RK4(dz=1e-4)))
-per_out=tracer.trace()
-per_loss=torch.sum(per_out.final.state)
+tracer = RayTracer.from_models(
+    system=system,
+    rays=rays,
+    solver=SolverParams.NonParaxial(expansion_order=5, integrator=IntegratorParams.RK4(dz=1e-4)),
+)
+per_out = tracer.trace()
+per_loss = torch.sum(per_out.final.state)
 
 with torch.no_grad():
-    t0=perf_counter()
-    outt=tracer.trace()
-    losss=torch.sum(outt.final.state)
-    t1=perf_counter()
-    print("no_grad:",t1-t0)
+    t0 = perf_counter()
+    outt = tracer.trace()
+    losss = torch.sum(outt.final.state)
+    t1 = perf_counter()
+    print("no_grad:", t1 - t0)
 
 
-t0=perf_counter()
-out=tracer.trace()
-loss=torch.sum(out.final.state)
-t1=perf_counter()
-print("with_grad:",t1-t0)
+t0 = perf_counter()
+out = tracer.trace()
+loss = torch.sum(out.final.state)
+t1 = perf_counter()
+print("with_grad:", t1 - t0)
 
-t0=perf_counter()
+t0 = perf_counter()
 loss.backward()
-t1=perf_counter()
-print("backward:",t1-t0)
+t1 = perf_counter()
+print("backward:", t1 - t0)
 print(lens.z.grad)
-
-
 
 
 """Standardplots.multi_order(

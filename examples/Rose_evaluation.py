@@ -37,7 +37,6 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-
 from Rose_field_hexapole import (
     H1_Z,
     H2_Z,
@@ -56,6 +55,7 @@ from Rose_field_hexapole import (
     refine_k2,
     solve_corrector,
 )
+
 from em_ray_tracer import OpticalSystem, Plane, Rays
 from em_ray_tracer.constants import DTYPE
 
@@ -84,7 +84,9 @@ def geometry(B0, probe_z, eps=1e-5):
     maps H1 -> H2 and H2 -> probe plus the beam height h per unit image slope."""
     planes = [Plane(z=H1_Z, name="h1"), Plane(z=H2_Z, name="h2"), Plane(z=probe_z, name="probe")]
     system = OpticalSystem.from_components(*lenses(B0), *planes)
-    state = torch.tensor([[0, eps, 0, 0], [eps, 0, 0, 0]], dtype=DTYPE)  # (w, omega) = (0, eps), (eps, 0)
+    state = torch.tensor(
+        [[0, eps, 0, 0], [eps, 0, 0, 0]], dtype=DTYPE
+    )  # (w, omega) = (0, eps), (eps, 0)
     rays = Rays.from_state(state, voltage=VOLTAGE)
     with torch.no_grad():
         trace = PARAXIAL.trace(system, rays, z_end=Z_END)
@@ -145,22 +147,30 @@ def main(output=None):
     h, t12, t2p = geo["h"], geo["t12"], geo["t2p"]
     c_tel = abs(t12[1, 0])
     print("\nColumn geometry (paraxial, lab frame, at the design-strength pair's plane)")
-    print(f"  h = |w_H / omega_probe|            = {h / MM:.4f} mm   (= f_OL for a thin objective)")
+    print(
+        f"  h = |w_H / omega_probe|            = {h / MM:.4f} mm   (= f_OL for a thin objective)"
+    )
     print(f"  |H1->H2 M11|                       = {abs(t12[0, 0]):.5f}   (ideal 1, i.e. M = -I)")
     print(f"  |H1->H2 M12| / h                   = {abs(t12[0, 1]) / h:.2e}   (ideal 0)")
     print(f"  |H1->H2 M21| = c                   = {c_tel:.4g} 1/m   (ideal 0)")
     print(f"  net rotation H1->H2 (mod pi)       = {cmath.phase(-t12[0, 0]):+.2e} rad (ideal 0)")
-    print(f"  |H2->probe A| L / (2 |B|)          = {abs(t2p[0, 0]) * LENGTH / (2 * abs(t2p[0, 1])):.2e}")
+    print(
+        f"  |H2->probe A| L / (2 |B|)          = {abs(t2p[0, 0]) * LENGTH / (2 * abs(t2p[0, 1])):.2e}"
+    )
     print(f"  |H2->probe B| / h                  = {abs(t2p[0, 1]) / h:.5f}   (ideal 1)")
-    print(f"  profile factor on dC30 (taper)     = {taper_factor(LENGTH, TAPER):.5f}   (NOT applied)")
+    print(
+        f"  profile factor on dC30 (taper)     = {taper_factor(LENGTH, TAPER):.5f}   (NOT applied)"
+    )
 
     # --- per-case table: each row at its own plane and its own h ---
     print("\ncase               probe z [mm]   h [mm]     C30 [mm]    |A2| [nm]")
     cases = [("no corrector", 0.0, base), ("H1 only (1.00)", K1, only)]
     cases += [(f"pair {f:.2f} K*", f * K1, pairs[f]) for f in FACTORS]
     for name, _, r in cases:
-        print(f"{name:16s} {r['pz'] / MM:12.4f} {r['geo']['h'] / MM:8.4f} "
-              f"{float(r['p']['C30']) / MM:+11.5f} {abs(complex(r['p']['C23'])) * 1e9:12.4g}")
+        print(
+            f"{name:16s} {r['pz'] / MM:12.4f} {r['geo']['h'] / MM:8.4f} "
+            f"{float(r['p']['C30']) / MM:+11.5f} {abs(complex(r['p']['C23'])) * 1e9:12.4g}"
+        )
 
     # --- compare: alpha per point uses that point's own plane and h ---
     ks = np.array([f * K1 for f in FACTORS])
@@ -192,17 +202,23 @@ def main(output=None):
         print(f"{name:28s} {th:13.5g} {sim:13.5g} {dev(sim, th):+9.3f}")
     print(f"orientation of K2/K1: {math.degrees(cmath.phase(K2 / K1)):+.4f} deg (theory 0)")
     print(f"K^2-law scatter of the sweep (max |dC30/(alpha K^2) - 1|): {scatter:.2e}")
-    print(f"effective kick scale from A2: {kappa:.5f}; K^2 law then predicts alpha x {kappa**2:.5f}, "
-          f"observed x {alpha_sim / alpha_th:.5f}")
-    print(f"max residual |A2| with the pair: "
-          f"{max(abs(complex(pairs[f]['p']['C23'])) for f in FACTORS) * 1e9:.3g} nm "
-          f"(H1 alone: {a2_h1 * 1e9:.3g} nm)")
+    print(
+        f"effective kick scale from A2: {kappa:.5f}; K^2 law then predicts alpha x {kappa**2:.5f}, "
+        f"observed x {alpha_sim / alpha_th:.5f}"
+    )
+    print(
+        f"max residual |A2| with the pair: "
+        f"{max(abs(complex(pairs[f]['p']['C23'])) for f in FACTORS) * 1e9:.3g} nm "
+        f"(H1 alone: {a2_h1 * 1e9:.3g} nm)"
+    )
 
     figure(c0, alpha_th, ks, dc30, kstar_th, kstar_sim, rows, output)
 
 
 def figure(c0, alpha_th, ks, dc30, kstar_th, kstar_sim, rows, output):
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw=dict(width_ratios=[1.3, 1]))
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(11, 4.2), gridspec_kw=dict(width_ratios=[1.3, 1])
+    )
     kk = np.linspace(0, 1.15 * max(kstar_th, kstar_sim, ks.max()), 200)
     ax1.plot(kk, (c0 + alpha_th * kk**2) / MM, color="#2a78d6", label="ideal theory")
     ax1.plot(ks, (c0 + dc30) / MM, "o", color="#eb6834", label="simulation (40 mm field)")

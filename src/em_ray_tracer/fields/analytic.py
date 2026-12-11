@@ -32,24 +32,20 @@ To cross-check it symbolically (sympy is not a dependency of the package):
 The tests check it against nested autograd instead (tests/test_fields.py).
 """
 
-import math
-from typing import Literal
 import inspect
+import math
 import statistics
+import time
 import warnings
-
 from collections import defaultdict
 from collections.abc import Callable
-
+from typing import Literal
 
 import torch
 from torch import nn
 
 from em_ray_tracer.fields.base import AxialField, MultipoleField
 from em_ray_tracer.utilities.utils import as_parameter
-import time
-import statistics
-from collections import defaultdict
 
 
 def _timed(fn, z):
@@ -61,6 +57,7 @@ def _timed(fn, z):
     if z.is_cuda:
         torch.cuda.synchronize()
     return out, time.perf_counter() - t0
+
 
 def pole_derivative(n: int, z: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
     """The n-th derivative of 1 / (a^2 + z^2) at ``z`` (module docstring)."""
@@ -188,7 +185,8 @@ class AxialAnalytical(AxialField):
         if unknown:
             raise TypeError(f"axial has no keyword argument(s) {unknown}; has {names[1:]}")
         missing = [
-            n for n, p in list(sig.parameters.items())[1:]
+            n
+            for n, p in list(sig.parameters.items())[1:]
             if p.default is inspect.Parameter.empty
             and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
             and n not in values
@@ -217,14 +215,12 @@ class AxialAnalytical(AxialField):
         """Unfreeze parameters by their short name (``"B0"``), or full name (``"params.B0"``)."""
         return super().learn(*(n if n.startswith("params.") else f"params.{n}" for n in names))
 
-    
     def _ensure_bench_state(self):
         # Better: move these three lines into __init__
         if not hasattr(self, "_dlist_rev"):
             self._dlist_rev = [self.dlist[0]]
             self.timings = {"fwd": defaultdict(list), "rev": defaultdict(list)}
             self._ncalls = 0
-
 
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the axial profile at ``z`` (n = 0 is the profile)."""
@@ -260,7 +256,6 @@ class AxialAnalytical(AxialField):
             )
         return {name: val[..., i] for i, name in enumerate(self.fieldkind)}
 
-
     def timing_stats(self, skip_first: int = 1, verbose: bool = True) -> dict:
         """Statistics of the recorded times per derivative order and mode.
 
@@ -289,15 +284,19 @@ class AxialAnalytical(AxialField):
                 )
 
         if verbose:
-            print(f"{'order':>5} {'mode':>4} {'n':>5} {'mean [ms]':>11} {'std [ms]':>10} "
-                f"{'median [ms]':>12} {'min [ms]':>10} {'max [ms]':>10}")
+            print(
+                f"{'order':>5} {'mode':>4} {'n':>5} {'mean [ms]':>11} {'std [ms]':>10} "
+                f"{'median [ms]':>12} {'min [ms]':>10} {'max [ms]':>10}"
+            )
             for n, d in stats.items():
                 for mode in ("fwd", "rev"):
                     if mode in d:
                         s = d[mode]
-                        print(f"{n:>5} {mode:>4} {s['count']:>5} {s['mean']*1e3:>11.4f} "
-                            f"{s['std']*1e3:>10.4f} {s['median']*1e3:>12.4f} "
-                            f"{s['min']*1e3:>10.4f} {s['max']*1e3:>10.4f}")
+                        print(
+                            f"{n:>5} {mode:>4} {s['count']:>5} {s['mean'] * 1e3:>11.4f} "
+                            f"{s['std'] * 1e3:>10.4f} {s['median'] * 1e3:>12.4f} "
+                            f"{s['min'] * 1e3:>10.4f} {s['max'] * 1e3:>10.4f}"
+                        )
                 if "mean_ratio_rev_over_fwd" in d:
                     print(f"{'':>5} rev/fwd mean ratio: {d['mean_ratio_rev_over_fwd']:.2f}x")
         return stats
@@ -309,7 +308,7 @@ class AxialAnalytical(AxialField):
             h = h(**{k: v.detach() for k, v in self.params.items()})
         return float(h)
 
-    
+
 class MultipoleAnalytical(MultipoleField):
     """Multipole strengths as functions of a single (0-d) z.
 

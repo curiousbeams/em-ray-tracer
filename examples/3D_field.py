@@ -150,7 +150,7 @@ def make_lens(E, B, origin, spacing, nz_used=None):
         E, B = E[:, :, :nz_used], B[:, :, :nz_used]
     print("make lens")
     return FieldLens.from_3D_samples(
-        E, B, origin, spacing, z=Z0, B_kwargs={"extrapolate": "clamp","interpolate":True}
+        E, B, origin, spacing, z=Z0, B_kwargs={"extrapolate": "clamp", "interpolate": True}
     )
 
 
@@ -235,6 +235,7 @@ def _arrow_vectors(comp_h, comp_v):
     u, w = comp_h * scale, comp_v * scale
     hidden = mag < ARROW_MIN_FRAC * ref
     return np.ma.masked_where(hidden, u), np.ma.masked_where(hidden, w)
+
 
 def _bmag(B):
     return np.sqrt((B**2).sum(-1))
@@ -393,15 +394,15 @@ def figure_accuracy(E, B, origin, spacing, zs, traj, path, dpi):
         a.plot(zs * 1e3, traj[:, i, 2] * 1e3, "s", color=c, ms=3.5, mfc="none")
     a.set_xlabel("z [mm]")
     a.set_ylabel("x, y [mm]")
-    a.set_title(
-        "traced (markers: o = x, s = y) vs reference (solid = x, dashed = y)", fontsize=10
-    )
+    a.set_title("traced (markers: o = x, s = y) vs reference (solid = x, dashed = y)", fontsize=10)
     a.legend(fontsize=8)
     a.grid(alpha=0.3)
 
     a = ax[0, 1]
     for i, c in enumerate(RAY_COLOURS):
-        a.semilogy(zs[1:] * 1e3, np.maximum(pos_err[1:, i], 1e-18) * 1e6, color=c, label=f"ray {i + 1}")
+        a.semilogy(
+            zs[1:] * 1e3, np.maximum(pos_err[1:, i], 1e-18) * 1e6, color=c, label=f"ray {i + 1}"
+        )
     a.set_xlabel("z [mm]")
     a.set_ylabel("position error [um]")
     a.set_title(f"|r_traced - r_ref|, RK4 dz = {DZ_TRAJ * 1e3:.2f} mm", fontsize=10)
@@ -410,7 +411,9 @@ def figure_accuracy(E, B, origin, spacing, zs, traj, path, dpi):
 
     a = ax[1, 0]
     for i, c in enumerate(RAY_COLOURS):
-        a.semilogy(zs[1:] * 1e3, np.maximum(slope_err[1:, i], 1e-18), color=c, label=f"ray {i + 1}")
+        a.semilogy(
+            zs[1:] * 1e3, np.maximum(slope_err[1:, i], 1e-18), color=c, label=f"ray {i + 1}"
+        )
     a.set_xlabel("z [mm]")
     a.set_ylabel("slope error")
     a.set_title("|slope_traced - slope_ref| along z", fontsize=10)

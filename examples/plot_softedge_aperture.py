@@ -32,8 +32,12 @@ def main(output=None):
     # 1: transmission against r, for several edge widths
     ax = axes[0]
     for w in (0, 0.25, 0.5, 1.0, 2.0):
-        ax.plot(r, transmission(r2, RADIUS, w), lw=2 if w == EDGE_WIDTH else 1,
-                label=f"edge_width = {w:g}")
+        ax.plot(
+            r,
+            transmission(r2, RADIUS, w),
+            lw=2 if w == EDGE_WIDTH else 1,
+            label=f"edge_width = {w:g}",
+        )
     ax.axvline(RADIUS, color="grey", ls=":", lw=0.8)
     ax.set_xlabel("r [mm]")
     ax.set_ylabel("transmission")

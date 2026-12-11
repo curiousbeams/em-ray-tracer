@@ -69,8 +69,14 @@ def main(output=None):
         else:  # extent not reported: assume the file z is relative to the centre
             offset = Z_LENS
         lo = float(z_file[0]) + MARGIN
-        hi = min(float(z_file[-1]), z1_lab - offset) - MARGIN if z1_lab > z0_lab else float(z_file[-1]) - MARGIN
-        print(f"lens extent (lab): [{z0_lab:.6g}, {z1_lab:.6g}] m, file->lab offset {offset:.6g} m")
+        hi = (
+            min(float(z_file[-1]), z1_lab - offset) - MARGIN
+            if z1_lab > z0_lab
+            else float(z_file[-1]) - MARGIN
+        )
+        print(
+            f"lens extent (lab): [{z0_lab:.6g}, {z1_lab:.6g}] m, file->lab offset {offset:.6g} m"
+        )
         print(f"evaluating file z in [{lo:.6g}, {hi:.6g}] m")
 
         keep = (z_file >= lo) & (z_file <= hi)

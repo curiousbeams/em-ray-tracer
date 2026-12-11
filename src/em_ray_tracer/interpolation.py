@@ -6,13 +6,11 @@ Supported interpolation methods:\n
 """
 
 from dataclasses import dataclass
-
-import torch
-
 from functools import lru_cache
 from math import comb, factorial, perm
 
 import numpy as np
+import torch
 from numpy.polynomial import polynomial as P
 
 
@@ -45,6 +43,8 @@ def _hermite_tail_deriv(m: int, k: int, n: int, u: torch.Tensor) -> torch.Tensor
     for i in range(n, 2 * m):
         out = out + c[i] * perm(i, n) * u ** (i - n)
     return out
+
+
 # ---------- B-spline internals ----------
 def b_spline_basis_funs(t: torch.Tensor, x: torch.Tensor, p: int):
     """Values of the p+1 nonzero B-splines at each x.
@@ -121,7 +121,7 @@ class b_spline:
         d = 1:  n is an int; z0 is a scalar or (m,)
         d > 1:  n is a tuple of d ints, e.g. (1, 0, 0) = df/dx, (1, 0, 1) =
                 d2f/dxdz (n = 0 gives the value); z0 is (d,) or (..., d)
-    
+
     extrapolate   'error' | 'clamp' | 'polynomial' | 'smoothoff'
     'smoothoff': beyond the sampled range the field continues as a
     Hermite polynomial matching the spline's value and first (order-1)
@@ -139,7 +139,6 @@ class b_spline:
     extrapolate: str = "error"
     interpolate: bool = True  # new: exact interpolation (odd order, not-a-knot)
     smooth_width: float | list | tuple | None = None  # only for extrapolate='smoothoff'
-
 
     # --- setup checks ---
     def __post_init__(self):
@@ -284,14 +283,14 @@ class b_spline:
                 raise ValueError(f"z0 must have shape (..., {d})")
             batch = z0.shape[:-1]
         x = z0.reshape(-1, d)  # (m, d)
-        m, C = len(x), self.y.shape[-1]
+        C = self.y.shape[-1]
 
         if self.extrapolate == "smoothoff":
             out = self._eval_smoothoff(n, x)
         else:
             if ((x < self.lo) | (x > self.hi)).any():
                 if self.extrapolate == "error":
-                    print("erronous call: ",x)
+                    print("erronous call: ", x)
                     raise ValueError("z0 outside sample range")
                 if self.extrapolate == "clamp":
                     x = x.clamp(self.lo, self.hi)

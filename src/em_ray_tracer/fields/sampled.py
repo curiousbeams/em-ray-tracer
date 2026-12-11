@@ -194,7 +194,7 @@ class FieldMap3D(Field3D):
         path: str,
         *,
         delimiter: str = ",",
-        centerxy: tuple[float,float]|None = None,
+        centerxy: tuple[float, float] | None = None,
         columns: dict[str, str] | None = None,
         skip_header: int = 0,
         **B_kwargs,
@@ -239,14 +239,14 @@ class FieldMap3D(Field3D):
             raise ValueError(f"CSV needs x, y, z columns; found {sorted(table)}")
 
         axes = [cls._grid_axis(c) for c in coords]
-        file_origin = tuple(a[0] for a in axes)          # for placing rows (file frame)
+        file_origin = tuple(a[0] for a in axes)  # for placing rows (file frame)
         spacing = tuple(a[1] for a in axes)
         shape = tuple(a[2] for a in axes)
 
         # origin handed to the lens: shifted so centerxy becomes (0, 0)
         # in from_csv, replacing the origin line
         cx, cy = (0.0, 0.0) if centerxy is None else centerxy
-        z_origin = -0.5 * (shape[2] - 1) * spacing[2]      # centre the grid on z = 0
+        z_origin = -0.5 * (shape[2] - 1) * spacing[2]  # centre the grid on z = 0
         origin = (file_origin[0] - cx, file_origin[1] - cy, z_origin)
         if len(data) != int(np.prod(shape)):
             raise ValueError(
@@ -274,7 +274,7 @@ class FieldMap3D(Field3D):
         if E is None and B is None:
             raise ValueError("CSV has neither E (Ex, Ey, Ez) nor B (Bx, By, Bz) columns")
         return cls(E=E, B=B, origin=origin, spacing=spacing, **B_kwargs)
-    
+
     @classmethod
     def from_npz(cls, path: str, **B_kwargs) -> Self:
         """An ``.npz`` with arrays ``E`` and/or ``B`` of shape (nx, ny, nz, 3), plus ``origin``
@@ -311,9 +311,12 @@ class FieldMap3D(Field3D):
         if self.splined is None:
             self.setup()
         eps = 1e-9 * float(self.spacing[2])
-        z = z.clamp(float(self.grid[2][0]), float(self.grid[2][-1])) if (
-            (z < self.grid[2][0]).any() or (z > self.grid[2][-1]).any()
-        ) and float(torch.max(torch.maximum(self.grid[2][0] - z, z - self.grid[2][-1]))) < eps else z
+        z = (
+            z.clamp(float(self.grid[2][0]), float(self.grid[2][-1]))
+            if ((z < self.grid[2][0]).any() or (z > self.grid[2][-1]).any())
+            and float(torch.max(torch.maximum(self.grid[2][0] - z, z - self.grid[2][-1]))) < eps
+            else z
+        )
 
         field_val: torch.Tensor = self.splined(
             n, z0=torch.stack(torch.broadcast_tensors(x, y, z), dim=-1)

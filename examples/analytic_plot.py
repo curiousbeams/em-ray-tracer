@@ -9,7 +9,6 @@ Usage: python analytic_potential_plot.py [output.png]   (use .pdf or .svg for ve
 import sys
 
 import matplotlib.pyplot as plt
-import numpy as np
 import torch
 
 PHI0 = 1e3  # [V]
@@ -32,7 +31,9 @@ def analytic(z):
 def main(output=None):
     z_t = torch.linspace(-30e-3, 30e-3, 4001, dtype=torch.float64, requires_grad=True)
     phi_t = analytic(z_t)
-    (dphi_dz,) = torch.autograd.grad(phi_t.sum(), z_t)  # pointwise derivative (z_i only affects phi_i)
+    (dphi_dz,) = torch.autograd.grad(
+        phi_t.sum(), z_t
+    )  # pointwise derivative (z_i only affects phi_i)
     z = z_t.detach().numpy()
     phi = phi_t.detach().numpy()
     ez = SIGN * dphi_dz.numpy()  # [V/m]
@@ -43,7 +44,12 @@ def main(output=None):
     fwhm = above.max() - above.min()
 
     plt.rcParams.update(
-        {"font.size": 11, "axes.spines.top": False, "axes.spines.right": False, "mathtext.fontset": "cm"}
+        {
+            "font.size": 11,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "mathtext.fontset": "cm",
+        }
     )
     fig, ax = plt.subplots(figsize=(6.4, 3.8))
 
@@ -60,8 +66,13 @@ def main(output=None):
 
     # nominal gap edges z = ±w/2
     for s in (-1, 1):
-        ax.axvline(s * WIDTH / 2 * 1e3, color="0.6", ls=":", lw=1,
-                   label=r"$z=\pm w/2$" if s == 1 else None)
+        ax.axvline(
+            s * WIDTH / 2 * 1e3,
+            color="0.6",
+            ls=":",
+            lw=1,
+            label=r"$z=\pm w/2$" if s == 1 else None,
+        )
 
     ax.set_xlabel(r"$z$ [mm]")
     ax.set_ylabel(r"$\Phi(z)$ [kV]", color=C_PHI)

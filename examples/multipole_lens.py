@@ -66,6 +66,7 @@ def parallel_rays(points) -> Rays:
     state[:, 2] = torch.tensor([p.imag for p in points], dtype=DTYPE)
     return Rays.from_state(state, z=0.0, voltage=VOLTAGE)
 
+
 def main(output=None):
     plt.rcParams.update(
         {
@@ -127,8 +128,15 @@ def main(output=None):
     prof.fill_between(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, alpha=0.25, lw=0)
     prof.plot(z_lab.numpy() * 1e3, a2.numpy(), color=FIELD, lw=1.3, label="field lens a₂(z)")
     prof.axvline(ZC * 1e3, color=INK, ls="--", lw=1.0)
-    prof.plot([ZC * 1e3], [g2 * 1.12], "v", color=INK, ms=6, clip_on=False,
-              label=f"thin quadrupole, z = {ZC * 1e3:.0f} mm")
+    prof.plot(
+        [ZC * 1e3],
+        [g2 * 1.12],
+        "v",
+        color=INK,
+        ms=6,
+        clip_on=False,
+        label=f"thin quadrupole, z = {ZC * 1e3:.0f} mm",
+    )
     prof.set_ylim(0, g2 * 1.3)
     prof.set_xlim(0, Z_OUT * 1e3)
     prof.set_xlabel("z [mm]")
@@ -176,6 +184,7 @@ def main(output=None):
         print(f"saved {output}")
     else:
         plt.show()
+
 
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else None)

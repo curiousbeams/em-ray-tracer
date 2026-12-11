@@ -40,7 +40,7 @@ B_kwargs = {
     "window_size": 14,
     "order": 7,
     "lam": 0,
-    "interpolate": False
+    "interpolate": False,
 }  # Parameters for B-spline -- set lam=0.1 for smoothing of noise
 fieldlens = RoundFieldLens.from_file_with_axial_samples(
     "examples/combined_field_lens_sampled.csv",
@@ -56,11 +56,12 @@ t1 = time()
 print(f"spline fitting time:{round(t1 - t0, 2)}")
 
 thinlens = ThinLens.from_focal_length(10e-3, z=70e-3, name="T0")
-aperture = Aperture(radius=4e-4,edge_width=2e-5, z=60e-3, name="A0")
+aperture = Aperture(radius=4e-4, edge_width=2e-5, z=60e-3, name="A0")
 plane = Plane(z=100e-3, name="detector")
 
 
-Q_learn=torch.nn.parameter(1e3)
+Q_learn = torch.nn.parameter(1e3)
+
 
 def analytic(z: torch.Tensor):
     phi0 = 8e3
@@ -79,7 +80,7 @@ analyticlens = RoundFieldLens.from_axial_analytical(
 )
 
 
-system = OpticalSystem.from_components(fieldlens,thinlens, aperture, plane, analyticlens)
+system = OpticalSystem.from_components(fieldlens, thinlens, aperture, plane, analyticlens)
 
 rays = Rays.from_parallel(radius=1e-3, num_rays=32, voltage=volt)
 # rays=Rays.from_disk(semiangle=0.01,num_rays=32,voltage=volt)
@@ -92,5 +93,5 @@ Standardplots.multi_order(
     step_size=1e-3,
     show_fields=True,
     fname="examples/Combined_lens_multi-order.png",
-    POLC_domain=(0.075,None)
+    POLC_domain=(0.075, None),
 )

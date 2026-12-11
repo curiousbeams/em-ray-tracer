@@ -61,15 +61,15 @@ ORDER_HEXAPOLE = 3
 #   C 5..65, TL1 115..195, TL2 195..275, OL 325..385  (mm)
 # leaving 65..115 for H1 and 275..325 for H2 (50 mm windows).
 LENSES = {
-    "C":   (35 * MM, 3 * MM),
+    "C": (35 * MM, 3 * MM),
     "TL1": (155 * MM, 4 * MM),
-    "TL2": (285 * MM, 4 * MM),   # was 235: separation 2f = 130 mm
-    "OL":  (410 * MM, 3 * MM),   # was 355: pushed back to clear H2's window
+    "TL2": (285 * MM, 4 * MM),  # was 235: separation 2f = 130 mm
+    "OL": (410 * MM, 3 * MM),  # was 355: pushed back to clear H2's window
 }
-CROSSOVER = 220 * MM             # midpoint of TL1/TL2 = TL1's back focal plane (was 195)
-H1_Z, H2_Z = 90 * MM, 350 * MM   # 65 mm either side of the doublet (H2 was 300)
-OL_TARGET = 412.5 * MM           # OL centre + 2.5 mm, as before
-Z_END = 425 * MM                 # was 365
+CROSSOVER = 220 * MM  # midpoint of TL1/TL2 = TL1's back focal plane (was 195)
+H1_Z, H2_Z = 90 * MM, 350 * MM  # 65 mm either side of the doublet (H2 was 300)
+OL_TARGET = 412.5 * MM  # OL centre + 2.5 mm, as before
+Z_END = 425 * MM  # was 365
 OL_START = LENSES["OL"][0] - 10 * LENSES["OL"][1]  # Glaser extent is +-10a: 325 mm
 PROBE_DOMAIN = (OL_START, Z_END)
 LENGTH = 40 * MM  # hexapole length (equivalent hard-edge length)
@@ -131,14 +131,14 @@ def design(iterations=3):
     # needs f ~ 65 mm, i.e. B0 ~ 0.17 T (it was 0.21 T for d = 40 mm).
     B0 = {"C": 0.26, "TL1": 0.17, "TL2": 0.17, "OL": 1.056}
     for _ in range(iterations):
-        B0["C"] = first_root(
-            lambda g: radial({**B0, "C": g}, 0.0, H1_Z, 0.0, 1.0)[1], 0.18, 0.35
-        )
+        B0["C"] = first_root(lambda g: radial({**B0, "C": g}, 0.0, H1_Z, 0.0, 1.0)[1], 0.18, 0.35)
         tl = first_root(
             lambda g: radial({**B0, "TL1": g, "TL2": g}, H1_Z, H2_Z, 0.0, 1.0)[0], 0.1, 0.3
         )
         B0["TL1"] = B0["TL2"] = tl
-        B0["OL"] = first_root(lambda g: radial({**B0, "OL": g}, 0.0, OL_TARGET, 0.0, 1.0)[0], 0.9, 1.2)
+        B0["OL"] = first_root(
+            lambda g: radial({**B0, "OL": g}, 0.0, OL_TARGET, 0.0, 1.0)[0], 0.9, 1.2
+        )
     return B0
 
 
@@ -210,8 +210,10 @@ FIT_RAYS = Rays.from_cone(semiangle=SOURCE_ANGLE, n_azimuthal=24, n_shells=6, vo
 
 FOCUS_RAYS = Rays.from_disk(semiangle=SOURCE_ANGLE, num_rays=300, voltage=VOLTAGE)
 
+
 def refine_k2(B0, ref, length, probe_z, K1, K2, steps=3):
     """Newton iteration on A2 = 0 at the real strength and probe plane."""
+
     def a2(k):
         system = column(B0, K1, k, length, probe_z)
         return complex(fit(system, ref, probe_z)["probe"]["C23"])
@@ -219,11 +221,11 @@ def refine_k2(B0, ref, length, probe_z, K1, K2, steps=3):
     for _ in range(steps):
         h = 1e-3 * abs(K2)
         f0, fr, fi = a2(K2), a2(K2 + h), a2(K2 + 1j * h)
-        J = np.array([[(fr - f0).real, (fi - f0).real],
-                      [(fr - f0).imag, (fi - f0).imag]]) / h
+        J = np.array([[(fr - f0).real, (fi - f0).real], [(fr - f0).imag, (fi - f0).imag]]) / h
         dx, dy = np.linalg.solve(J, [-f0.real, -f0.imag])
         K2 += complex(dx, dy)
     return K2
+
 
 def find_probe(system):
     """z of least RMS spot size between the start of OL and the end of the system."""
@@ -236,6 +238,7 @@ def find_probe(system):
     if min(z - PROBE_DOMAIN[0], PROBE_DOMAIN[1] - z) < DZ:
         raise RuntimeError(f"least-RMS plane at the domain edge: z = {z / MM:.3f} mm")
     return z
+
 
 def references(B0, probe_z):
     """Image rotation and slope scale at each plane, from one paraxial ray: arg and modulus of
@@ -322,8 +325,7 @@ def main(output=None):
         probe_z = find_probe(column(B0, **spec))
         ref_i = references(B0, probe_z)
         if spec.get("K2"):
-            spec["K2"] = refine_k2(B0, ref_i, spec["length"], probe_z,
-                                   spec["K1"], spec["K2"])
+            spec["K2"] = refine_k2(B0, ref_i, spec["length"], probe_z, spec["K1"], spec["K2"])
             probe_z = find_probe(column(B0, **spec))
             ref_i = references(B0, probe_z)
         system = column(B0, **spec, probe_z=probe_z)
@@ -420,7 +422,7 @@ def figure(B0, rows, output):
         semiangle=SOURCE_ANGLE, n_azimuthal=12, n_shells=3, voltage=VOLTAGE
     )
     traces = []
-    for _, _, system, _, _ in rows:    
+    for _, _, system, _, _ in rows:
         with torch.no_grad():
             traces.append(
                 RayTracer.from_models(
@@ -457,7 +459,7 @@ def figure(B0, rows, output):
                         lw=0,
                     )
                 )
-        for zz in (CROSSOVER, probe_z):   
+        for zz in (CROSSOVER, probe_z):
             ax.axhline(zz * 1e3, color=INK_2, ls="--", lw=0.7)
         ax.set_xlim(-reach, reach)
         ax.set_title(title, fontsize=10)
@@ -482,7 +484,9 @@ def figure(B0, rows, output):
     for i, (_, _, system, coeffs, probe_z) in enumerate(rows, start=1):
         with torch.no_grad():
             at = (
-                RayTracer.from_models(system, spot_rays, solver=SOLVER, z_end=probe_z, verbose=False)
+                RayTracer.from_models(
+                    system, spot_rays, solver=SOLVER, z_end=probe_z, verbose=False
+                )
                 .trace()
                 .planes["probe"]
             )

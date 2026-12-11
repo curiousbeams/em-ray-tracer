@@ -1,9 +1,9 @@
 import matplotlib.pyplot as plt
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
-from em_ray_tracer.tracer import RayTracer, Rays
-from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.solvers import SolverParams
+from em_ray_tracer.system import OpticalSystem
+from em_ray_tracer.tracer import Rays, RayTracer
 
 glaser = RoundFieldLens.glaser(B0=0.2, a=4e-3, z=40e-3)
 system = OpticalSystem.from_components(glaser)

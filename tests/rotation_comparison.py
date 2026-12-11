@@ -10,15 +10,15 @@ Run from the repository root:  python compare_glaser_rotation.py
 
 import matplotlib.pyplot as plt
 import numpy as np
+from test_utilities.glaser_reference import GlaserLens, glaser_c30
 
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.base import SolverBase
-from em_ray_tracer.solvers.params import SolverParams, IntegratorParams
+from em_ray_tracer.solvers.params import IntegratorParams, SolverParams
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.tracer import RayTracer
-from test_utilities.glaser_reference import GlaserLens, glaser_c30
 
 # ----------------------------------------------------------------------------- CONFIG
 FACTOR_A = 60
@@ -66,9 +66,7 @@ def fitted_rotation(B0: float, z_probe: float, rotation: str) -> float:
     )
     rays = Rays.from_cone(**CONE, voltage=VOLTAGE)
     model = RayTracer.from_models(system=system, rays=rays, solver=solver)
-    fit = model.fit_aberrations(
-        basis=AberrationBasis.axial(order=BASIS_ORDER), rotation=rotation
-    )
+    fit = model.fit_aberrations(basis=AberrationBasis.axial(order=BASIS_ORDER), rotation=rotation)
     return float(fit.rotation)
 
 
@@ -120,9 +118,7 @@ def main() -> None:
     larmor = np.array([r["larmor"] for r in results])
     direct = np.array([r["direct"] for r in results])
 
-    fig, (ax, ax_err) = plt.subplots(
-        2, 1, figsize=(7, 7), sharex=True, height_ratios=(2, 1)
-    )
+    fig, (ax, ax_err) = plt.subplots(2, 1, figsize=(7, 7), sharex=True, height_ratios=(2, 1))
     ax.plot(B, theory, "k-", label="theory")
     ax.plot(B, larmor, "o", mfc="none", ms=9, label="Larmor")
     ax.plot(B, direct, "x", ms=7, label="direct fit")
