@@ -13,7 +13,7 @@ system = OpticalSystem.from_components(
     Aperture(radius=0.03, z=0.6, name="Aperture 1"),
     ThinLens.from_focal_length(0.07, z=0.8, name="Thin lens 2"),
     Aperture(radius=0.05, z=1.3, name="Aperture 2"),
-    ThinLens.from_focal_length(0.14, z=1.5, name="Object Lens"),
+    ThinLens.from_focal_length(0.14, z=1.5, name="Objective lens"),
     Plane(z=2.0, name="Detector"),
 )
 rays = Rays.from_fan(semiangle=math.radians(15), num_rays=100)
