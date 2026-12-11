@@ -27,7 +27,7 @@ Deviations deliberately NOT built into the theory (reported, for the discussion)
   - non-ideal doublet (printed: M11, M12, M21 of H1 -> H2);
   - finite fit basis / rays and the RK4 / order-3 field expansion.
 
-Run: uv run python examples/rose_comparison.py [output.png]
+Run (about 2 min): uv run python examples/hexapole_rose_theory.py [output.png]
 """
 
 import cmath
@@ -37,7 +37,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from Rose_field_hexapole import (
+from hexapole_corrector import (
     H1_Z,
     H2_Z,
     LENGTH,
@@ -122,7 +122,7 @@ def dev(sim, theory):
 
 
 def main(output=None):
-    # --- design strength, found as in hexapole_corrector_field.py ---
+    # --- design strength, found as in hexapole_corrector.py but at the least-RMS plane ---
     B0 = design()
     z0 = find_probe(column(B0))
     ref0 = references(B0, z0)
