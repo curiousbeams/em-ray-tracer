@@ -288,9 +288,13 @@ class b_spline:
         if self.extrapolate == "smoothoff":
             out = self._eval_smoothoff(n, x)
         else:
+            # a point within roundoff of an edge (an integrator's last step landing a few ulp
+            # past the end of the samples) counts as on the edge
+            tol = 1e-9 * (self.hi - self.lo)
+            x = torch.where((x < self.lo) & (x >= self.lo - tol), self.lo, x)
+            x = torch.where((x > self.hi) & (x <= self.hi + tol), self.hi, x)
             if ((x < self.lo) | (x > self.hi)).any():
                 if self.extrapolate == "error":
-                    print("erronous call: ", x)
                     raise ValueError("z0 outside sample range")
                 if self.extrapolate == "clamp":
                     x = x.clamp(self.lo, self.hi)

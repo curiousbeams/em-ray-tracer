@@ -329,14 +329,6 @@ class FieldMap3D(Field3D):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if self.splined is None:
             self.setup()
-        eps = 1e-9 * float(self.spacing[2])
-        z = (
-            z.clamp(float(self.grid[2][0]), float(self.grid[2][-1]))
-            if ((z < self.grid[2][0]).any() or (z > self.grid[2][-1]).any())
-            and float(torch.max(torch.maximum(self.grid[2][0] - z, z - self.grid[2][-1]))) < eps
-            else z
-        )
-
         field_val: torch.Tensor = self.splined(
             n, z0=torch.stack(torch.broadcast_tensors(x, y, z), dim=-1)
         )

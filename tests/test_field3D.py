@@ -297,6 +297,18 @@ def test_default_extrapolation_survives_the_end_points():
         solver(1e-3).propagate(lens, rays_at_start(lens, STATE))
 
 
+def test_strict_extrapolation_survives_the_end_points():
+    """With extrapolate="error" the integrator's end points, a few ulp outside the samples,
+    still count as inside."""
+    lens = make_lens(uniform_map(), extrapolate="error")
+    with torch.no_grad():
+        solver(1e-3).propagate(lens, rays_at_start(lens, STATE))
+        with pytest.raises(ValueError, match="outside"):
+            lens.field.evaluate(
+                *(torch.zeros(1, dtype=DTYPE),) * 2, lens.field.grid[2][-1:] + 1e-6
+            )
+
+
 def test_zero_field_gives_straight_lines():
     lens = make_lens(uniform_map(), extrapolate="clamp")
     rays = rays_at_start(lens, STATE)
