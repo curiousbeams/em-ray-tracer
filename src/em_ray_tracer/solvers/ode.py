@@ -11,15 +11,17 @@ are integrated with the chosen integrator (fixed-step RK4):
 A system of thin elements traces identically under either solver.
 """
 
+import copy
 import math
 from abc import ABC, abstractmethod
 from typing import Self
 
 import torch
+from torch.utils.checkpoint import checkpoint
 
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.components.field_lenses import FieldComponent, MultipoleFieldLens
-from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, relativistic_potential
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion
 from em_ray_tracer.rays import STATE_DIM, XP, YP, Rays, X, Y
@@ -28,6 +30,7 @@ from em_ray_tracer.solvers.integrators import RHS, rk4_step
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
 from em_ray_tracer.system import FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
+from em_ray_tracer.utilities.utils import as_tensor, device_of
 
 
 def state_derivative(xp, xpp, yp, ypp) -> torch.Tensor:
@@ -44,11 +47,16 @@ class _HalfStepTable:
         self.rows = values.unbind(0)
 
     def index(self, z) -> torch.Tensor:
-        """Half-step grid index of z (long tensor, same shape as z; 0-d for a scalar)."""
-        z = torch.as_tensor(z, dtype=DTYPE).detach()
+        """Half-step grid index of z (long tensor, same shape as z; 0-d for a scalar).
+
+        Checking z against the grid reads it back from the device (a host sync), so the
+        integrator passes the index it already knows instead (``rows``).
+        """
+        z = torch.as_tensor(z, dtype=self.values.dtype, device=self.values.device).detach()
         k = (z - self.z_start) / (self.step / 2)
         k_round = torch.round(k)
-        bad = ((k - k_round).abs() > 1e-6) | (k_round < 0) | (k_round > 2 * self.n_steps)
+        tol = max(1e-6, 1e5 * torch.finfo(z.dtype).eps)  # float32 grids land ~1e-4 off
+        bad = ((k - k_round).abs() > tol) | (k_round < 0) | (k_round > 2 * self.n_steps)
         if bad.any():
             z_bad = z[bad].flatten()[0]  # first offending value, for the message
             raise ValueError(f"z = {float(z_bad):.6g} m is not on the half-step grid")
@@ -74,8 +82,10 @@ class EquationsOfMotion(ABC):
     @abstractmethod
     def bind(self, field_component: FieldSpan, voltage: float): ...
 
-    def __call__(self, z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-        return self.f(z, state)
+    def __call__(self, z: torch.Tensor, state: torch.Tensor, index: int | None = None):
+        """d state / dz at z. ``index``, if given, is z's place on the half-step grid that
+        ``pre_calc`` tabulated, so the tables are read without reading z (see ``rk4_step``)."""
+        return self.f(z, state, index)
 
 
 class ParaxialEquations(EquationsOfMotion):
@@ -134,16 +144,16 @@ class ParaxialEquations(EquationsOfMotion):
             [s * b, s * db, gamma * dphi / (2 * phi_hat), gamma * d2phi / (4 * phi_hat)], dim=-1
         )
 
-    def _row(self, z) -> torch.Tensor:
+    def _row(self, z, index: int | None = None) -> torch.Tensor:
         if self.table is not None:
-            return self.table.at(z)
-        return self.coefficients(torch.as_tensor(z, dtype=DTYPE))  # fallback: on the fly
+            return self.table.rows[index] if index is not None else self.table.at(z)
+        return self.coefficients(as_tensor(z, dtype=get_default_dtype()))  # on the fly
 
     def bind(self, field_component: FieldSpan, voltage: float):
         self.field_component, self.voltage, self.table = field_component, voltage, None
 
-        def f(z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
-            S, dS, D, L = self._row(z).unbind(-1)
+        def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
+            S, dS, D, L = self._row(z, index).unbind(-1)
             x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
             return state_derivative(
                 xp,
@@ -159,7 +169,8 @@ class ParaxialEquations(EquationsOfMotion):
         z_start = self.field_component.z0
         z_end = self.field_component.z1
         step = (z_end - z_start) / n_steps
-        grid = z_start + (step / 2) * torch.arange(2 * n_steps + 1, dtype=DTYPE)
+        k = torch.arange(2 * n_steps + 1, dtype=step.dtype, device=step.device)
+        grid = z_start + (step / 2) * k
         self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
 
 
@@ -212,12 +223,12 @@ class NonParaxialEquations(EquationsOfMotion):
                     f"type of field component is unknown, got {field_component.is_field}"
                 )
 
-        def f(z: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
+        def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
             x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
 
             w = torch.sqrt(1 + xp**2 + yp**2)
 
-            E, B, p = self.field.evaluate(x, y, z, voltage=voltage)
+            E, B, p = self.field.evaluate(x, y, z, voltage=voltage, k=index)
 
             e_x = E[..., 0]
             e_y = E[..., 1]
@@ -290,24 +301,9 @@ class ODESolver(SolverBase):
         """Integrate through the superposed fields of ``span``, from ``span.z0`` to ``span.z1``."""
         if rays.voltage is None:
             raise ValueError("Field components need the beam energy: set Rays(voltage=...)")
-        self.equations.bind(span, rays.voltage)
-        f = self.equations
-        z0, z1 = span.z0, span.z1
-        match self.integrator:
-            case IntegratorParams.RK4(dz=dz):
-                length = float((z1 - z0).detach())
-                n = max(1, math.ceil(length / dz))
-                h = (z1 - z0) / n
-                state = rays.state
-                if length > 0:  # a zero-length span (touching breakpoints) evaluates on the fly
-                    f.pre_calc(n_steps=n)
-                for i in range(n):
-                    state = rk4_step(f, z0 + i * h, state, h)
-                    if snapshots is not None:
-                        snapshots.append(rays.replace(state=state, z=z0 + (i + 1) * h))
-            case _:
-                raise NotImplementedError(f"{type(self.integrator).__name__} integration")
-        return rays.replace(state=state, z=z1), None, snapshots
+        f = self._bound(span, rays.voltage)
+        state = self._integrate(f, span.z0, span.z1, rays, snapshots)
+        return rays.replace(state=state, z=span.z1), None, snapshots
 
     def integrate_field(
         self, lens: FieldComponent, rays: Rays, snapshots: list[Rays] | None = None
@@ -319,24 +315,72 @@ class ODESolver(SolverBase):
             raise ValueError(
                 f"{type(lens).__name__} needs the non-paraxial equations: use ODESolver.nonparaxial"
             )
-        self.equations.bind(lens, rays.voltage)
-        f = self.equations
-        z0, z1 = lens.z_start, lens.z_end
+        f = self._bound(lens, rays.voltage)
+        state = self._integrate(f, lens.z_start, lens.z_end, rays, snapshots)
+        return rays.replace(state=state, z=lens.z_end), None, snapshots
+
+    def _bound(self, fields, voltage: float) -> EquationsOfMotion:
+        """A copy of the equations bound to ``fields``. Each span gets its own, so a
+        checkpointed segment recomputed during backward still sees its span's tables, not
+        those of the span the trace bound last."""
+        f = copy.copy(self.equations)
+        f.bind(fields, voltage)
+        return f
+
+    def _integrate(
+        self,
+        f: EquationsOfMotion,
+        z0: torch.Tensor,
+        z1: torch.Tensor,
+        rays: Rays,
+        snapshots: list[Rays] | None,
+    ) -> torch.Tensor:
+        """The final state of the bound equations ``f`` from ``z0`` to ``z1``, appending one
+        snapshot per step if asked. The step loop reads nothing back from the device: the
+        half-step index of each stage is known here and passed on, so a GPU never waits on
+        the host."""
         match self.integrator:
-            case IntegratorParams.RK4(dz=dz):
-                length = float((z1 - z0).detach())
+            case IntegratorParams.RK4(dz=dz, checkpoint=ckpt):
+                length = float((z1 - z0).detach())  # the one host read, for the step count
                 n = max(1, math.ceil(length / dz))
                 h = (z1 - z0) / n
-                state = rays.state
-                if length > 0:
+                tabulated = length > 0  # a zero-length span (touching breakpoints): on the fly
+                if tabulated:
                     f.pre_calc(n_steps=n)
-                for i in range(n):
-                    state = rk4_step(f, z0 + i * h, state, h)
-                    if snapshots is not None:
-                        snapshots.append(rays.replace(state=state, z=z0 + (i + 1) * h))
             case _:
                 raise NotImplementedError(f"{type(self.integrator).__name__} integration")
-        return rays.replace(state=state, z=z1), None, snapshots
+
+        keep = snapshots is not None
+
+        def steps(i0: int, i1: int, state: torch.Tensor) -> list[torch.Tensor]:
+            """Steps i0 .. i1 - 1: every state if snapshots are wanted, else only the last
+            (holding them all would cost one state per step, gradient or not)."""
+            out = []
+            for i in range(i0, i1):
+                state = rk4_step(f, z0 + i * h, state, h, 2 * i if tabulated else None)
+                if keep:
+                    out.append(state)
+            return out if keep else [state]
+
+        every = n if not ckpt else max(1, math.isqrt(n - 1) + 1 if ckpt is True else int(ckpt))
+        segmented = every < n and torch.is_grad_enabled()
+        state = rays.state
+        for i0 in range(0, n, every if segmented else n):
+            i1 = min(n, i0 + (every if segmented else n))
+            if segmented:  # keep only the segment's input; recompute its steps in backward
+                stacked = checkpoint(
+                    lambda s, a=i0, b=i1: torch.stack(steps(a, b, s)), state, use_reentrant=False
+                )
+                out = list(stacked.unbind(0))
+            else:
+                out = steps(i0, i1, state)
+            if snapshots is not None:  # the last step ends exactly on z1, not a rounding past it
+                snapshots.extend(
+                    rays.replace(state=s, z=z1 if i0 + j + 1 == n else z0 + (i0 + j + 1) * h)
+                    for j, s in enumerate(out)
+                )
+            state = out[-1]
+        return state
 
     def integrate(
         self, component: ComponentBase, rays: Rays, snapshots: list[Rays] | None = None
@@ -356,7 +400,10 @@ def span_transfer_map(
     Order 1 traces them with the paraxial equations, higher orders with the non-paraxial ones
     (all with RK4). ``r_interest`` scales the principal rays to a ray height of interest.
     """
-    principal = Rays.principal(z=float(span.z0), voltage=voltage, r_interest=r_interest)
+    z0 = as_tensor(span.z0)
+    principal = Rays.principal(
+        z=float(z0), voltage=voltage, r_interest=r_interest, device=z0.device
+    )
     scale = 1 if r_interest is None else r_interest
     if order == 1:
         solver = ODESolver.paraxial()
@@ -364,7 +411,7 @@ def span_transfer_map(
         solver = ODESolver.nonparaxial(expansion_order=order)
     out_rays = solver.cross(span, principal)[0].state
     out_states = torch.cat([out_rays[:4, :] / scale, out_rays[4, :].unsqueeze(dim=0)])
-    return TransferMap.from_affine(out_states.mT, torch.zeros(STATE_DIM))
+    return TransferMap.from_affine(out_states.mT, out_states.new_zeros(STATE_DIM))
 
 
 def field_transfer_map(
@@ -377,9 +424,12 @@ def field_transfer_map(
     the non-paraxial equations to ``order`` (RK4). ``r_interest`` scales the principal rays to a
     ray height of interest.
     """
-    principal = Rays.principal(z=float(fc.z_start), voltage=voltage, r_interest=r_interest)
+    z0 = as_tensor(fc.z_start, device=device_of(fc))
+    principal = Rays.principal(
+        z=float(z0), voltage=voltage, r_interest=r_interest, device=z0.device
+    )
     scale = 1 if r_interest is None else r_interest
     solver = ODESolver.nonparaxial(expansion_order=order)
     out_rays = solver.integrate_field(fc, principal)[0].state
     out_states = torch.cat([out_rays[:4, :] / scale, out_rays[4, :].unsqueeze(dim=0)])
-    return TransferMap.from_affine(out_states.mT, torch.zeros(5))
+    return TransferMap.from_affine(out_states.mT, out_states.new_zeros(STATE_DIM))

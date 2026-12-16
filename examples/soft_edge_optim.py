@@ -15,7 +15,7 @@ import torch
 from em_ray_tracer import OpticalSystem, OptimizerParams, Rays, RayTracer, Transmission
 from em_ray_tracer.components import RoundFieldLens
 from em_ray_tracer.components.thin import Aperture, Plane
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.visualization import plot_rays
@@ -26,7 +26,7 @@ Z_LENS, Z_APERTURE, Z_DET = 50e-3, 150e-3, 200e-3
 TARGET = 0.3
 N_ITERS = 20
 
-p0 = torch.as_tensor(0, dtype=DTYPE)
+p0 = torch.as_tensor(0, dtype=get_default_dtype())
 
 
 def profile(z: torch.Tensor, shape_p=p0) -> torch.Tensor:
@@ -80,7 +80,7 @@ def axial_field(z):
         return lens.axial_derivative(0, z)["magnetic"].numpy()
 
 
-z_axis = torch.linspace(Z_LENS - 8 * A, Z_LENS + 8 * A, 600, dtype=DTYPE)
+z_axis = torch.linspace(Z_LENS - 8 * A, Z_LENS + 8 * A, 600, dtype=get_default_dtype())
 
 # --- before ---
 p_hist, t_hist = [p0.item()], [transmission()]

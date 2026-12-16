@@ -13,9 +13,10 @@ from typing import Self, Tuple
 import numpy as np
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind
 from em_ray_tracer.interpolation import b_spline
+from em_ray_tracer.utilities.utils import as_tensor
 
 _TOL = 1e-3
 
@@ -34,8 +35,12 @@ class SampledAxialField(AxialField):
         super().__init__()
         self.B_kwargs = B_kwargs
 
-        values = torch.as_tensor(np.asarray(values), dtype=DTYPE)
-        z_samples = torch.as_tensor(z_samples, dtype=DTYPE)
+        if isinstance(values, (list, tuple)) and values and isinstance(values[0], torch.Tensor):
+            values = torch.stack(list(values))
+        elif not isinstance(values, torch.Tensor):
+            values = np.asarray(values)  # nested lists of samples, as from_file builds them
+        values = as_tensor(values, dtype=get_default_dtype())
+        z_samples = torch.as_tensor(z_samples, dtype=get_default_dtype(), device=values.device)
 
         # --- normalize kind_set to shape (FieldKind,) ---
         if not isinstance(kind_set, tuple):
@@ -110,6 +115,11 @@ class SampledAxialField(AxialField):
 
         return {key: val(n, z) for key, val in self.smoothed.items()}
 
+    def _apply(self, fn, *args, **kwargs):
+        out = super()._apply(fn, *args, **kwargs)
+        self.smoothed = {}  # splines are rebuilt from the moved samples at the next call
+        return out
+
 
 class FieldMap3D(Field3D):
     """The physical E [V/m] and B [T], as exported by a field solver, sampled on a regular grid
@@ -129,14 +139,14 @@ class FieldMap3D(Field3D):
         if E is None and B is None:
             raise ValueError("need E and/or B in the .npz")
         elif E is None:
-            self.register_buffer("B", torch.as_tensor(B, dtype=DTYPE))
+            self.register_buffer("B", as_tensor(B, dtype=get_default_dtype()))
             self.register_buffer("E", torch.zeros_like(self.B))
         elif B is None:
-            self.register_buffer("E", torch.as_tensor(E, dtype=DTYPE))
+            self.register_buffer("E", as_tensor(E, dtype=get_default_dtype()))
             self.register_buffer("B", torch.zeros_like(self.E))
         else:
-            self.register_buffer("E", torch.as_tensor(E, dtype=DTYPE))
-            self.register_buffer("B", torch.as_tensor(B, dtype=DTYPE))
+            self.register_buffer("E", as_tensor(E, dtype=get_default_dtype()))
+            self.register_buffer("B", as_tensor(B, dtype=get_default_dtype()))
 
         self.origin = origin
         self.spacing = spacing
@@ -149,13 +159,23 @@ class FieldMap3D(Field3D):
         nx, ny, nz, _ = self.E.shape
         grid: list[int] = [nx, ny, nz]
 
-        origin = torch.as_tensor(self.origin, dtype=DTYPE)
-        spacing = torch.as_tensor(self.spacing, dtype=DTYPE)
+        kw = {"dtype": self.E.dtype, "device": self.E.device}
+        origin = torch.as_tensor(self.origin, **kw)
+        spacing = torch.as_tensor(self.spacing, **kw)
 
-        for i, n in enumerate(grid):
-            grid[i] = origin[i] + spacing[i] * torch.arange(n, dtype=DTYPE)
-        self.grid = grid
-        self.half_extent = torch.as_tensor(0.5 * (nz - 1) * spacing[2], dtype=DTYPE)
+        # buffers, so the grid moves with the map under .to()
+        for name, i, n in zip(("grid_x", "grid_y", "grid_z"), range(3), grid):
+            self.register_buffer(name, origin[i] + spacing[i] * torch.arange(n, **kw))
+        self.register_buffer("half_extent", 0.5 * (nz - 1) * spacing[2])
+
+    @property
+    def grid(self) -> list[torch.Tensor]:
+        return [self.grid_x, self.grid_y, self.grid_z]
+
+    def _apply(self, fn, *args, **kwargs):
+        out = super()._apply(fn, *args, **kwargs)
+        self.splined = None  # the spline is rebuilt from the moved buffers at the next call
+        return out
 
     # unit suffix -> factor to SI. Matched case-sensitively, so mT (milli) and T differ.
     _LENGTH_UNITS = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9}
@@ -315,7 +335,7 @@ class FieldMap3D(Field3D):
         B_kwargs.setdefault("interpolate", True)
         B_kwargs.setdefault("extrapolate", "smoothoff")
 
-        fieldvalues = torch.cat([self.E, self.B, phi.unsqueeze(dim=-1)], dim=-1).to(DTYPE)
+        fieldvalues = torch.cat([self.E, self.B, phi.unsqueeze(dim=-1)], dim=-1)
         self.splined = b_spline(self.grid, field_values=fieldvalues, **B_kwargs)
 
     def evaluate(
@@ -358,9 +378,10 @@ def _efield_to_potential_fft(E, spacing):
 
     rho_fft = torch.fft.rfftn(rho_p)
 
-    kx = 2 * torch.pi * torch.fft.fftfreq(Nx, d=dx, dtype=DTYPE)
-    ky = 2 * torch.pi * torch.fft.fftfreq(Ny, d=dy, dtype=DTYPE)
-    kz = 2 * torch.pi * torch.fft.rfftfreq(Nz, d=dz, dtype=DTYPE)
+    kw = {"dtype": E.dtype, "device": E.device}
+    kx = 2 * torch.pi * torch.fft.fftfreq(Nx, d=dx, **kw)
+    ky = 2 * torch.pi * torch.fft.fftfreq(Ny, d=dy, **kw)
+    kz = 2 * torch.pi * torch.fft.rfftfreq(Nz, d=dz, **kw)
     KX, KY, KZ = torch.meshgrid(kx, ky, kz, indexing="ij")
 
     # Laplacian operator in Fourier space

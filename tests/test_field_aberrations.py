@@ -27,6 +27,8 @@ from em_ray_tracer import (
 from em_ray_tracer.solvers.params import IntegratorParams
 from tests.test_utilities.glaser_reference import round_lens_deviation, round_lens_eikonal
 
+pytestmark = pytest.mark.float64  # the reference eikonal integrates at rtol 1e-12
+
 VOLTAGE = 1e4
 B0, A, ZC = 0.05, 4e-3, 0.05  # object plane at z = 0, real image at about 132 mm
 BASIS = AberrationBasis.round_lens(order=3)
@@ -87,7 +89,7 @@ def test_third_order_field_aberrations_match_the_eikonal(eikonal, traced):
     """The fits at two scales differ by the fifth-order terms leaking into the third-order
     basis, which go as the square of the scale; Richardson extrapolation removes them."""
     rays = bundle(1.0)
-    w, omega = rays.w.numpy(), rays.slope.numpy()
+    w, omega = rays.w.cpu().numpy(), rays.slope.cpu().numpy()
     w_out = abs(eikonal["M"]) * w + round_lens_deviation(eikonal, w, omega)
     theory = AberrationCoefficients.fit(
         BASIS, rays.slope, rays.w, torch.as_tensor(w_out), rotation=0.0

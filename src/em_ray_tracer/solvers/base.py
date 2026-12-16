@@ -8,7 +8,6 @@ import torch
 
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.components.thin import Plane
-from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.rays import Rays, X, Y
 from em_ray_tracer.solvers.params import SolverParams, SolverParamsType
 from em_ray_tracer.transfer_map import TransferMap, drift_map
@@ -80,11 +79,11 @@ class Trajectory:
         from em_ray_tracer.interpolation import linear_interpolate
 
         x, y, z = self.state[..., X], self.state[..., Y], self.z
-        W = self.weight * self.alive.to(DTYPE)
+        W = self.weight * self.alive.to(self.weight.dtype)
 
         dz_set = z[1:] - z[:-1]
         asc = torch.cat([torch.tensor([True], device=dz_set.device), (dz_set > 0)])
-        dz = torch.min(dz_set[dz_set != 0])
+        dz = torch.min(dz_set[dz_set > 0])  # a float32 span end can step back by an ulp
         x, y, z, W = x[asc], y[asc], z[asc], W[asc]
 
         # the samples inside the domain and one neighbour on each side, where there is one
@@ -101,14 +100,14 @@ class Trajectory:
             ) + _unbiased_weigthed_var(linear_interpolate(y, zq, z), w)
 
         n_points = max(3, int(((hi - lo) / dz + 1).clip(max=1000)))
-        z_grid = torch.linspace(lo, hi, n_points, dtype=DTYPE)
+        z_grid = torch.linspace(lo, hi, n_points, dtype=z.dtype, device=z.device)
         r2 = r2_at(z_grid)
         i = int(torch.argmin(r2))
         for _ in range(10):  # refine on the bracket around the minimum, clamped at the ends
             a, b = z_grid[max(i - 1, 0)], z_grid[min(i + 1, len(z_grid) - 1)]
             if float(b - a) <= 1e-12 * max(1.0, abs(float(z_grid[i]))):
                 break
-            z_grid = torch.linspace(a, b, n_points, dtype=DTYPE)
+            z_grid = torch.linspace(a, b, n_points, dtype=z.dtype, device=z.device)
             r2 = r2_at(z_grid)
             i = int(torch.argmin(r2))
         return z_grid[i], torch.sqrt(r2[i])

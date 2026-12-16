@@ -7,7 +7,8 @@ from typing import Self
 
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
+from em_ray_tracer.utilities.utils import as_tensor
 
 # Column layout of ``Rays.state``. Transfer maps act on the homogeneous vector
 # [x, x', y, y', delta, 1]; the trailing 1 is added inside ``TransferMap.apply`` and never
@@ -16,6 +17,12 @@ X, XP, Y, YP, DELTA = range(5)
 STATE_DIM = 5
 MAP_DIM = STATE_DIM + 1
 STATE_NAMES = ("x", "x'", "y", "y'", "delta")
+
+
+def _factory(device) -> dict:
+    """dtype and device for a constructor's tensors: the configured dtype, and ``device`` or
+    torch's default device."""
+    return {"dtype": get_default_dtype(), "device": device}
 
 
 @dataclass
@@ -47,9 +54,9 @@ class Rays:
     voltage: float | None = None
 
     def __post_init__(self):
-        state = torch.as_tensor(self.state)
-        if state.dtype != DTYPE:
-            state = state.to(DTYPE)
+        state = as_tensor(self.state)
+        if state.dtype != get_default_dtype():
+            state = state.to(get_default_dtype())
         if state.ndim < 2 or state.shape[-1] != STATE_DIM:
             raise ValueError(
                 f"state must have shape (..., N, {STATE_DIM}), got {tuple(state.shape)}"
@@ -73,12 +80,14 @@ class Rays:
         state: torch.Tensor,
         z: float | torch.Tensor = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """Rays from an explicit ``(..., N, 4)`` or ``(..., N, 5)`` state tensor.
 
-        A 4-column state ``[x, x', y, y']`` is padded with ``delta = 0``.
+        A 4-column state ``[x, x', y, y']`` is padded with ``delta = 0``. The rays stay on
+        the state's device unless ``device`` is given.
         """
-        state = torch.as_tensor(state, dtype=DTYPE)
+        state = as_tensor(state, dtype=get_default_dtype(), device=device)
         if state.shape[-1] == STATE_DIM - 1:
             state = torch.cat([state, torch.zeros_like(state[..., :1])], dim=-1)
         return cls(state=state, z=z, voltage=voltage)
@@ -91,14 +100,16 @@ class Rays:
         x0: float = 0.0,
         z: float = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """A meridional (x-z) fan of rays from one point, slopes spanning +-tan(semiangle).
 
         The 2D ray diagram is just this bundle with y = y' = 0; there is no separate 2D code
         path.
         """
-        slopes = torch.linspace(-math.tan(semiangle), math.tan(semiangle), num_rays, dtype=DTYPE)
-        state = torch.zeros(num_rays, STATE_DIM, dtype=DTYPE)
+        kw = _factory(device)
+        slopes = torch.linspace(-math.tan(semiangle), math.tan(semiangle), num_rays, **kw)
+        state = torch.zeros(num_rays, STATE_DIM, **kw)
         state[:, X] = x0
         state[:, XP] = slopes
         return cls(state=state, z=z, voltage=voltage)
@@ -110,10 +121,12 @@ class Rays:
         num_rays: int,
         z: float = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """A meridional bundle of rays parallel to the axis, x spanning +-radius."""
-        state = torch.zeros(num_rays, STATE_DIM, dtype=DTYPE)
-        state[:, X] = torch.linspace(-radius, radius, num_rays, dtype=DTYPE)
+        kw = _factory(device)
+        state = torch.zeros(num_rays, STATE_DIM, **kw)
+        state[:, X] = torch.linspace(-radius, radius, num_rays, **kw)
         return cls(state=state, z=z, voltage=voltage)
 
     @classmethod
@@ -125,6 +138,7 @@ class Rays:
         origin: tuple[float, float] = (0.0, 0.0),
         z: float = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """Concentric hollow cones of rays from one point, the outermost at ``semiangle``.
 
@@ -133,11 +147,12 @@ class Rays:
         uniform in solid angle: every ray has weight 1, but outer shells stand for more of the
         beam. Use :meth:`from_disk` for anything weighted by current.
         """
-        shells = torch.arange(1, n_shells + 1, dtype=DTYPE) / n_shells * math.tan(semiangle)
-        phi = torch.arange(n_azimuthal, dtype=DTYPE) * (2 * math.pi / n_azimuthal)
+        kw = _factory(device)
+        shells = torch.arange(1, n_shells + 1, **kw) / n_shells * math.tan(semiangle)
+        phi = torch.arange(n_azimuthal, **kw) * (2 * math.pi / n_azimuthal)
         slope, azimuth = torch.meshgrid(shells, phi, indexing="ij")
         n = slope.numel()
-        state = torch.zeros(n, STATE_DIM, dtype=DTYPE)
+        state = torch.zeros(n, STATE_DIM, **kw)
         state[:, X] = origin[0]
         state[:, Y] = origin[1]
         state[:, XP] = (slope * torch.cos(azimuth)).reshape(-1)
@@ -152,6 +167,7 @@ class Rays:
         origin: tuple[float, float] = (0.0, 0.0),
         z: float = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """A filled cone from one point, sampled uniformly in solid angle (sunflower spiral).
 
@@ -160,10 +176,11 @@ class Rays:
         sits at a distinct radius, so the current through an aperture grows smoothly with its
         radius, rather than in jumps as it crosses whole shells of :meth:`from_cone`.
         """
-        k = torch.arange(num_rays, dtype=DTYPE)
+        kw = _factory(device)
+        k = torch.arange(num_rays, **kw)
         slope = torch.sqrt((k + 0.5) / num_rays) * math.tan(semiangle)
         azimuth = k * math.pi * (3 - math.sqrt(5))  # golden angle
-        state = torch.zeros(num_rays, STATE_DIM, dtype=DTYPE)
+        state = torch.zeros(num_rays, STATE_DIM, **kw)
         state[:, X] = origin[0]
         state[:, Y] = origin[1]
         state[:, XP] = slope * torch.cos(azimuth)
@@ -179,16 +196,17 @@ class Rays:
         n_shells: int = 3,
         z: float = 0.0,
         voltage: float | None = None,
+        device: torch.device | str | None = None,
     ) -> Self:
         """A cone (see :meth:`from_cone`) from each of ``points`` (P, 2), concatenated.
 
         This is the bundle an off-axial aberration fit needs: it varies both the object
         position w and the slope omega.
         """
-        points = torch.as_tensor(points, dtype=DTYPE)
+        points = as_tensor(points, dtype=get_default_dtype()).tolist()
         cones = [
-            cls.from_cone(semiangle, n_azimuthal, n_shells, origin=(float(p[0]), float(p[1])))
-            for p in points
+            cls.from_cone(semiangle, n_azimuthal, n_shells, origin=(px, py), device=device)
+            for px, py in points
         ]
         state = torch.cat([c.state for c in cones], dim=0)
         return cls(state=state, z=z, voltage=voltage)
@@ -200,6 +218,7 @@ class Rays:
         voltage: float | None = None,
         r_interest: float | None = None,
         principal_delta=True,
+        device: torch.device | str | None = None,
     ) -> Self:
         """The four unit rays g_x, h_x, g_y, h_y (unit position or unit slope in x and y) and the principal delta(=1) ray .
 
@@ -210,12 +229,13 @@ class Rays:
         else:
             scale = 1
 
+        kw = _factory(device)
         if principal_delta:
-            state = torch.eye(STATE_DIM, dtype=DTYPE)
+            state = torch.eye(STATE_DIM, **kw)
             state[:4, :4] *= scale
         else:
-            state = torch.zeros(4, STATE_DIM, dtype=DTYPE)
-            state[:, :4] = scale * torch.eye(4, dtype=DTYPE)
+            state = torch.zeros(4, STATE_DIM, **kw)
+            state[:, :4] = scale * torch.eye(4, **kw)
 
         return cls(state=state, z=z, voltage=voltage)
 

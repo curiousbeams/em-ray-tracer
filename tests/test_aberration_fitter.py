@@ -18,9 +18,18 @@ from em_ray_tracer import (
     ThinLens,
 )
 from em_ray_tracer.components.field_lenses import RoundFieldLens
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.solvers.base import SolverBase, SolverParams
 
+pytestmark = pytest.mark.float64  # exact round trips at rel 1e-8 to 1e-12
+
 CONE = dict(semiangle=1e-2, n_azimuthal=16, n_shells=8)
+
+
+def randn2(gen: torch.Generator) -> torch.Tensor:
+    """Two normal draws from a CPU generator, so every device sees the same numbers."""
+    draw = torch.randn(2, generator=gen, dtype=get_default_dtype(), device="cpu")
+    return draw.to(torch.get_default_device())
 
 
 def fit_at(system, rays, basis=None, plane="detector"):
@@ -117,7 +126,7 @@ def test_synthetic_axial_coefficients_roundtrip(seed):
     truth = {}
     w_out = torch.zeros_like(omega)
     for term in basis:
-        re, im = torch.randn(2, generator=gen, dtype=torch.float64)
+        re, im = randn2(gen)
         value = re if term.is_real else torch.complex(re, im)
         truth[term.name] = value
         cols = term.columns(omega, torch.zeros_like(omega))
@@ -188,7 +197,7 @@ def synthetic_field_rays(basis, isotropic, inverted, theta=0.7, seed=0, n=4):
     for term in basis:
         cols = term.columns(omega, w)
         size = float(max(col.abs().max() for col in cols))
-        re, im = (torch.randn(2, generator=gen, dtype=torch.float64) * 1e-6 / size).unbind()
+        re, im = (randn2(gen) * 1e-6 / size).unbind()
         if term.name == "magnification":
             re = re.abs()  # an upright image; the inversion is applied below
         if isotropic or term.is_real:

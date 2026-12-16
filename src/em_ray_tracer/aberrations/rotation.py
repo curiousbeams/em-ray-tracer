@@ -3,7 +3,6 @@
 
 import torch
 
-from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.rays import Rays
 
 
@@ -18,9 +17,9 @@ def with_inversion(theta: torch.Tensor | float, rays_in: Rays, rays_out: Rays) -
     theta + pi is taken where D < 0. With no spread in the input slopes (a parallel beam)
     ``theta`` is returned as it is.
     """
-    theta = torch.as_tensor(theta, dtype=DTYPE)
+    theta = torch.as_tensor(theta, dtype=rays_in.state.dtype, device=rays_in.state.device)
     weight = rays_out.weight * (rays_in.alive & rays_out.alive)
-    norm = weight.sum(-1, keepdim=True).clamp_min(torch.finfo(DTYPE).tiny)
+    norm = weight.sum(-1, keepdim=True).clamp_min(torch.finfo(theta.dtype).tiny)
     d_omega = rays_in.slope - (rays_in.slope * weight).sum(-1, keepdim=True) / norm
     # sum_k w_k conj(d_omega_k) omega_out_k ~ e^{i theta} D sum_k w_k |d_omega_k|^2
     corr = (weight * d_omega.conj() * rays_out.slope).sum(-1)

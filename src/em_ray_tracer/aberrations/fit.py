@@ -6,7 +6,6 @@ import torch
 
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.aberrations.rotation import fit_rotation
-from em_ray_tracer.constants import DTYPE
 
 
 def fit_coefficients(
@@ -25,7 +24,9 @@ def fit_coefficients(
     real-linear, not complex-linear, in the coefficients). The problem is solved by QR on
     column-normalized data, which is differentiable, so fitted coefficients can be
     optimization targets. Columns are normalized because a constant shift and a cubic in
-    10 mrad slopes differ by ~1e6 in scale.
+    10 mrad slopes differ by ~1e6 in scale. They are scaled by their largest entry rather
+    than their norm: a seventh-order column at 1 mrad holds ~1e-21, whose square is a float32
+    subnormal, and Apple GPUs flush those to zero.
 
     Returns ``(values, residual_rms)``: complex coefficients (real tensors for real terms),
     and the weighted RMS of |w_out - model|.
@@ -41,7 +42,7 @@ def fit_coefficients(
     if rotation == "standard":
         rotation = fit_rotation(w, omega, w_out, weight=weight, spread_tol=spread_tol)
     else:
-        rotation = torch.as_tensor(rotation, dtype=DTYPE).detach()
+        rotation = torch.as_tensor(rotation, dtype=w_out.real.dtype, device=w_out.device).detach()
     w_out = w_out * torch.exp(-1j * rotation)  # de-rotation
 
     # --- final fit ---
@@ -52,7 +53,7 @@ def fit_coefficients(
     A_real = torch.cat([A.real * sw, A.imag * sw], dim=-2)
     y = torch.cat([w_out.real * sw[..., 0], w_out.imag * sw[..., 0]], dim=-1)
 
-    scale = A_real.detach().norm(dim=-2).clamp_min(torch.finfo(A_real.dtype).tiny)
+    scale = A_real.detach().abs().amax(dim=-2).clamp_min(torch.finfo(A_real.dtype).tiny)
     Q, R = torch.linalg.qr(A_real / scale)
     diag = R.diagonal(dim1=-2, dim2=-1).abs().detach()
     bad = (diag < rcond * diag.max()).nonzero().flatten().tolist()
@@ -66,7 +67,7 @@ def fit_coefficients(
     n = residual.shape[-1] // 2
     residual_rms = torch.sqrt(
         (residual[..., :n] ** 2 + residual[..., n:] ** 2).sum(-1)
-        / weight.sum(-1).clamp_min(1e-300)
+        / weight.sum(-1).clamp_min(torch.finfo(weight.dtype).tiny)
     )
 
     re: dict[str, torch.Tensor] = {}

@@ -26,9 +26,17 @@ class IntegratorParams:
 
     @dataclass
     class RK4:
-        """Classical fixed-step Runge-Kutta, step ``dz`` [m]."""
+        """Classical fixed-step Runge-Kutta, step ``dz`` [m].
+
+        ``checkpoint`` bounds the memory of a backward pass. Without it every step keeps its
+        intermediates until backward, which for 1e5 rays over a few hundred steps runs to tens
+        of GB. With it only the state every ``checkpoint`` steps is kept (``True``: about the
+        square root of the step count) and the steps between are recomputed during backward,
+        for 1.4 to 1.7 times the time. It has no effect without gradients.
+        """
 
         dz: float = 1e-4
+        checkpoint: bool | int = False
         _name: ClassVar[str] = "rk4"
 
     @dataclass

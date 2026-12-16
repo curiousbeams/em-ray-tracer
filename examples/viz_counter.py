@@ -3,7 +3,7 @@ import numpy as np
 import torch
 from matplotlib import cm, colors
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 
 
 def _eval_B(field, x, y, z):
@@ -22,9 +22,9 @@ def plot_field_3d(lens, trace=None, n=70, max_rays=40, cmap="viridis"):
     z0 = float(lens.z)  # lens.evaluate uses z - lens.z, so lab z = local z + lens.z
     eps = 1e-9  # stay just inside the spline's range
     gx, gy, gz = f.grid
-    xs = torch.linspace(float(gx[0]) + eps, float(gx[-1]) - eps, n, dtype=DTYPE)
-    ys = torch.linspace(float(gy[0]) + eps, float(gy[-1]) - eps, n, dtype=DTYPE)
-    zs = torch.linspace(float(gz[0]) + eps, float(gz[-1]) - eps, n, dtype=DTYPE)
+    xs = torch.linspace(float(gx[0]) + eps, float(gx[-1]) - eps, n, dtype=get_default_dtype())
+    ys = torch.linspace(float(gy[0]) + eps, float(gy[-1]) - eps, n, dtype=get_default_dtype())
+    zs = torch.linspace(float(gz[0]) + eps, float(gz[-1]) - eps, n, dtype=get_default_dtype())
 
     def slice_B(a, b, plane):
         """|B| on a plane; a is the transverse axis, b is z (both 1-D)."""
@@ -46,14 +46,26 @@ def plot_field_3d(lens, trace=None, n=70, max_rays=40, cmap="viridis"):
 
     # axes: horizontal = z, then x, y (all mm)
     ax.plot_surface(
-        (Zx + z0) * mm, Ax * mm, np.zeros_like(Ax),
-        facecolors=plt.get_cmap(cmap)(norm(Bxz)), rstride=1, cstride=1,
-        shade=False, alpha=0.75, linewidth=0,
+        (Zx + z0) * mm,
+        Ax * mm,
+        np.zeros_like(Ax),
+        facecolors=plt.get_cmap(cmap)(norm(Bxz)),
+        rstride=1,
+        cstride=1,
+        shade=False,
+        alpha=0.75,
+        linewidth=0,
     )
     ax.plot_surface(
-        (Zy + z0) * mm, np.zeros_like(Ay), Ay * mm,
-        facecolors=plt.get_cmap(cmap)(norm(Byz)), rstride=1, cstride=1,
-        shade=False, alpha=0.75, linewidth=0,
+        (Zy + z0) * mm,
+        np.zeros_like(Ay),
+        Ay * mm,
+        facecolors=plt.get_cmap(cmap)(norm(Byz)),
+        rstride=1,
+        cstride=1,
+        shade=False,
+        alpha=0.75,
+        linewidth=0,
     )
 
     if trace is not None and trace.trajectory is not None:
@@ -69,7 +81,9 @@ def plot_field_3d(lens, trace=None, n=70, max_rays=40, cmap="viridis"):
     ax.set_zlabel("y [mm]")
     ax.set_title("|B| on the y=0 and x=0 planes (splined field)")
     ax.view_init(elev=22, azim=-60)
-    fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.08, label="|B| [T]")
+    fig.colorbar(
+        cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax, shrink=0.6, pad=0.08, label="|B| [T]"
+    )
 
     # on-axis profile
     ax2 = fig.add_subplot(1, 2, 2)

@@ -37,7 +37,7 @@ from typing import Self
 import torch
 
 from em_ray_tracer import OpticalSystem, Rays, RoundFieldLens
-from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, relativistic_potential
 from em_ray_tracer.rays import XP, YP, X, Y
 from em_ray_tracer.solvers.integrators import rk4_step
 from em_ray_tracer.solvers.ode import ODESolver, state_derivative
@@ -87,7 +87,7 @@ class CoefficientTable:
     def build(cls, z_start: float, z_end: float, dz: float, **fields) -> Self:
         n = max(1, math.ceil((z_end - z_start) / dz))
         h = (z_end - z_start) / n
-        grid = z_start + (h / 2) * torch.arange(2 * n + 1, dtype=DTYPE)
+        grid = z_start + (h / 2) * torch.arange(2 * n + 1, dtype=get_default_dtype())
         return cls(z_start, h, n, coefficients(grid, **fields))
 
     def index(self, z: float) -> int:
@@ -147,8 +147,8 @@ def focusing_excitation(table, z_focus, low=0.0, high=0.5, rounds=6, batch=64) -
     if k % 2:
         raise ValueError("z_focus must fall on a full RK4 step")
     for _ in range(rounds):
-        B0 = torch.linspace(low, high, batch, dtype=DTYPE)
-        start = torch.zeros(batch, 2, dtype=DTYPE)
+        B0 = torch.linspace(low, high, batch, dtype=get_default_dtype())
+        start = torch.zeros(batch, 2, dtype=get_default_dtype())
         start[:, 0] = 1.0
         r = integrate(larmor_radius(table.at, B0), start, table, n_steps=k // 2)[:, 0]
         crossed = torch.nonzero(r <= 0)
@@ -183,7 +183,7 @@ print(f"largest |r| at z = {FOCUS * 1e3:g} mm: {spot:.1e} m, from a 1 mm bundle"
 
 
 def on_the_fly(z):
-    return coefficients(torch.as_tensor(z, dtype=DTYPE))
+    return coefficients(torch.as_tensor(z, dtype=get_default_dtype()))
 
 
 t_fly, fly = timed(lambda: integrate(lab_frame(on_the_fly, B0), rays.state, table))

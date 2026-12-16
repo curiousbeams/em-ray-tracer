@@ -9,13 +9,10 @@ import torch
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.aberrations.fit import fit_coefficients
 from em_ray_tracer.aberrations.rotation import fit_rotation, with_inversion
-from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.rays import Rays
 
 if TYPE_CHECKING:
     from em_ray_tracer.solvers.base import Trace
-
-RTOL = torch.finfo(DTYPE).eps ** 0.5
 
 
 @dataclass
@@ -92,7 +89,8 @@ class AberrationCoefficients:
 
         omega = rays_in.slope - omega_ref
         w = rays_in.w - w_ref
-        spread_tol = (abs(w_ref) * RTOL, abs(omega_ref) * RTOL)
+        rtol = torch.finfo(rays_in.state.dtype).eps ** 0.5
+        spread_tol = (abs(w_ref) * rtol, abs(omega_ref) * rtol)
         if isinstance(rotation, str) and rotation == "standard":
             theta = fit_rotation(w, omega, rays_out.w, weight=weight, spread_tol=spread_tol)
             rotation = with_inversion(theta, rays_in, rays_out)

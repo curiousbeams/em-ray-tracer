@@ -16,12 +16,14 @@ from em_ray_tracer import (
     ThinLens,
     TransferMatrixSolver,
 )
-from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.system import Element, FieldSpan, Gap
 from em_ray_tracer.transfer_map import deflection_map, drift_map
 from tests.test_stubs import glaser_exact
 from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30
+
+pytestmark = pytest.mark.float64  # identities to 1e-10, finite-difference gradients
 
 VOLTAGE = 1e4
 GLASER = dict(B0=0.05, a=4e-3)
@@ -145,7 +147,7 @@ def test_plane_inside_a_lens_records_the_closed_form_ray():
     lens = RoundFieldLens.glaser(**GLASER, z=0.0)
     z0, zp = -(1 - lens.taper) * lens.field.half_extent, 3e-3  # start in the untapered core
     system = OpticalSystem.from_components(lens, Plane(z=zp, name="inside"))
-    state = torch.tensor([[1e-3, 0, 0, 0], [1e-3, -1e-3, 5e-3, 1e-3]], dtype=DTYPE)
+    state = torch.tensor([[1e-3, 0, 0, 0], [1e-3, -1e-3, 5e-3, 1e-3]], dtype=get_default_dtype())
     rays = Rays.from_state(state, z=z0, voltage=VOLTAGE)
     at = ODESolver.paraxial(RK4).trace(system, rays).planes["inside"]
     # the closed form works in the Larmor frame; see test_paraxial_glaser_matches_closed_form
@@ -186,7 +188,10 @@ def test_aperture_inside_a_lens_clips_where_it_is():
     probe = OpticalSystem.from_components(lens, Plane(z=0.0, name="centre"))
     radius_at_centre = solver.trace(probe, rays).planes["centre"]
     r = torch.hypot(radius_at_centre.x, radius_at_centre.y)
-    clip = float(r.median())
+    # halfway between two radii: a clip on a ray's own radius is decided by its last bit
+    rs = r.sort().values
+    median = rs[len(rs) // 2]
+    clip = float((median + rs[rs > median * (1 + 1e-6)][0]) / 2)
     system = OpticalSystem.from_components(lens, Aperture(radius=clip, z=0.0))
     alive = solver.trace(system, rays).final.alive
     torch.testing.assert_close(alive, r <= clip)
@@ -295,4 +300,4 @@ def test_system_is_a_plain_module_tree_after_a_nonparaxial_trace():
         ODESolver.nonparaxial(3).trace(system, cone())
     repr(system)
     system.state_dict()
-    system.to(DTYPE)
+    system.to(get_default_dtype())

@@ -14,12 +14,14 @@ import torch
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.components.thin import Multipole, Plane, Quadrupole
-from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.fields import GlaserField, LaplaceExpansion
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.transfer_matrix import TransferMatrixSolver
 from em_ray_tracer.system import OpticalSystem
+
+pytestmark = pytest.mark.float64  # closed-form rays and finite differences
 
 stub = pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="stub")
 
@@ -64,7 +66,7 @@ def test_paraxial_glaser_matches_closed_form():
     z0, z1 = z_offset - core, z_offset + core
     system = OpticalSystem.from_components(lens, Plane(z=z1, name="out"))
     state = [[1e-3, 0, 0, 0], [0, 1e-3, 0, 0], [1e-3, -1e-3, 5e-3, 1e-3]]
-    rays = Rays.from_state(torch.tensor(state, dtype=DTYPE), z=z0, voltage=VOLTAGE)
+    rays = Rays.from_state(torch.tensor(state, dtype=get_default_dtype()), z=z0, voltage=VOLTAGE)
     out = ODESolver.paraxial().trace(system, rays).planes["out"]
     # The closed form works in the frame rotating at theta' = s B / 2. The field's tail is not
     # zero at z0, so a lab-frame slope w' is w' - i theta' w in that frame; complex r0 and rp0

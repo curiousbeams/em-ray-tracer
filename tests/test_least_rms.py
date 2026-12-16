@@ -27,12 +27,14 @@ def test_default_domain_is_the_whole_trajectory(trajectory):
     assert float(r) == pytest.approx(0.0, abs=1e-15)
 
 
+@pytest.mark.float64
 def test_minimum_at_the_edge_of_the_domain(trajectory):
     """The rays diverge from the source, so the smallest spot in (1 mm, 10 mm) is at 1 mm."""
     z, _ = trajectory.least_rms(domain=(0.001, 0.01))
     assert float(z) == pytest.approx(0.001, abs=1e-12)
 
 
+@pytest.mark.float64
 def test_focus_inside_the_domain(trajectory):
     z, r = trajectory.least_rms(domain=(0.01, None))
     assert 0.03 < float(z) < 0.05

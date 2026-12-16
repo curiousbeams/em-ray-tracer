@@ -14,7 +14,7 @@ import time
 
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 
 
 def analytic(z, phi0=8e3, Q=1e3, K=1.0, width=10e-3):
@@ -42,7 +42,7 @@ def median_time(fn, z, repeats=30):
 
 
 def main():
-    z = torch.linspace(-50e-3, 50e-3, 1000, dtype=DTYPE)
+    z = torch.linspace(-50e-3, 50e-3, 1000, dtype=get_default_dtype())
     print(
         f"{'order':>5} {'jacfwd [ms]':>12} {'jacrev [ms]':>12} {'rev/fwd':>8} {'max rel diff':>13}"
     )

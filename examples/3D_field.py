@@ -53,7 +53,7 @@ import torch
 
 from em_ray_tracer import ODESolver, Rays
 from em_ray_tracer.components.field_lenses import FieldLens
-from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.solvers.params import IntegratorParams
 
 # --------------------------------------------------------------------------- setup
@@ -116,13 +116,13 @@ def b_exact(p, chunk=1000):
 
 
 def make_map():
-    axes = [torch.linspace(-h, h, n, dtype=DTYPE) for h, n in zip(HALF, SHAPE)]
+    axes = [torch.linspace(-h, h, n, dtype=get_default_dtype()) for h, n in zip(HALF, SHAPE)]
     origin = tuple(float(a[0]) for a in axes)
     spacing = tuple(float(a[1] - a[0]) for a in axes)
     grid = np.meshgrid(*[a.numpy() for a in axes], indexing="ij")
     pts = np.stack(grid, axis=-1).reshape(-1, 3)
-    B = torch.from_numpy(b_exact(pts).reshape(*SHAPE, 3)).to(DTYPE)
-    E = torch.zeros(*SHAPE, 3, dtype=DTYPE)
+    B = torch.from_numpy(b_exact(pts).reshape(*SHAPE, 3)).to(get_default_dtype())
+    E = torch.zeros(*SHAPE, 3, dtype=get_default_dtype())
     return E, B, origin, spacing
 
 
@@ -159,7 +159,7 @@ def solver(dz):
 
 
 def initial_state():
-    return torch.tensor([[0.0, sx, 0.0, sy] for sx, sy in SLOPES], dtype=DTYPE)
+    return torch.tensor([[0.0, sx, 0.0, sy] for sx, sy in SLOPES], dtype=get_default_dtype())
 
 
 def trace(lens, dz):

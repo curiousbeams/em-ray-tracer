@@ -30,7 +30,7 @@ import time
 import torch
 
 from em_ray_tracer import OpticalSystem, Rays, RoundFieldLens
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields import SampledAxialField
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.params import IntegratorParams
@@ -43,7 +43,7 @@ KINDS = ("magnetic", "electrostatic")
 # a Glaser and a Schiske profile, sampled on 10^4 points and fitted with a spline
 glaser = RoundFieldLens.glaser(B0=0.1, a=4e-3, z=0.03)
 schiske = RoundFieldLens.schiske(k=0.8, a=4e-3, voltage=VOLTAGE, z=-0.02)
-z_samples = torch.linspace(-60e-3, 60e-3, 10**4, dtype=DTYPE)
+z_samples = torch.linspace(-60e-3, 60e-3, 10**4, dtype=get_default_dtype())
 with torch.no_grad():
     samples = torch.stack(
         [
@@ -60,7 +60,9 @@ lens = RoundFieldLens(field, z=0.06)
 def half_step_grid(field, n_steps: int) -> torch.Tensor:
     """The 2n + 1 points where n RK4 steps across the field evaluate it, in its own coordinate."""
     h = 2 * float(field.half_extent) / n_steps
-    return -float(field.half_extent) + (h / 2) * torch.arange(2 * n_steps + 1, dtype=DTYPE)
+    return -float(field.half_extent) + (h / 2) * torch.arange(
+        2 * n_steps + 1, dtype=get_default_dtype()
+    )
 
 
 class TabulatedField:
@@ -108,7 +110,7 @@ grid = half_step_grid(field, n_steps)
 print(f"{n_steps} RK4 steps: {4 * n_steps} right-hand-side calls at {len(grid)} distinct z")
 
 with torch.no_grad():
-    point = torch.tensor(0.01, dtype=DTYPE)
+    point = torch.tensor(0.01, dtype=get_default_dtype())
     one = per_call(lambda: field.derivative(3, point)["magnetic"], 200)
     whole = per_call(lambda: field.derivative(3, grid)["magnetic"], 5)
 print(

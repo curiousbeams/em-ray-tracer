@@ -16,10 +16,34 @@ REST_ENERGY_EV = M_E * C_LIGHT**2 / E_CHARGE  # m c^2 / e [V], ~511 kV
 ETA = math.sqrt(E_CHARGE / (2 * M_E))
 """sqrt(|e| / 2m), the constant the magnetic ray equation carries [C^0.5 kg^-0.5]."""
 
-DTYPE = torch.float64
-CDTYPE = torch.complex128
-"""Default dtype. Third-order ray aberrations sit ~1e-6 below the paraxial terms, which is
-too close to float32 resolution to fit them reliably."""
+_DTYPE = torch.float64
+
+
+def get_default_dtype() -> torch.dtype:
+    """The floating-point dtype new parameters, rays and grids are built in (float64 unless
+    changed with :func:`set_default_dtype`)."""
+    return _DTYPE
+
+
+def get_default_cdtype() -> torch.dtype:
+    """The complex dtype that matches :func:`get_default_dtype`."""
+    return torch.complex64 if _DTYPE == torch.float32 else torch.complex128
+
+
+def set_default_dtype(dtype: torch.dtype) -> None:
+    """Build everything that follows in ``dtype``: torch.float64 (the default) or torch.float32.
+
+    float64 is what aberration work needs: third-order ray aberrations sit ~1e-6 below the
+    paraxial terms, close to float32 resolution. float32 is for devices without float64, such
+    as Apple GPUs (MPS). It keeps paraxial results and third-order coefficients (C30 to a few
+    parts in 1e4) but not fifth order (C50 moves by tens of percent).
+
+    Set it before building components and rays: parameters keep the dtype they were made in.
+    """
+    global _DTYPE
+    if dtype not in (torch.float32, torch.float64):
+        raise ValueError(f"dtype must be torch.float32 or torch.float64, got {dtype}")
+    _DTYPE = dtype
 
 
 def relativistic_potential(voltage):

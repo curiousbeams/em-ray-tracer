@@ -27,6 +27,7 @@ from em_ray_tracer import (
 )
 
 
+@pytest.mark.float64
 def test_gradcheck_lens_power_and_position():
     system = OpticalSystem.from_components(ThinLens(power=0.5, z=1.0), Plane(z=3.0, name="out"))
     rays = Rays.from_state(torch.randn(6, 4, dtype=torch.float64) * 1e-3)
@@ -42,6 +43,7 @@ def test_gradcheck_lens_power_and_position():
     assert torch.autograd.gradcheck(f, inputs)
 
 
+@pytest.mark.float64
 def test_gradcheck_deflection_and_misalignment():
     system = OpticalSystem.from_components(
         ThinLens(power=0.5, z=1.0), Deflector((1e-3, 0.0), z=2.0), Plane(z=3.0, name="out")
@@ -68,7 +70,7 @@ def legacy_system():
     encodes for f = 4.2."""
     lens = ThinLens.from_focal_length(5.0, z=42 * 12 / 99).learn("power")
     system = OpticalSystem.from_components(lens, Plane(z=12.0, name="screen"))
-    rays = Rays.from_state(torch.tensor([[10.0, 0.0, 0.0, 0.0]], dtype=torch.float64))
+    rays = Rays.from_state([[10.0, 0.0, 0.0, 0.0]])
     return system, rays
 
 
@@ -93,6 +95,7 @@ def test_legacy_optimizer_regression_adam_from_dicts():
     assert system["ThinLens0"].focal_length.item() == pytest.approx(4.2, rel=1e-2)
 
 
+@pytest.mark.float64
 def test_place_the_image_by_moving_the_lens():
     # f = 1, object at 0: the image is at 5 when the lens is at u with u + u/(u-1) = 5.
     # Start at u = 3 (image at 4.5), on the same side of the u = f singularity as the root.

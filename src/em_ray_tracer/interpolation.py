@@ -7,7 +7,7 @@ Supported interpolation methods:\n
 
 from dataclasses import dataclass
 from functools import lru_cache
-from math import comb, factorial, perm
+from math import comb, factorial, perm, prod
 
 import numpy as np
 import torch
@@ -91,6 +91,9 @@ def b_spline_make_knots_interp(z: torch.Tensor, p: int) -> torch.Tensor:
     """Clamped not-a-knot vector for odd p: n samples give exactly n basis functions."""
     h = (p + 1) // 2
     return torch.cat([z[:1].expand(p + 1), z[h : len(z) - h], z[-1:].expand(p + 1)])
+
+
+_CHUNK_BYTES = 1 << 30  # gathered coefficients per evaluation chunk: 1 GiB
 
 
 # ---------- B-spline main ----------
@@ -286,18 +289,25 @@ class b_spline:
         C = self.y.shape[-1]
 
         if self.extrapolate == "smoothoff":
-            out = self._eval_smoothoff(n, x)
+            # one check for the whole batch (a host sync): the per-axis tails are only needed
+            # when some point is outside, which an integrator inside the map rarely meets
+            if ((x < self.lo) | (x > self.hi)).any():
+                out = self._eval_smoothoff(n, x)
+            else:
+                out = self._eval_inside(n, x)
         else:
             # a point within roundoff of an edge (an integrator's last step landing a few ulp
             # past the end of the samples) counts as on the edge
-            tol = 1e-9 * (self.hi - self.lo)
+            eps = torch.finfo(x.dtype).eps
+            scale = self.hi.abs().maximum(self.lo.abs())
+            tol = torch.maximum(1e-9 * (self.hi - self.lo), 64 * eps * scale)
             x = torch.where((x < self.lo) & (x >= self.lo - tol), self.lo, x)
             x = torch.where((x > self.hi) & (x <= self.hi + tol), self.hi, x)
-            if ((x < self.lo) | (x > self.hi)).any():
+            if self.extrapolate == "clamp":
+                x = x.clamp(self.lo, self.hi)  # a no-op inside, so no check (and no sync)
+            elif ((x < self.lo) | (x > self.hi)).any():
                 if self.extrapolate == "error":
                     raise ValueError("z0 outside sample range")
-                if self.extrapolate == "clamp":
-                    x = x.clamp(self.lo, self.hi)
                 if self.extrapolate == "polynomial":
                     raise NotImplementedError()
             out = self._eval_inside(n, x)
@@ -306,21 +316,43 @@ class b_spline:
         return out[..., 0] if self.squeeze else out
 
     def _eval_inside(self, n: tuple, x: torch.Tensor) -> torch.Tensor:
-        """The spline's n-th (mixed) derivative at points x (m, d) inside the box -> (m, C)."""
+        """The spline's n-th (mixed) derivative at points x (m, d) inside the box -> (m, C).
+
+        Each point gathers prod(p + 1) coefficients of every channel (512 x C for a degree-7
+        3D map), so a large batch gathers in chunks of about ``_CHUNK_BYTES``. The basis
+        functions are computed once for the whole batch: their de Boor recursion is many small
+        kernels, and on a GPU repeating them per chunk costs more than the chunks save.
+        """
         m, C = len(x), self.y.shape[-1]
         if any(nd > p for nd, p in zip(n, self.orders)):
             return x.new_zeros(m, C)
 
         cn, knots, degrees = self._derivative_coeff(n)
-
-        # flat indices of the (p_1+1)*...*(p_d+1) coefficients around each point
-        flat = torch.zeros(m, 1, dtype=torch.long, device=x.device)
-        basis = []
+        idx, basis = [], []  # per axis: the (p+1) coefficient indices and basis values
         for axis, (t, p) in enumerate(zip(knots, degrees)):
             k, Nv = b_spline_basis_funs(t, x[:, axis], p)
-            idx = (k - p).unsqueeze(1) + torch.arange(p + 1, device=x.device)
-            flat = (flat.unsqueeze(2) * cn.shape[axis] + idx.unsqueeze(1)).flatten(1)
+            idx.append((k - p).unsqueeze(1) + torch.arange(p + 1, device=x.device))
             basis.append(Nv)
+
+        per_point = prod(p + 1 for p in degrees) * C * cn.element_size()
+        rows = max(1, _CHUNK_BYTES // per_point)
+        if m <= rows:
+            return self._contract(cn, idx, basis)
+        parts = []
+        for a in range(0, m, rows):
+            chunk = slice(a, a + rows)
+            parts.append(self._contract(cn, [i[chunk] for i in idx], [b[chunk] for b in basis]))
+        return torch.cat(parts)
+
+    @staticmethod
+    def _contract(cn: torch.Tensor, idx: list, basis: list) -> torch.Tensor:
+        """Gather the coefficients around each point and contract them with its basis
+        functions -> (m, C)."""
+        m, C = len(idx[0]), cn.shape[-1]
+        # flat indices of the (p_1+1)*...*(p_d+1) coefficients around each point
+        flat = torch.zeros(m, 1, dtype=torch.long, device=cn.device)
+        for axis, i in enumerate(idx):
+            flat = (flat.unsqueeze(2) * cn.shape[axis] + i.unsqueeze(1)).flatten(1)
         out = cn.reshape(-1, C)[flat]  # (m, P, C)
 
         # contract one axis at a time, last axis first

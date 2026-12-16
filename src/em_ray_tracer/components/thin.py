@@ -9,7 +9,7 @@ from typing import Literal, Self
 import torch
 
 from em_ray_tracer.components.base import ComponentBase
-from em_ray_tracer.constants import lorentz_factor
+from em_ray_tracer.constants import get_default_dtype, lorentz_factor
 from em_ray_tracer.rays import XP, YP, Rays, X, Y
 from em_ray_tracer.transfer_map import (
     TransferMap,
@@ -18,7 +18,7 @@ from em_ray_tracer.transfer_map import (
     quadrupole_map,
     thin_lens_map,
 )
-from em_ray_tracer.utilities.utils import as_parameter
+from em_ray_tracer.utilities.utils import as_parameter, as_tensor
 
 
 class ThinLens(ComponentBase):
@@ -203,8 +203,8 @@ class DoubleDeflector(ComponentBase):
         The pair leaves slope a1 + a2 and, at the pivot, displacement
         a1 (z_2 - z) + (a1 + a2)(pivot - z_2).
         """
-        a1 = torch.as_tensor(deflection, dtype=torch.float64)
-        a2 = torch.as_tensor(deflection_2, dtype=torch.float64)
+        a1 = as_tensor(deflection, dtype=get_default_dtype())
+        a2 = as_tensor(deflection_2, dtype=get_default_dtype())
         tilt = a1 + a2
         beam_shift = a1 * (z_2 - z) + tilt * (pivot - z_2)
         return cls(tilt, z=z, z_2=z_2, pivot=pivot, beam_shift=beam_shift, **kwargs)

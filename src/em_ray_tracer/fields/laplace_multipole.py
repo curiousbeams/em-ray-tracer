@@ -42,8 +42,9 @@ from typing import NamedTuple
 
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields.base import Field3D, MultipoleField
+from em_ray_tracer.utilities.utils import as_tensor
 
 
 def _c(m, k):  # reduces to _c_axial(k) at m = 0
@@ -128,7 +129,7 @@ class MultipoleExpansion(Field3D):
         pos = {key: i for i, key in enumerate(sources)}
 
         idx = torch.full((K, S), len(sources), dtype=torch.long)  # pad -> zero entry
-        cmat = torch.zeros(K, S, dtype=DTYPE)
+        cmat = torch.zeros(K, S, dtype=get_default_dtype())
         for s, (kd, m, nm) in enumerate(names):
             comp, order_of, c = self._SERIES[nm]
             for k in range(count(m, nm)):
@@ -167,20 +168,23 @@ class MultipoleExpansion(Field3D):
         return coef.unsqueeze(-1)
 
     def _grid_index(self, z):
+        """The half-step index of z, or None off the grid. Reading z is a host sync, so the
+        integrator passes the index it already knows instead (``evaluate(k=...)``)."""
         raw = (float(z) - self.z0) / self.z_step
         i = round(raw)
-        if abs(raw - i) > 1e-8 or not (0 <= i < self._G):  # < not <=
+        if abs(raw - i) > self._index_tol or not (0 <= i < self._G):  # < not <=
             return None
         return i
 
-    def _coeffs(self, z):
-        """K tensors of shape (S, 1) holding the Horner coefficients at z."""
+    def _coeffs(self, z, k: int | None = None):
+        """K tensors of shape (S, 1) holding the Horner coefficients at z, which is grid
+        point ``k`` if that is given."""
         if self._precalc:
-            i = self._grid_index(z)
+            i = k if k is not None and 0 <= k < self._G else self._grid_index(z)
             if i is not None:
                 return self._grid_a[i]
             self.misses += 1
-        zv = torch.as_tensor(z, dtype=DTYPE).reshape(1)
+        zv = as_tensor(z, dtype=get_default_dtype()).reshape(1)
         return self._coefficients(zv)[0].unbind(0)
 
     def pre_calc(self, z0: torch.Tensor | float, z1: torch.Tensor | float, n_steps: int):
@@ -190,10 +194,10 @@ class MultipoleExpansion(Field3D):
         The grid is built from the endpoint tensors, so the table keeps its graph to them: a
         plane that ends a span inside a field moves the grid, and its gradient sees that.
         """
-        z0 = torch.as_tensor(z0, dtype=DTYPE)
-        z1 = torch.as_tensor(z1, dtype=DTYPE)
+        z0 = as_tensor(z0, dtype=get_default_dtype())
+        z1 = torch.as_tensor(z1, dtype=z0.dtype, device=z0.device)
         half = (z1 - z0) / (2 * n_steps)
-        z_space = z0 + half * torch.arange(2 * n_steps + 1, dtype=DTYPE)
+        z_space = z0 + half * torch.arange(2 * n_steps + 1, dtype=z0.dtype, device=z0.device)
 
         coef = self._coefficients(z_space)  # (G, K, S, 1), part of the graph
         self.coeff_grid = coef
@@ -202,6 +206,8 @@ class MultipoleExpansion(Field3D):
         self._grid_a = tuple(row.unbind(0) for row in coef.unbind(0))
         self.z0, self.z_step, self.z_grid = float(z0.detach()), float(half.detach()), z_space
         self._G = len(z_space)
+        # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
+        self._index_tol = max(1e-8, 1e5 * torch.finfo(z_space.dtype).eps)
         self.misses = 0
         self._precalc = True
 
@@ -217,10 +223,10 @@ class MultipoleExpansion(Field3D):
             acc = torch.addcmul(a[k], acc, u)
         return acc
 
-    def evaluate(self, x, y, z, *, voltage=None):
+    def evaluate(self, x, y, z, *, voltage=None, k=None):
         p = self._plan()
         u = torch.addcmul(x * x, y, y)
-        s = dict(zip(p.names, self._horner(self._coeffs(z), u).unbind(0)))
+        s = dict(zip(p.names, self._horner(self._coeffs(z, k), u).unbind(0)))
         zero = torch.zeros_like(x)
 
         # cos/sin of m*theta times r^m, as real polynomials: no atan2, no complex dtype

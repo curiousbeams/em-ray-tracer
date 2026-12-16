@@ -16,7 +16,7 @@ import torch
 
 from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, ThinLens
 from em_ray_tracer.components.field_lenses import FieldLens, RoundFieldLens
-from em_ray_tracer.constants import DTYPE, ETA, lorentz_factor, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, relativistic_potential
 from em_ray_tracer.fields.sampled import FieldMap3D, _efield_to_potential_fft
 from em_ray_tracer.interpolation import b_spline
 from em_ray_tracer.solvers.params import IntegratorParams
@@ -29,7 +29,7 @@ HALF = 6 * SIGMA  # m, box half-width; the Gaussian is ~1e-8 of its peak there
 
 # --------------------------------------------------------------------------- helpers
 def make_axes(half, shape):
-    return [torch.linspace(-h, h, n, dtype=DTYPE) for h, n in zip(half, shape)]
+    return [torch.linspace(-h, h, n, dtype=get_default_dtype()) for h, n in zip(half, shape)]
 
 
 def grid_args(axes):
@@ -49,16 +49,16 @@ def gaussian(x, y, z, centre=(0.0, 0.0, 0.0)):
 def uniform_map(Bz=0.0, half=(5e-3, 5e-3, 2e-2), shape=(13, 13, 13)):
     axes = make_axes(half, shape)
     origin, spacing = grid_args(axes)
-    E = torch.zeros(*shape, 3, dtype=DTYPE)
-    B = torch.zeros(*shape, 3, dtype=DTYPE)
+    E = torch.zeros(*shape, 3, dtype=get_default_dtype())
+    B = torch.zeros(*shape, 3, dtype=get_default_dtype())
     B[..., 2] = Bz
     return E, B, origin, spacing
 
 
 def points(m=40, half=2 * SIGMA, seed=0):
-    gen = torch.Generator().manual_seed(seed)
-    p = (2 * torch.rand(m, 3, generator=gen, dtype=DTYPE) - 1) * half
-    return p.unbind(-1)
+    gen = torch.Generator().manual_seed(seed)  # drawn on the CPU: the same points on any device
+    p = (2 * torch.rand(m, 3, generator=gen, dtype=get_default_dtype(), device="cpu") - 1) * half
+    return p.to(torch.get_default_device()).unbind(-1)
 
 
 # Off-centre bump and a different size per axis, so swapped axes show up.
@@ -92,6 +92,7 @@ def poly_spline():
     return b_spline(axes, poly(*torch.meshgrid(*axes, indexing="ij")))
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize(
     "n, expected",
     [
@@ -113,15 +114,15 @@ def test_spline_reproduces_polynomial_and_derivatives(poly_spline, n, expected):
 
 def test_spline_rejects_int_derivative_and_outside_points(poly_spline):
     with pytest.raises(ValueError):
-        poly_spline(1, torch.zeros(3, dtype=DTYPE))
+        poly_spline(1, torch.zeros(3, dtype=get_default_dtype()))
     with pytest.raises(ValueError):
-        poly_spline(0, torch.tensor([2.0, 0.0, 0.0], dtype=DTYPE))
+        poly_spline(0, torch.tensor([2.0, 0.0, 0.0], dtype=get_default_dtype()))
 
 
 # --------------------------------------------------------------------------- FFT potential
 def test_fft_potential_sign_and_shape(gaussian_data):
     E, V, _, spacing = gaussian_data
-    phi = _efield_to_potential_fft(E, torch.tensor(spacing, dtype=DTYPE))
+    phi = _efield_to_potential_fft(E, torch.tensor(spacing, dtype=get_default_dtype()))
     assert phi.shape == V.shape
     # the constant offset is arbitrary here, so compare relative to a corner
     torch.testing.assert_close(phi - phi[0, 0, 0], V, rtol=0, atol=3e-2 * V0)
@@ -141,7 +142,7 @@ def test_missing_field_is_filled_with_zeros(missing):
 
 def test_numpy_input_with_one_field_missing():
     _, B, origin, spacing = uniform_map(Bz=0.1)
-    field = FieldMap3D(None, B.numpy(), origin, spacing)
+    field = FieldMap3D(None, B.cpu().numpy(), origin, spacing)
     assert field.E.shape == field.B.shape
 
 
@@ -156,7 +157,7 @@ def test_no_fields_or_mismatched_shapes_raise():
 def test_from_npz(tmp_path):
     E, B, origin, spacing = uniform_map(Bz=0.1)
     path = tmp_path / "map.npz"
-    np.savez(path, B=B.numpy(), origin=np.array(origin), spacing=np.array(spacing))
+    np.savez(path, B=B.cpu().numpy(), origin=np.array(origin), spacing=np.array(spacing))
     field = FieldMap3D.from_npz(str(path))
     torch.testing.assert_close(field.B, B)
     assert field.E.abs().max() == 0
@@ -171,6 +172,7 @@ def write_csv(path, header, xs, ys, zs, bz):
     np.savetxt(path, rows, delimiter=",", header=header, comments="")
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize(
     "header, columns",
     [
@@ -195,7 +197,7 @@ def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns)
     np.testing.assert_allclose(field.spacing, (0.5e-3, 0.5e-3, 0.5e-3), rtol=1e-9)
     np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, -4e-3), rtol=1e-9, atol=1e-15)
     expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
-    np.testing.assert_allclose(field.B[..., 2].numpy(), expected, rtol=1e-12)
+    np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12)
     assert field.B[..., :2].abs().max() == 0
 
 
@@ -214,7 +216,7 @@ def test_evaluate_shapes_and_values(gaussian_map):
 def test_potential_values(gaussian_map):
     x, y, z = points()
     # the last point is far from the bump, where Phi must be zero
-    far = torch.tensor([-0.9 * HALF], dtype=DTYPE)
+    far = torch.tensor([-0.9 * HALF], dtype=get_default_dtype())
     x, y, z = (torch.cat([c, far]) for c in (x, y, z))
     phi = gaussian_map.evaluate(x, y, z)[2]
     V, _ = gaussian(x, y, z, CENTRE)
@@ -222,7 +224,7 @@ def test_potential_values(gaussian_map):
 
 
 def test_potential_is_zero_in_field_free_region(gaussian_map):
-    corner = torch.tensor([-0.9 * HALF], dtype=DTYPE)
+    corner = torch.tensor([-0.9 * HALF], dtype=get_default_dtype())
     phi = gaussian_map.evaluate(corner, corner, corner)[2]
     assert float(phi.abs().max()) < 1e-2 * V0
 
@@ -257,6 +259,7 @@ def test_B_kwargs_is_optional():
     FieldLens.from_3D_samples(E, B, origin, spacing, z=0.0)
 
 
+@pytest.mark.float64
 def test_lens_evaluates_in_lab_z(gaussian_data):
     E, _, origin, spacing = gaussian_data
     lens = FieldLens.from_3D_samples(E, None, origin, spacing, z=0.05)
@@ -278,7 +281,7 @@ def make_lens(data, z=0.05, **spline):
 
 def rays_at_start(lens, state):
     return Rays.from_state(
-        torch.tensor(state, dtype=DTYPE), z=float(lens.z_start), voltage=VOLTAGE
+        torch.tensor(state, dtype=get_default_dtype()), z=float(lens.z_start), voltage=VOLTAGE
     )
 
 
@@ -305,7 +308,7 @@ def test_strict_extrapolation_survives_the_end_points():
         solver(1e-3).propagate(lens, rays_at_start(lens, STATE))
         with pytest.raises(ValueError, match="outside"):
             lens.field.evaluate(
-                *(torch.zeros(1, dtype=DTYPE),) * 2, lens.field.grid[2][-1:] + 1e-6
+                *(torch.zeros(1, dtype=get_default_dtype()),) * 2, lens.field.grid[2][-1:] + 1e-6
             )
 
 
@@ -321,6 +324,7 @@ def test_zero_field_gives_straight_lines():
     torch.testing.assert_close(out.yp, rays.yp)
 
 
+@pytest.mark.float64
 def test_uniform_Bz_gives_the_exact_helix():
     Bz, slope = 0.01, 0.05
     lens = make_lens(uniform_map(Bz=Bz), extrapolate="clamp")

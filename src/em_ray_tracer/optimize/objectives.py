@@ -92,7 +92,7 @@ class RayTarget(Objective):
 
     def loss(self, evaluation):
         rays = evaluation.rays(self.plane)
-        target = torch.as_tensor(self.target, dtype=rays.state.dtype)
+        target = torch.as_tensor(self.target, dtype=rays.state.dtype, device=rays.state.device)
         coords = rays.state[..., :1] if target.ndim == 0 else rays.state[..., [0, 2]]
         err = ((coords - target) ** 2).sum(-1)
         weight = rays.weight * rays.alive

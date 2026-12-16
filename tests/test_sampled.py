@@ -1,10 +1,11 @@
 """ """
 
 import numpy
+import pytest
 import torch
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields.sampled import SampledAxialField
 
 # --- General setup ---
@@ -31,7 +32,7 @@ def test_sampled_axial_from_file(tmp_path):
     path = tmp_path / "glaser_schiske.csv"
     numpy.savetxt(
         path,
-        torch.stack([z_space, B_sampled, E_sampled], dim=-1),
+        torch.stack([z_space, B_sampled, E_sampled], dim=-1).cpu(),
         delimiter=delimiter,
     )
 
@@ -45,9 +46,10 @@ def test_sampled_axial_from_file(tmp_path):
     # check match
     torch.testing.assert_close([lens_E.z_start, lens_E.z_end], [lens_B.z_start, lens_B.z_end])
     torch.testing.assert_close(axial.values[0], B_sampled)
-    torch.testing.assert_close(axial.z_samples, z_space.to(dtype=DTYPE))
+    torch.testing.assert_close(axial.z_samples, z_space.to(dtype=get_default_dtype()))
 
 
+@pytest.mark.float64
 def test_sampled_derivatives():
     n: int = 1
     z_test = torch.linspace(lens_B.z_start, lens_B.z_end, 300)
@@ -76,7 +78,7 @@ def test_sampled_lens_away_from_the_origin_traces_nonparaxially():
     from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays
     from em_ray_tracer.solvers.params import IntegratorParams
 
-    zs = torch.linspace(-0.2, 0.2, 2001, dtype=DTYPE)  # +-50a
+    zs = torch.linspace(-0.2, 0.2, 2001, dtype=get_default_dtype())  # +-50a
     b = lens_B.field.derivative(0, zs)["magnetic"].detach()
     sampled = RoundFieldLens.from_axial_samples(
         z_samples=zs, values=b.unsqueeze(0), kind_set=("magnetic",), z=0.3
@@ -89,4 +91,5 @@ def test_sampled_lens_away_from_the_origin_traces_nonparaxially():
         system = OpticalSystem.from_components(lens, Plane(z=0.6, name="out"))
         with torch.no_grad():
             finals.append(solver.trace(system, rays).final.state)
-    torch.testing.assert_close(finals[0], finals[1], rtol=1e-6, atol=1e-12)
+    rtol = 1e-6 if get_default_dtype() == torch.float64 else 1e-5
+    torch.testing.assert_close(finals[0], finals[1], rtol=rtol, atol=1e-12)

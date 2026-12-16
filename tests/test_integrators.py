@@ -2,9 +2,12 @@
 
 import math
 
+import pytest
 import torch
 
 from em_ray_tracer.solvers.integrators import rk4_step, velocity_verlet_step
+
+pytestmark = pytest.mark.float64  # float32 rounding hides the error ratios at these steps
 
 
 def harmonic_error(steps: int, method: str) -> float:

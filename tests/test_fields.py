@@ -7,10 +7,11 @@ import pytest
 import torch
 
 from em_ray_tracer import RoundFieldLens
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields import GlaserField, SchiskeField
 
 B0, K, A, volt = 0.01, 0.6, 0.0075, 3000
-Z = torch.linspace(-0.05, 0.05, 41, dtype=torch.float64)
+Z = torch.linspace(-0.05, 0.05, 41, dtype=get_default_dtype())
 
 
 def autograd_derivative(profile, n, z):
@@ -21,6 +22,7 @@ def autograd_derivative(profile, n, z):
     return torch.func.vmap(f)(z)
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize("n", range(8))
 @pytest.mark.parametrize(
     "field, profile",

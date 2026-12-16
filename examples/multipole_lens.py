@@ -34,7 +34,7 @@ from em_ray_tracer import (
     Plane,
     Rays,
 )
-from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.solvers.params import IntegratorParams
 
 VOLTAGE = 1e4
@@ -61,9 +61,9 @@ def trace(component, rays, record=False):
 
 
 def parallel_rays(points) -> Rays:
-    state = torch.zeros(len(points), 4, dtype=DTYPE)
-    state[:, 0] = torch.tensor([p.real for p in points], dtype=DTYPE)
-    state[:, 2] = torch.tensor([p.imag for p in points], dtype=DTYPE)
+    state = torch.zeros(len(points), 4, dtype=get_default_dtype())
+    state[:, 0] = torch.tensor([p.real for p in points], dtype=get_default_dtype())
+    state[:, 2] = torch.tensor([p.imag for p in points], dtype=get_default_dtype())
     return Rays.from_state(state, z=0.0, voltage=VOLTAGE)
 
 
@@ -121,7 +121,7 @@ def main(output=None):
     )
 
     # --- separate panel: a_2(z) of the field lens and the position of the thin quadrupole
-    z_lab = torch.linspace(0.0, Z_OUT, 2000, dtype=DTYPE)
+    z_lab = torch.linspace(0.0, Z_OUT, 2000, dtype=get_default_dtype())
     with torch.no_grad():  # the lens's own profile: zero outside +-HALF, tapered towards it
         a2 = quad.axial_derivative(2, 0, z_lab)["magnetic"][0]
     prof.axvspan((ZC - HALF) * 1e3, (ZC + HALF) * 1e3, color=FIELD, alpha=0.08, lw=0)

@@ -28,6 +28,8 @@ from em_ray_tracer.interpolation import (
     b_spline_make_knots_interp,
 )
 
+pytestmark = pytest.mark.float64  # a float64 cross-check against scipy
+
 DT = torch.float64
 
 
@@ -75,7 +77,7 @@ GRIDS = {"uniform": uniform_grid, "nonuniform": nonuniform_grid}
 @pytest.mark.parametrize("grid", GRIDS)
 def test_interp_knots_match_scipy_not_a_knot(p, grid):
     z = GRIDS[grid](60)
-    ours = b_spline_make_knots_interp(tt(z), p).numpy()
+    ours = b_spline_make_knots_interp(tt(z), p).cpu().numpy()
     theirs = make_interp_spline(z, f_signal(z), k=p).t  # default bc_type: not-a-knot
     np.testing.assert_allclose(ours, theirs, atol=1e-14)
 
@@ -89,7 +91,7 @@ def test_all_derivatives_uniform_grid_strict(p):
     ref = make_interp_spline(z, y, k=p)
     x = eval_points(z)
     for n in range(p + 1):
-        assert_close(ours(n, tt(x)).numpy(), ref(x, nu=n), rtol=1e-6)
+        assert_close(ours(n, tt(x)).cpu().numpy(), ref(x, nu=n), rtol=1e-6)
 
 
 @pytest.mark.parametrize("p", [3, 5])
@@ -97,7 +99,7 @@ def test_interpolation_reproduces_samples(p):
     z = nonuniform_grid(80)
     y = f_signal(z)
     ours = b_spline(tt(z), tt(y), order=p, interpolate=True)
-    assert_close(ours(0, tt(z)).numpy(), y, scale=np.abs(y).max(), rtol=1e-10)
+    assert_close(ours(0, tt(z)).cpu().numpy(), y, scale=np.abs(y).max(), rtol=1e-10)
 
 
 def test_interpolation_accuracy_vs_analytic_derivative():
@@ -107,7 +109,7 @@ def test_interpolation_accuracy_vs_analytic_derivative():
     x = np.linspace(-0.8, 0.8, 100)  # stay off the boundaries
     h = 1e-5
     fd = (f_signal(x + h) - f_signal(x - h)) / (2 * h)
-    np.testing.assert_allclose(ours(1, tt(x)).numpy(), fd, atol=1e-5)
+    np.testing.assert_allclose(ours(1, tt(x)).cpu().numpy(), fd, atol=1e-5)
 
 
 # ---------- regression (lam = 0) ----------
@@ -120,13 +122,13 @@ def test_regression_matches_scipy_lsq(p, window, grid):
 
     ours = b_spline(tt(z), tt(y), order=p, window_size=window, lam=0.0)
     # same knots, independent solver (QR instead of normal equations)
-    t = b_spline_make_knots(tt(z), p, max(1, len(z) // window)).numpy()
+    t = b_spline_make_knots(tt(z), p, max(1, len(z) // window)).cpu().numpy()
     ref = make_lsq_spline(z, y, t, k=p)
 
-    np.testing.assert_allclose(ours.coeff.squeeze(-1).numpy(), ref.c, rtol=0, atol=1e-7)
+    np.testing.assert_allclose(ours.coeff.squeeze(-1).cpu().numpy(), ref.c, rtol=0, atol=1e-7)
     x = eval_points(z)
     for n in range(p + 1):
-        assert_close(ours(n, tt(x)).numpy(), ref(x, nu=n), rtol=1e-6)
+        assert_close(ours(n, tt(x)).cpu().numpy(), ref(x, nu=n), rtol=1e-6)
 
 
 # ---------- smoothing (lam > 0) ----------
@@ -139,16 +141,16 @@ def test_pspline_smoothing_matches_reference(q):
 
     ours = b_spline(tt(z), tt(y), order=p, window_size=window, lam=lam, penalty_order=q)
 
-    t = b_spline_make_knots(tt(z), p, len(z) // window).numpy()
+    t = b_spline_make_knots(tt(z), p, len(z) // window).cpu().numpy()
     B = BSpline.design_matrix(z, t, p).toarray()
     D = np.diff(np.eye(B.shape[1]), n=q, axis=0)
     c = np.linalg.solve(B.T @ B + lam * D.T @ D, B.T @ y)
     ref = BSpline(t, c, p)
 
-    np.testing.assert_allclose(ours.coeff.squeeze(-1).numpy(), c, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(ours.coeff.squeeze(-1).cpu().numpy(), c, rtol=0, atol=1e-9)
     x = eval_points(z)
     for n in range(p + 1):
-        assert_close(ours(n, tt(x)).numpy(), ref(x, nu=n), rtol=1e-8)
+        assert_close(ours(n, tt(x)).cpu().numpy(), ref(x, nu=n), rtol=1e-8)
 
 
 def test_smoothing_reduces_noise():
@@ -158,7 +160,7 @@ def test_smoothing_reduces_noise():
     y = clean + 1e-2 * rng.standard_normal(len(z))
 
     def err(s):
-        return np.sqrt(np.mean((s(0, tt(z)).numpy() - clean) ** 2))
+        return np.sqrt(np.mean((s(0, tt(z)).cpu().numpy() - clean) ** 2))
 
     rough = err(b_spline(tt(z), tt(y), order=5, window_size=10, lam=0.0))
     best = min(
@@ -188,7 +190,7 @@ def test_multichannel_matches_scipy_per_channel():
     ref = make_interp_spline(z, y, k=5)  # scipy handles trailing axes
     x = eval_points(z, m=50)
     for n in range(4):
-        out = ours(n, tt(x)).numpy()
+        out = ours(n, tt(x)).cpu().numpy()
         assert out.shape == (len(x), 3)
         assert_close(out, ref(x, nu=n), rtol=1e-7)
 
@@ -227,7 +229,7 @@ def test_clamp_equals_boundary_value():
     z = uniform_grid(50)
     spl = b_spline(tt(z), tt(f_signal(z)), order=3, interpolate=True, extrapolate="clamp")
     ref = make_interp_spline(z, f_signal(z), k=3)
-    out = spl(0, tt([-2.0, 2.0])).numpy()
+    out = spl(0, tt([-2.0, 2.0])).cpu().numpy()
     np.testing.assert_allclose(out, ref([z[0], z[-1]]), atol=1e-12)
 
 
@@ -262,7 +264,7 @@ def test_2d_interpolation_matches_rect_bivariate_spline(p):
 
     for dx, dy in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2), (2, 1)]:
         expected = ref.ev(px, py, dx=dx, dy=dy)
-        assert_close(ours((dx, dy), pts).numpy(), expected, rtol=1e-6)
+        assert_close(ours((dx, dy), pts).cpu().numpy(), expected, rtol=1e-6)
 
 
 def test_2d_multichannel_shape_and_values():
@@ -275,4 +277,8 @@ def test_2d_multichannel_shape_and_values():
     assert out.shape == (2, 2)
     for c in range(2):
         ref = RectBivariateSpline(zx, zy, F[..., c], kx=3, ky=3, s=0)
-        assert_close(out[:, c].numpy(), ref.ev(pts[:, 0].numpy(), pts[:, 1].numpy()), rtol=1e-8)
+        assert_close(
+            out[:, c].cpu().numpy(),
+            ref.ev(pts[:, 0].cpu().numpy(), pts[:, 1].cpu().numpy()),
+            rtol=1e-8,
+        )

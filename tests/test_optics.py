@@ -21,14 +21,14 @@ from em_ray_tracer import (
     TransferMatrixSolver,
 )
 from em_ray_tracer.components.thin import dispersion_coefficient
-from em_ray_tracer.constants import lorentz_factor
+from em_ray_tracer.constants import get_default_cdtype, get_default_dtype, lorentz_factor
 from em_ray_tracer.transfer_map import drift_map, thin_lens_map
 
 torch.manual_seed(0)
 
 
 def random_rays(n=20, scale=1e-3):
-    return Rays.from_state(torch.randn(n, 4, dtype=torch.float64) * scale)
+    return Rays.from_state(torch.randn(n, 4, dtype=get_default_dtype()) * scale)
 
 
 def test_drift_lens_drift_is_the_matrix_product():
@@ -42,8 +42,8 @@ def test_thin_lens_imaging_equation():
     # u = 3, f = 2  ->  v = 6, M = -v/u = -2
     system = OpticalSystem.from_components(ThinLens.from_focal_length(2.0, z=3.0))
     z_image, magnification = system.gaussian_image(0.0)
-    torch.testing.assert_close(z_image, torch.tensor(9.0, dtype=torch.float64))
-    torch.testing.assert_close(magnification, torch.tensor(-2.0 + 0j, dtype=torch.complex128))
+    torch.testing.assert_close(z_image, torch.tensor(9.0, dtype=get_default_dtype()))
+    torch.testing.assert_close(magnification, torch.tensor(-2.0 + 0j, dtype=get_default_cdtype()))
 
     # and the traced rays from one object point meet at that image point
     rays = Rays.from_cone(semiangle=1e-2, origin=(1e-4, -2e-4))
@@ -92,12 +92,12 @@ def test_double_deflector_pivots_on_the_specimen_plane():
     tilt = (3e-3, -1e-3)
     dd = DoubleDeflector(tilt, z=0.0, z_2=0.05, pivot=0.2)
     system = OpticalSystem.from_components(dd, Plane(z=0.2, name="specimen"))
-    axial = Rays.from_state(torch.zeros(1, 4, dtype=torch.float64))
+    axial = Rays.from_state(torch.zeros(1, 4, dtype=get_default_dtype()))
     at_specimen = TransferMatrixSolver().trace(system, axial).planes["specimen"]
-    torch.testing.assert_close(at_specimen.x, torch.zeros(1, dtype=torch.float64))
-    torch.testing.assert_close(at_specimen.y, torch.zeros(1, dtype=torch.float64))
-    torch.testing.assert_close(at_specimen.xp, torch.tensor([tilt[0]], dtype=torch.float64))
-    torch.testing.assert_close(at_specimen.yp, torch.tensor([tilt[1]], dtype=torch.float64))
+    torch.testing.assert_close(at_specimen.x, torch.zeros(1, dtype=get_default_dtype()))
+    torch.testing.assert_close(at_specimen.y, torch.zeros(1, dtype=get_default_dtype()))
+    torch.testing.assert_close(at_specimen.xp, torch.tensor([tilt[0]], dtype=get_default_dtype()))
+    torch.testing.assert_close(at_specimen.yp, torch.tensor([tilt[1]], dtype=get_default_dtype()))
 
 
 def test_double_deflector_excitations_roundtrip():
@@ -113,7 +113,7 @@ def test_learning_tilt_keeps_the_pivot():
     # steer the beam onto a target slope; the position at the pivot must stay fixed throughout
     dd = DoubleDeflector((0.0, 0.0), z=0.0, z_2=0.05, pivot=0.2).learn("tilt")
     system = OpticalSystem.from_components(dd, Plane(z=0.2, name="specimen"))
-    axial = Rays.from_state(torch.zeros(1, 4, dtype=torch.float64))
+    axial = Rays.from_state(torch.zeros(1, 4, dtype=get_default_dtype()))
     optimizer = torch.optim.Adam([dd.tilt], lr=1e-4)
     for _ in range(20):
         optimizer.zero_grad()
@@ -121,7 +121,7 @@ def test_learning_tilt_keeps_the_pivot():
         loss = ((out.xp - 2e-3) ** 2).sum()
         loss.backward()
         optimizer.step()
-        assert out.x.abs().item() < 1e-18
+        assert out.x.abs().item() < 1e-2 * torch.finfo(get_default_dtype()).eps
     assert dd.tilt[0].item() > 1e-3
 
 
@@ -148,7 +148,7 @@ def test_deflector_dispersion(kind):
     assert dispersion_coefficient(kind, voltage) == pytest.approx(expected_k)
 
     rays = Rays.from_state(
-        torch.tensor([[0, 0, 0, 0, delta]], dtype=torch.float64), voltage=voltage
+        torch.tensor([[0, 0, 0, 0, delta]], dtype=get_default_dtype()), voltage=voltage
     )
     out = (
         OpticalSystem([Deflector((alpha, 0.0), z=0.0, kind=kind)])
@@ -156,7 +156,7 @@ def test_deflector_dispersion(kind):
         .apply(rays.state)
     )
     torch.testing.assert_close(
-        out[0, 1], torch.tensor(alpha * (1 + expected_k * delta), dtype=torch.float64)
+        out[0, 1], torch.tensor(alpha * (1 + expected_k * delta), dtype=get_default_dtype())
     )
     # non-relativistic limits: 1/2 for magnetic, 1 for electrostatic
     assert dispersion_coefficient(kind, 1.0) == pytest.approx(
@@ -177,11 +177,13 @@ def test_aperture_clears_alive_but_keeps_shape():
 def test_biprism_deflects_toward_the_wire_and_has_no_map():
     system = OpticalSystem.from_components(Biprism(deflection=1e-3, z=0.0, wire_radius=1e-6))
     rays = Rays.from_state(
-        torch.tensor([[-1e-4, 0, 0, 0], [0.0, 0, 0, 0], [1e-4, 0, 0, 0]], dtype=torch.float64)
+        torch.tensor(
+            [[-1e-4, 0, 0, 0], [0.0, 0, 0, 0], [1e-4, 0, 0, 0]], dtype=get_default_dtype()
+        )
     )
     trace = TransferMatrixSolver().trace(system, rays)
     torch.testing.assert_close(
-        trace.final.xp, torch.tensor([1e-3, 0.0, -1e-3], dtype=torch.float64)
+        trace.final.xp, torch.tensor([1e-3, 0.0, -1e-3], dtype=get_default_dtype())
     )
     assert trace.final.alive.tolist() == [True, False, True]
     assert trace.transfer_map is None
@@ -192,15 +194,15 @@ def test_magnetic_lens_rotation_rotates_the_image():
     theta = 0.3
     system = OpticalSystem.from_components(ThinLens.from_focal_length(1.0, z=2.0, rotation=theta))
     z_image, magnification = system.gaussian_image(0.0)
-    torch.testing.assert_close(z_image, torch.tensor(4.0, dtype=torch.float64))
+    torch.testing.assert_close(z_image, torch.tensor(4.0, dtype=get_default_dtype()))
     expected_m = -complex(math.cos(theta), math.sin(theta))
-    torch.testing.assert_close(magnification, torch.tensor(expected_m, dtype=torch.complex128))
+    torch.testing.assert_close(magnification, torch.tensor(expected_m, dtype=get_default_cdtype()))
 
     rays = Rays.from_cone(1e-2, origin=(1e-4, 0.0))
     out = TransferMatrixSolver().trace(system, rays, z_end=z_image).final
     torch.testing.assert_close(out.w, torch.full_like(out.w, expected_m * 1e-4))
     focal = system.focal_length()
-    torch.testing.assert_close(focal.abs(), torch.tensor(1.0, dtype=torch.float64))
+    torch.testing.assert_close(focal.abs(), torch.tensor(1.0, dtype=get_default_dtype()))
 
 
 def test_ode_solver_matches_transfer_matrix_on_thin_elements():
@@ -218,13 +220,13 @@ def test_transfer_map_compose_and_affine_roundtrip():
     a = TransferMap(thin_lens_map(0.2).matrix @ drift_map(1.0).matrix)
     b = TransferMap.from_affine(a.linear, a.offset)
     torch.testing.assert_close(a.matrix, b.matrix)
-    assert a.entry("x", "x'") == pytest.approx(1.0)
+    assert a.entry("x", "x'").item() == pytest.approx(1.0)
 
 
 def test_soft_aperture_transmission_profile():
     R, w = 1e-3, 1e-4
     aperture = Aperture(radius=R, z=0.0, edge_width=w)
-    x = torch.tensor([0.0, R - w, R, R + w], dtype=torch.float64)
+    x = torch.tensor([0.0, R - w, R, R + w], dtype=get_default_dtype())
     rays = Rays.from_state(torch.stack([x, *[torch.zeros_like(x)] * 3], dim=-1))
     out = aperture.apply(rays)
     assert out.weight[:2].tolist() == [1.0, 1.0]

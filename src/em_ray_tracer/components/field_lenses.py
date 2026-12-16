@@ -22,7 +22,6 @@ from typing import Callable, Literal, Self
 import torch
 
 from em_ray_tracer.components.base import ComponentBase
-from em_ray_tracer.constants import DTYPE
 from em_ray_tracer.fields.analytic import (
     AxialAnalytical,
     GlaserField,
@@ -218,7 +217,7 @@ class RoundFieldLens(FieldComponent):
         """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
         the profile), tapered at the ends. The field's own coordinate is measured from the lens
         centre."""
-        zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
+        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
         half = float(self.field.half_extent)
         width = self.taper * half
         if bool((zeta.detach().abs() <= half - width).all()):
@@ -300,7 +299,7 @@ class MultipoleFieldLens(FieldComponent):
         would add a field phi_b w' of order B0 a / (taper width). So for magnetic m = 0 the window
         multiplies B = phi_b', as ``RoundFieldLens`` does; the potential itself (n = 0) is never
         used for the magnetic force and is returned as it is."""
-        zeta = torch.as_tensor(z, dtype=DTYPE) - self.z
+        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
         half = float(self.field.half_extent)
         width = self.taper * half
         if bool((zeta.detach().abs() <= half - width).all()):
@@ -398,7 +397,10 @@ class FieldLens(FieldComponent):
         y: torch.Tensor | float,
         z: torch.Tensor | float,
         voltage: float = 0,
+        k: int | None = None,
     ) -> dict:
+        """The map's E, B and potential at (x, y, z). ``k``, the integrator's grid index, is
+        ignored: a map is interpolated where it is, with no table to look up."""
         return self.field.evaluate(x, y, z - self.z, voltage=voltage)
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:

@@ -18,7 +18,7 @@ from typing import Self
 
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.rays import DELTA, MAP_DIM, STATE_DIM, STATE_NAMES, XP, YP, X, Y
 
 ONE = STATE_DIM  # index of the homogeneous coordinate
@@ -44,8 +44,8 @@ class TransferMap:
         self.higher = tuple(higher)
 
     @classmethod
-    def identity(cls, dtype: torch.dtype = DTYPE, device=None) -> Self:
-        return cls(torch.eye(MAP_DIM, dtype=dtype, device=device))
+    def identity(cls, dtype: torch.dtype | None = None, device=None) -> Self:
+        return cls(torch.eye(MAP_DIM, dtype=dtype or get_default_dtype(), device=device))
 
     @classmethod
     def from_affine(cls, linear: torch.Tensor, offset: torch.Tensor) -> Self:
@@ -106,8 +106,8 @@ class TransferMap:
 def _ref(*values) -> tuple[torch.dtype, torch.device | None]:
     for v in values:
         if isinstance(v, torch.Tensor):
-            return (v.dtype if v.is_floating_point() else DTYPE), v.device
-    return DTYPE, None
+            return (v.dtype if v.is_floating_point() else get_default_dtype()), v.device
+    return get_default_dtype(), None
 
 
 def _scalar(v, dtype, device) -> torch.Tensor:

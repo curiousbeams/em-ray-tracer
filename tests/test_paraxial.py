@@ -10,9 +10,9 @@ import torch
 
 from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, RoundFieldLens
 from em_ray_tracer.constants import (
-    DTYPE,
     ETA,
     REST_ENERGY_EV,
+    get_default_dtype,
     lorentz_factor,
     relativistic_potential,
 )
@@ -24,7 +24,7 @@ def trace_through(lens, state, voltage):
     """The rays at the end of the lens's span, traced from its start."""
     system = OpticalSystem.from_components(lens, Plane(z=float(lens.z_end), name="out"))
     rays = Rays.from_state(
-        torch.tensor(state, dtype=DTYPE), z=float(lens.z_start), voltage=voltage
+        torch.tensor(state, dtype=get_default_dtype()), z=float(lens.z_start), voltage=voltage
     )
     return ODESolver.paraxial().trace(system, rays).planes["out"]
 
@@ -46,7 +46,7 @@ def test_weak_schiske_lens_power():
     # because the span ends where the field has not quite vanished.
     lens = RoundFieldLens.schiske(k=0.1, a=A, voltage=volt, z=0.0)
     out = trace_through(lens, [[1e-3, 0, 0, 0]], volt)
-    z = torch.linspace(float(lens.z_start), float(lens.z_end), 200_001, dtype=DTYPE)
+    z = torch.linspace(float(lens.z_start), float(lens.z_end), 200_001, dtype=get_default_dtype())
     with torch.no_grad():
         phi = volt + lens.axial_derivative(0, z)["electrostatic"]
         dphi = lens.axial_derivative(1, z)["electrostatic"]
@@ -56,6 +56,7 @@ def test_weak_schiske_lens_power():
     assert -out.xp[0].item() / 1e-3 == pytest.approx(expected.item(), rel=2e-3)
 
 
+@pytest.mark.float64
 def test_magnetic_rotation_follows_larmor_angle():
     # The closed-form test compares |w| only, so it can't see the sense of the rotation. A ray
     # in a meridional plane of the rotating frame (w' = i theta' w at the start) ends at the

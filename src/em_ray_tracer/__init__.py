@@ -9,6 +9,10 @@ Three swappable parts:
 ``RayTracer`` ties them together and optimizes the system's learnable parameters.
 """
 
+from em_ray_tracer.constants import (
+    get_default_dtype as get_default_dtype,
+    set_default_dtype as set_default_dtype,
+)
 from em_ray_tracer.rays import Rays as Rays
 from em_ray_tracer.transfer_map import TransferMap as TransferMap
 from em_ray_tracer.components import (

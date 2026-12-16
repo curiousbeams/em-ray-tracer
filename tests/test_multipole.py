@@ -14,7 +14,7 @@ Conventions under test
 import pytest
 import torch
 
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields.analytic import MultipoleAnalytical
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion  # adjust import path
 
@@ -51,13 +51,14 @@ def dn(f, n):
 
 
 def pts(n=4, scale=0.1):
-    g = torch.Generator().manual_seed(0)
-    x = (torch.rand(n, generator=g, dtype=DTYPE) - 0.5) * 2 * scale
-    y = (torch.rand(n, generator=g, dtype=DTYPE) - 0.5) * 2 * scale
-    return x, y
+    g = torch.Generator().manual_seed(0)  # drawn on the CPU, so every device sees the same points
+    kw = {"generator": g, "dtype": get_default_dtype(), "device": "cpu"}
+    x = (torch.rand(n, **kw) - 0.5) * 2 * scale
+    y = (torch.rand(n, **kw) - 0.5) * 2 * scale
+    return x.to(torch.get_default_device()), y.to(torch.get_default_device())
 
 
-Z = torch.tensor(0.3, dtype=DTYPE)
+Z = torch.tensor(0.3, dtype=get_default_dtype())
 
 
 def make(profiles, kind="electrostatic", order=3, longitudinal_order=None):
@@ -75,7 +76,7 @@ def field(exp, kind, x, y, z=Z):
 @pytest.mark.parametrize("n", [0, 1, 2, 3, 4, 5])
 def test_derivative_matches_autograd(n):
     mp = MultipoleAnalytical({2: gauss}, fieldkind="electrostatic", half_extent=10.0)
-    z = torch.linspace(-1, 1, 7, dtype=DTYPE)
+    z = torch.linspace(-1, 1, 7, dtype=get_default_dtype())
     a, b = mp.derivative(2, n, z)["electrostatic"]
     torch.testing.assert_close(a, dn(gauss, n)(z))
     torch.testing.assert_close(b, torch.zeros_like(z))  # no skew profile given
@@ -84,12 +85,12 @@ def test_derivative_matches_autograd(n):
 def test_derivative_higher_n_terminates():
     """Regression: the derivative chain used to loop forever for n >= 1 with one harmonic."""
     mp = MultipoleAnalytical({0: lorentz}, fieldkind="electrostatic", half_extent=10.0)
-    mp.derivative(0, 6, torch.zeros(3, dtype=DTYPE))
+    mp.derivative(0, 6, torch.zeros(3, dtype=get_default_dtype()))
 
 
 def test_derivative_skew_and_absent_harmonic():
     mp = MultipoleAnalytical({2: (gauss, lorentz)}, fieldkind="magnetic", half_extent=10.0)
-    z = torch.linspace(-1, 1, 5, dtype=DTYPE)
+    z = torch.linspace(-1, 1, 5, dtype=get_default_dtype())
     a, b = mp.derivative(2, 1, z)["magnetic"]
     torch.testing.assert_close(a, dn(gauss, 1)(z))
     torch.testing.assert_close(b, dn(lorentz, 1)(z))
@@ -104,13 +105,14 @@ def test_two_fieldkinds_split_correctly():
         fieldkind=("electrostatic", "magnetic"),
         half_extent=10.0,
     )
-    z = torch.linspace(-1, 1, 5, dtype=DTYPE)
+    z = torch.linspace(-1, 1, 5, dtype=get_default_dtype())
     d = mp.derivative(0, 2, z)
     torch.testing.assert_close(d["electrostatic"][0], dn(lorentz, 2)(z))
     torch.testing.assert_close(d["magnetic"][0], dn(gauss, 2)(z))
 
 
 # ------------------------------------------------------------------ round (m = 0) closed form
+@pytest.mark.float64
 @pytest.mark.parametrize("longitudinal", [3, 4])
 @pytest.mark.parametrize("kind", KINDS)
 def test_round_matches_laplace_series(kind, longitudinal):
@@ -190,6 +192,7 @@ def test_paraxial_skew_quadrupole():
     torch.testing.assert_close(B[..., 1], 2 * g * x)
 
 
+@pytest.mark.float64
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("m", [1, 2, 3, 4])
 def test_skew_is_rotated_normal(kind, m):
@@ -216,7 +219,7 @@ def test_skew_is_rotated_normal(kind, m):
 
 def test_quadrupole_has_no_axis_field():
     """On axis only m = 0 survives: a pure m >= 1 field must vanish at x = y = 0."""
-    x = torch.zeros(3, dtype=DTYPE)
+    x = torch.zeros(3, dtype=get_default_dtype())
     for m in (1, 2, 3):
         B = field(make({m: gauss}, "magnetic", order=5), "magnetic", x, x)
         if m == 1:
@@ -225,6 +228,7 @@ def test_quadrupole_has_no_axis_field():
 
 
 # ------------------------------------------------------------------ structure of the sum
+@pytest.mark.float64
 @pytest.mark.parametrize("kind", KINDS)
 def test_superposition_of_harmonics(kind):
     x, y = pts()
@@ -279,9 +283,9 @@ def test_E_is_minus_grad_of_potential():
 # ------------------------------------------------------------------ Maxwell consistency
 def _laplacian_residual(order):
     exp = make({0: lorentz, 2: gauss, 3: (bump, lorentz)}, "electrostatic", order=order)
-    x = torch.tensor([0.08], dtype=DTYPE, requires_grad=True)
-    y = torch.tensor([-0.05], dtype=DTYPE, requires_grad=True)
-    z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
+    x = torch.tensor([0.08], dtype=get_default_dtype(), requires_grad=True)
+    y = torch.tensor([-0.05], dtype=get_default_dtype(), requires_grad=True)
+    z = torch.tensor(0.3, dtype=get_default_dtype(), requires_grad=True)
     _, _, p = exp.evaluate(x, y, z, voltage=0.0)
     grads = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
     lap = sum(
@@ -306,9 +310,9 @@ def test_round_divergence_unpaired_term():
 
     def resid(r):
         exp = make({0: lorentz}, "electrostatic", order=3, longitudinal_order=4)
-        x = torch.tensor([r], dtype=DTYPE, requires_grad=True)
-        y = torch.zeros(1, dtype=DTYPE, requires_grad=True)
-        z = torch.tensor(0.3, dtype=DTYPE, requires_grad=True)
+        x = torch.tensor([r], dtype=get_default_dtype(), requires_grad=True)
+        y = torch.zeros(1, dtype=get_default_dtype(), requires_grad=True)
+        z = torch.tensor(0.3, dtype=get_default_dtype(), requires_grad=True)
         _, _, p = exp.evaluate(x, y, z, voltage=0.0)
         gs = torch.autograd.grad(p.sum(), (x, y, z), create_graph=True)
         return (
@@ -335,7 +339,7 @@ def test_pre_calc_matches_direct(kind):
     cached.pre_calc(z0, z1, n_steps)
     x, y = pts()
     for k in range(2 * n_steps + 1):
-        z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=DTYPE)
+        z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=get_default_dtype())
         torch.testing.assert_close(
             field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13
         )
@@ -363,7 +367,9 @@ def _trace_to(lens, state, z_out=0.1, order=3):
 
     solver = ODESolver.nonparaxial(order, IntegratorParams.RK4(dz=2e-5))
     system = OpticalSystem.from_components(lens, Plane(z=z_out, name="out"))
-    rays = Rays.from_state(torch.tensor(state, dtype=DTYPE), z=0.0, voltage=TRACE_VOLTAGE)
+    rays = Rays.from_state(
+        torch.tensor(state, dtype=get_default_dtype()), z=0.0, voltage=TRACE_VOLTAGE
+    )
     with torch.no_grad():
         return solver.trace(system, rays).planes["out"]
 
@@ -407,6 +413,7 @@ def test_magnetic_quadrupole_lens_kicks_like_a_thin_multipole():
         assert abs(k.real) < 1e-3 * expected  # second-order remainder only
 
 
+@pytest.mark.float64
 def test_round_magnetic_multipole_lens_traces_like_the_glaser_lens():
     """A Glaser field given as its m = 0 scalar potential, B0 a atan(z/a). That potential is
     +-B0 a pi/2 at the ends, so the taper must act on B = phi_b' (as for the round lens), not on

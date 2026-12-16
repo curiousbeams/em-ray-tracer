@@ -57,7 +57,7 @@ from hexapole_corrector import (
 )
 
 from em_ray_tracer import OpticalSystem, Plane, Rays
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 
 FACTORS = (0.5, 1.0, 1.5)  # K sweep, in units of the design strength K*
 
@@ -85,7 +85,7 @@ def geometry(B0, probe_z, eps=1e-5):
     planes = [Plane(z=H1_Z, name="h1"), Plane(z=H2_Z, name="h2"), Plane(z=probe_z, name="probe")]
     system = OpticalSystem.from_components(*lenses(B0), *planes)
     state = torch.tensor(
-        [[0, eps, 0, 0], [eps, 0, 0, 0]], dtype=DTYPE
+        [[0, eps, 0, 0], [eps, 0, 0, 0]], dtype=get_default_dtype()
     )  # (w, omega) = (0, eps), (eps, 0)
     rays = Rays.from_state(state, voltage=VOLTAGE)
     with torch.no_grad():

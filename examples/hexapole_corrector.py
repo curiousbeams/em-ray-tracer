@@ -54,7 +54,7 @@ from em_ray_tracer import AberrationBasis, OpticalSystem, Plane, Rays, RayTracer
 from em_ray_tracer.aberrations.coefficients import AberrationCoefficients
 from em_ray_tracer.components.field_lenses import MultipoleFieldLens
 from em_ray_tracer.components.thin import Multipole
-from em_ray_tracer.constants import DTYPE, ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.rays import X
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.params import IntegratorParams
@@ -108,11 +108,13 @@ def radial(B0, z0, z1, r0, rp0, n=12000):
     """RK4 of r'' = -(Q B^2 / 4) r from z0 to z1, batched over any tensor entry of B0. The
     profiles are tabulated once on the half-step grid."""
     h = (z1 - z0) / n
-    grid = z0 + (h / 2) * torch.arange(2 * n + 1, dtype=DTYPE)
+    grid = z0 + (h / 2) * torch.arange(2 * n + 1, dtype=get_default_dtype())
     unit = unit_profiles(grid)
     b = sum(B0[name] * unit[name].unsqueeze(-1) for name in LENSES)  # (2n + 1, batch)
     accel = -(Q * b * b / 4)
-    batch = next((v for v in B0.values() if torch.is_tensor(v)), torch.zeros(1, dtype=DTYPE))
+    batch = next(
+        (v for v in B0.values() if torch.is_tensor(v)), torch.zeros(1, dtype=get_default_dtype())
+    )
     r = torch.full_like(batch, r0)
     rp = torch.full_like(batch, rp0)
     for i in range(n):
@@ -129,7 +131,7 @@ def radial(B0, z0, z1, r0, rp0, n=12000):
 def first_root(f, lo, hi, rounds=4, batch=40):
     """The first sign change of f over [lo, hi], refined by batched grids (f takes a tensor)."""
     for _ in range(rounds):
-        grid = torch.linspace(lo, hi, batch, dtype=DTYPE)
+        grid = torch.linspace(lo, hi, batch, dtype=get_default_dtype())
         v = f(grid)
         k = int(torch.nonzero(torch.sign(v) != torch.sign(v[0]))[0])
         lo, hi = float(grid[k - 1]), float(grid[k])
@@ -197,7 +199,9 @@ def hexapole_slices(K, centre, length, name, n=SLICES):
     """The hexapole of ``hexapole_field`` as n thin kicks at the midpoints of n equal steps
     across its extent, weighted by its tapered profile so that they add up to K."""
     field = hexapole_field(K, centre, length, name)
-    edges = torch.linspace(float(field.z_start), float(field.z_end), n + 1, dtype=DTYPE)
+    edges = torch.linspace(
+        float(field.z_start), float(field.z_end), n + 1, dtype=get_default_dtype()
+    )
     mids = 0.5 * (edges[1:] + edges[:-1])
     with torch.no_grad():
         a, b = field.axial_derivative(ORDER_HEXAPOLE, 0, mids)["magnetic"]
@@ -247,7 +251,9 @@ def references(B0, probe_z):
     """Image rotation and slope scale at each plane, from one paraxial ray: arg and modulus of
     omega_plane / omega_source. The rotation is the full angle (inversion included), so a
     positive Cs fits as a positive C30."""
-    one = Rays.from_state(torch.tensor([[0, 1e-5, 0, 0]], dtype=DTYPE), voltage=VOLTAGE)
+    one = Rays.from_state(
+        torch.tensor([[0, 1e-5, 0, 0]], dtype=get_default_dtype()), voltage=VOLTAGE
+    )
     with torch.no_grad():
         trace = PARAXIAL.trace(column(B0, probe_z=probe_z), one, z_end=Z_END)
     out = {}
@@ -269,7 +275,10 @@ def fit(system, ref, probe_z, rays=FIT_RAYS):
     for plane in ("crossover", "probe"):
         rotation, scale, _ = ref[plane]
         c = AberrationCoefficients.from_rays(
-            BASIS, trace.initial, trace.planes[plane], rotation=torch.tensor(rotation, dtype=DTYPE)
+            BASIS,
+            trace.initial,
+            trace.planes[plane],
+            rotation=torch.tensor(rotation, dtype=get_default_dtype()),
         )
         out[plane] = c.rescaled(slope_scale=scale)
     return out

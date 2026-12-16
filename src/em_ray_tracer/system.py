@@ -9,9 +9,10 @@ import torch
 from torch import nn
 
 from em_ray_tracer.components.base import ComponentBase
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.optimize.mixin import OptimizerMixin
 from em_ray_tracer.transfer_map import TransferMap, drift_map
+from em_ray_tracer.utilities.utils import device_of
 
 _TOL = 1e-15
 
@@ -208,6 +209,10 @@ class OpticalSystem(nn.Module, OptimizerMixin):
             raise ValueError("The system has no components")
         return max((c.z_end for c in self.components.values()), key=lambda z: float(z.detach()))
 
+    def _device(self) -> torch.device:
+        """Where the system's parameters live (torch's default device if it has none)."""
+        return device_of(self)
+
     def segments(
         self, z_start: torch.Tensor | float, z_end: torch.Tensor | float | None = None
     ) -> list[Segment]:
@@ -227,8 +232,9 @@ class OpticalSystem(nn.Module, OptimizerMixin):
           whole; anything inside it, or a span that cuts it, raises.
         - Thin components outside the span are skipped.
         """
-        z_start = torch.as_tensor(z_start, dtype=torch.float64)
-        z_end = self.z_last if z_end is None else torch.as_tensor(z_end, dtype=torch.float64)
+        kw = {"dtype": get_default_dtype(), "device": self._device()}
+        z_start = torch.as_tensor(z_start, **kw)
+        z_end = self.z_last if z_end is None else torch.as_tensor(z_end, **kw)
         lo, hi = _value(z_start), _value(z_end)
 
         # (value, tensor, kind, payload); sorted by value, ties keep insertion order
@@ -398,11 +404,13 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         for seg in self.segments(z_start=z_start, z_end=z_end):
             match seg:
                 case Gap(z0, z1):
-                    z_space.append(torch.stack([z0, z1]).to(DTYPE))
-                    phi_space.append(torch.zeros(2, dtype=DTYPE))
-                    b_space.append(torch.zeros(2, dtype=DTYPE))
+                    z_space.append(torch.stack([z0, z1]).to(get_default_dtype()))
+                    phi_space.append(z_space[-1].new_zeros(2))
+                    b_space.append(z_space[-1].new_zeros(2))
                 case FieldSpan(z0, z1):
-                    z_local = torch.linspace(z0, z1, 1000, dtype=DTYPE)
+                    z_local = torch.linspace(
+                        z0, z1, 1000, dtype=get_default_dtype(), device=z0.device
+                    )
                     deriv = seg.axial_derivative(0, z_local)
                     zeros = torch.zeros_like(z_local)
                     z_space.append(z_local)
@@ -431,10 +439,11 @@ class OpticalSystem(nn.Module, OptimizerMixin):
 
         if points % 2 == 0:
             raise ValueError("Simpson's rule needs an odd number of points")
-        weights = torch.ones(points, dtype=DTYPE)
+        kw = {"dtype": get_default_dtype(), "device": self._device()}
+        weights = torch.ones(points, **kw)
         weights[1:-1:2], weights[2:-1:2] = 4.0, 2.0
-        steps = torch.linspace(0.0, 1.0, points, dtype=DTYPE)
-        theta = torch.zeros((), dtype=DTYPE)
+        steps = torch.linspace(0.0, 1.0, points, **kw)
+        theta = torch.zeros((), **kw)
         for seg in self.segments(z_start=z_start, z_end=z_end):
             if not isinstance(seg, FieldSpan) or "magnetic" not in seg.kinds:
                 continue
