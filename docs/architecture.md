@@ -30,7 +30,7 @@ system["L1"].learn("power")  # opt a parameter in to optimization
 tracer.optimize(Magnification(target=-2.0), num_iters=10)
 ```
 
-Everything is torch and float64, so any number you compute can be a loss.
+Everything is torch (float64 unless you choose float32, see [Units and numerics](#units-and-numerics)), so any number you compute can be a loss.
 
 ## Design rules
 
@@ -222,6 +222,12 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 
 - SI throughout (m, V, T). The em-widgets kit uses SI too; the rest of that kit uses Å.
 - float64 by default: third-order ray aberrations sit ~1e-6 below the paraxial terms.
+  - `set_default_dtype(torch.float32)` builds every later parameter, ray and table in float32, which Apple GPUs (MPS) need. Paraxial traces and C30 then agree with float64 to a few parts in 1e4, but fifth-order terms do not survive. Call it before building anything.
+  - Tolerances that guard grid lookups and spline edges scale with the dtype's machine epsilon.
+- Devices: build on the device you want, or on the CPU and move with `system.to(device)` and `rays.to(device)`.
+  - Factories put new tensors on the device of the data they come from; `Rays.from_*` take `device=`.
+  - The RK4 loop reads nothing back from the GPU per step: the integrator passes each half step's index into the precomputed tables.
+- Memory: `IntegratorParams.RK4(dz, checkpoint=True)` keeps the state only every ~√n steps and recomputes the rest during backward (`checkpoint=k`: every k steps). 3D B-spline maps are evaluated in chunks of rays, since each point gathers (order + 1)³ coefficients per channel.
 - Use the relativistic potential `phi_hat = phi (1 + e phi / 2mc²)` in every ray equation (`constants.relativistic_potential`). The em-widgets kit is non-relativistic, which is about 20% off at 200 kV.
 - Integrators: RK4 or adaptive DOPRI45 for the z-domain equations. Velocity-Verlet is second-order and symplectic only for velocity-independent forces. The magnetic force and the electrostatic damping term (φ'/2φ) r' both depend on velocity, so it is not a good fit for either. For time-domain Lorentz tracing through field maps, use the Boris pusher.
 - LBFGS is the default optimizer. Its tolerances are absolute and tightened for SI-scale losses: a 2 µm error is a loss of 4e-12.

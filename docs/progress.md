@@ -43,7 +43,15 @@ A checklist of what is implemented, to tick off as work lands. [architecture.md]
 
 - [ ] `ZDomainLorentz` with adaptive DOPRI5(4) and exact screens
 - [ ] `TimeDomainLorentz` with differentiable screen crossings
-- [ ] Checkpointing for backpropagation
+- [x] Checkpointing for backpropagation: `IntegratorParams.RK4(dz, checkpoint=True | k)` for the z-domain ODE solvers; gradients are bit for bit those without it (`tests/test_devices.py`)
+
+## Devices and precision
+
+- [x] `set_default_dtype(torch.float32)`: float32 runs, and with them Apple GPUs (MPS); tests that need float64 tolerances are marked `float64` and skipped in float32
+- [x] Build on the CPU and move with `.to(device)`; factories follow their data's device; `Rays.from_*(device=...)`
+- [x] No host syncs per RK4 step: the integrator passes each half step's table index
+- [x] Chunked evaluation of 3D B-spline maps, so large ray batches fit in GPU memory
+- [x] `pytest --device cuda|mps` and `--dtype float32` run the suite elsewhere (`tests/conftest.py`)
 
 ## M6: design and calibration
 

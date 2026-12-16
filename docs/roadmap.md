@@ -127,7 +127,7 @@ We rely on externally computed fields (COMSOL, FEMM, …) rather than our own fi
   - the Boris pusher as an option.
 
   Needed only for guns, mirrors, and particles that start at rest.
-- **Memory for backpropagation:** checkpointing every N steps.
+- **Memory for backpropagation:** checkpointing every N steps (done for the RK4 z-domain solvers: `IntegratorParams.RK4(checkpoint=...)`).
 
 ### M6. Design and calibration
 

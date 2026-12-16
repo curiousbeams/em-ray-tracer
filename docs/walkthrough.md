@@ -36,7 +36,7 @@ This is the one data structure every other module passes around: a batch of rays
    - δ = (E − E₀)/E₀ is the fractional energy deviation from `Rays.voltage`.
    - The `...` leading dimensions are optional batch dimensions, e.g. one bundle per value in a sweep of lens strengths.
    - The transfer matrices are 6×6, but the constant 1 they act on is **not stored** here; it's added inside the matrix step (step 2).
-2. **`Rays` is a `@dataclass` built with its plain constructor.** `__post_init__` tidies the inputs: it forces float64, turns `z` into a tensor, and fills in default `alive` and `weight`.
+2. **`Rays` is a `@dataclass` built with its plain constructor.** `__post_init__` tidies the inputs: it casts to the default dtype (float64 unless `set_default_dtype` says otherwise), turns `z` into a tensor, and fills in default `alive` and `weight`.
 3. **Rays are never removed.** Two parallel arrays record what apertures do:
    - `alive` (bool): the ray was blocked.
    - `weight` (float): its share of the current, which soft apertures reduce smoothly.
@@ -74,7 +74,7 @@ This is the one data structure every other module passes around: a batch of rays
    - **Input–output pairing:** the aberration fit pairs row *i* of the input with row *i* of the output, and dropping rows breaks that correspondence.
 3. **`from_disk`.** Each ring of `from_cone` has the same number of rays, so ray density per solid angle goes as 1/α and the centre is over-counted: the current through an aperture of semi-angle a would come out ∝ a instead of ∝ a². Also, all rays in a ring share one radius, so transmission jumps as an aperture edge crosses each ring, and the gradient is zero in between.
 4. **`Rays.from_fan(semiangle, n)`** for a fan from one point, and `Rays.from_parallel(radius, n)` for a parallel bundle. Both are the 3D rays with y = y′ = 0. Note that `from_fan` takes radians.
-5. **`(3, 5)`, float64.** The δ column is zero-padded, and `from_state` casts to float64 even though `torch.zeros` defaults to float32.
+5. **`(3, 5)`, float64.** The δ column is zero-padded, and `from_state` casts to the package's default dtype (float64) even though `torch.zeros` defaults to float32.
 6. **The g and h rays (unit position, unit slope) in x and in y,** which any paraxial ray is a linear combination of. Traced through a linear system, their final states are **the columns of the system's matrix**, which is how a field lens's matrix will be built (step 7). There are four rays, not two, because a magnetic lens rotates x into y. With deflectors present, the final states are the columns plus the constant offset.
 
 </details>
@@ -127,7 +127,7 @@ This is the one data structure every other module passes around: a batch of rays
 
 **What to notice**
 
-1. **`as_parameter`** wraps every physical quantity as a float64 `nn.Parameter` with `requires_grad=False`. Being a parameter, it automatically:
+1. **`as_parameter`** wraps every physical quantity as an `nn.Parameter` in the default dtype (float64), with `requires_grad=False`. Being a parameter, it automatically:
    - appears in `.parameters()` and `state_dict`;
    - moves with `.to(device)`;
    - can be swapped out by `torch.func.functional_call`.

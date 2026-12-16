@@ -10,6 +10,7 @@ Uses [uv](https://docs.astral.sh/uv/):
 uv sync --all-groups          # package + test and dev tools
 uv sync --extra viz           # optional pyvista for 3D plots
 uv run pytest
+uv run pytest --device cuda   # or mps (float32); --dtype float32 on any device
 ```
 
 ## Quick start
