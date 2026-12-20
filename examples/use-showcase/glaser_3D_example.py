@@ -27,7 +27,7 @@ import torch
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.components.thin import Plane
-from em_ray_tracer.constants import DTYPE
+from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers import IntegratorParams, ODESolver
 from em_ray_tracer.system import OpticalSystem
@@ -54,9 +54,9 @@ LENS_COLORS = ("#3b8f5a", "#b5446e")  # +B and -B
 def make_rays(points_xy: np.ndarray) -> Rays:
     """Parallel rays (zero slope) starting at the given transverse points [m]."""
     n = len(points_xy)
-    state = torch.zeros(n, 4, dtype=DTYPE)  # columns: x, x', y, y'
-    state[:, 0] = torch.as_tensor(points_xy[:, 0], dtype=DTYPE)
-    state[:, 2] = torch.as_tensor(points_xy[:, 1], dtype=DTYPE)
+    state = torch.zeros(n, 4, dtype=get_default_dtype())  # columns: x, x', y, y'
+    state[:, 0] = torch.as_tensor(points_xy[:, 0], dtype=get_default_dtype())
+    state[:, 2] = torch.as_tensor(points_xy[:, 1], dtype=get_default_dtype())
     return Rays.from_state(state, voltage=VOLTAGE)
 
 

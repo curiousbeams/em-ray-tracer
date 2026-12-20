@@ -46,6 +46,7 @@ B_kwargs = {
     "lam": 0,
     "interpolate": False,
 }  # Parameters for B-spline -- set lam=0.1 for smoothing of noise
+
 fieldlens = RoundFieldLens.from_file_with_axial_samples(
     str(data_file),
     kind_set=("magnetic", "electrostatic"),
@@ -88,7 +89,7 @@ Standardplots.multi_order(
     system=system,
     rays=rays,
     highest_order=5,
-    step_size=1e-3,
+    step_size=1e-4,
     show_fields=True,
     fname=sys.argv[1] if len(sys.argv) > 1 else None,
     POLC_domain=(0.075, None),

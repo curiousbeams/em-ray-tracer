@@ -1,3 +1,9 @@
+"""
+Trajectory through FEM export of counterpole lens.
+
+Input dataset is currently incorrect
+"""
+
 import torch
 import math
 import matplotlib.pyplot as plt
@@ -27,7 +33,7 @@ def _debug_evaluate(self, x, y, z, **kw):
 
 FieldMap3D.evaluate = _debug_evaluate
 
-counterpole=FieldLens.from_csv(path="examples/B_grid_I4A_N500_AT2000(in).csv",centerxy=(210e-3,214e-3),z=0,B_kwargs={"extrapolate":"error"})
+counterpole=FieldLens.from_csv(path="examples/other-examples/B_grid_I4A_N500_AT2000(in).csv",centerxy=(210e-3,214e-3),z=0,B_kwargs={"extrapolate":"error"})
 
 f = counterpole.field
 i = int(f.grid[0].abs().argmin()); j = int(f.grid[1].abs().argmin())   # node nearest the axis
