@@ -28,7 +28,7 @@ def fit_coefficients(
     than their norm: a seventh-order column at 1 mrad holds ~1e-21, whose square is a float32
     subnormal, and Apple GPUs flush those to zero.
 
-    Returns ``(values, residual_rms)``: complex coefficients (real tensors for real terms),
+    Returns ``(values, residual_rms, rotation)``: complex coefficients (real tensors for real terms),
     and the weighted RMS of |w_out - model|.
 
     Raises

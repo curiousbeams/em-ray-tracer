@@ -511,7 +511,7 @@ Everything here is fully connected to the rest of the package; only the physics 
 
 ## Step 10: the top-level class, then the examples
 
-**Read:** [tracer.py](../src/em_ray_tracer/tracer.py), then run and read [examples/sem_two_condenser.py](../examples/sem_two_condenser.py) and [examples/optimize_lenses.py](../examples/optimize_lenses.py):
+**Read:** [tracer.py](../src/em_ray_tracer/tracer.py), then run and read [examples/use-showcase/sem_two_condenser.py](../examples/use-showcase/sem_two_condenser.py) and [examples/optimize_lenses.py](../examples/other-examples/optimize_lenses.py):
 
 ```bash
 uv run python examples/sem_two_condenser.py
@@ -554,8 +554,4 @@ uv run python examples/optimize_lenses.py
 
 </details>
 
----
 
-## Next
-
-Pick the first stub in the roadmap at the end of [architecture.md](architecture.md): `GlaserField.derivative`. Implement it, watch its test in `tests/test_stubs.py` turn from `xfail` into `XPASS(strict)`, remove the marker, and move on to `ParaxialEquations.bind`.

@@ -192,10 +192,8 @@ class NonParaxialEquations(EquationsOfMotion):
     ``LaplaceExpansion`` for round fields, ``MultipoleExpansion`` for multipole lenses, or the
     3D map itself.
 
-    Port ``equationsOfMotion`` from the em-widgets kit (kit/nonparaxial.js). That version
-    leaves out the kinematic factor w = sqrt(1 + x'^2 + y'^2), which contributes third-order
-    terms of its own. Decide explicitly whether to keep it: truncating the field and
-    linearizing the kinematics are separate approximations.
+    For 3D fields, the non-paraxial equations of motion are in a true untruncated form. 
+    The order specified only determines the order of the off-axis field expansion in case of a round or multipole field lens.
     """
 
     def __init__(self, expansion_order: int = 3):

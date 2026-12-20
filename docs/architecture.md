@@ -230,20 +230,19 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Memory: `IntegratorParams.RK4(dz, checkpoint=True)` keeps the state only every ~√n steps and recomputes the rest during backward (`checkpoint=k`: every k steps). 3D B-spline maps are evaluated in chunks of rays, since each point gathers (order + 1)³ coefficients per channel.
 - Use the relativistic potential `phi_hat = phi (1 + e phi / 2mc²)` in every ray equation (`constants.relativistic_potential`). The em-widgets kit is non-relativistic, which is about 20% off at 200 kV.
 - Integrators: RK4 or adaptive DOPRI45 for the z-domain equations. Velocity-Verlet is second-order and symplectic only for velocity-independent forces. The magnetic force and the electrostatic damping term (φ'/2φ) r' both depend on velocity, so it is not a good fit for either. For time-domain Lorentz tracing through field maps, use the Boris pusher.
+*Currently, only verlocity Verlet and RK4 are implemented.*
 - LBFGS is the default optimizer. Its tolerances are absolute and tightened for SI-scale losses: a 2 µm error is a loss of 4e-12.
 
-## What is stubbed, in suggested order
+## What is next, in suggested order
 
-The stubs raise `NotImplementedError`, and `tests/test_stubs.py` holds the tests they must pass, marked `xfail(strict=True)`. When you implement one and its test starts passing, strict mode fails the run; delete that test's marker. The reference implementations are in the em-widgets kit (`kit/paraxial.js`, `kit/nonparaxial.js`), which has its own tests. Tick each one off in [progress.md](progress.md).
+1. Direct comparison and validation against existing tracers such as GPT and EOD
+2. Add overlapping field support for both multipole and 3D fields
+3. Convergence guards and warnings in order to protect against poor results in the field expansion.
+4. Energy dependance, $\delta$,  implementation throughout EM Ray Tracer
+5. Implementation of integrator Dormand-Prince 45
+6. Incorperating time-domain Lorentz/Boris solver, this allowes movement of electrons in more complex shapes including negative z direction and ortogonal to optical axis.
 
-1. **Done: `GlaserField.derivative` / `SchiskeField.derivative`** (`fields/analytic.py`). The closed-form nth derivative of 1/(a²+z²); the module docstring derives it and shows a symbolic cross-check, and `tests/test_fields.py` checks it against nested autograd up to the 7th derivative.
-2. **Done: `ParaxialEquations.bind`** (`solvers/ode.py`). The lab-frame paraxial equation, written out in the docstring. It is checked against the Glaser closed form (`tests/test_stubs.py`) and, in `tests/test_paraxial.py`, against a weak electrostatic lens's power, the electrostatic Wronskian and the sense of the Larmor rotation.
-3. **`RoundFieldLens.local_transfer_map`** (`components/field_lenses.py`). Integrate the principal rays g and h, then add the Larmor rotation. The test is that the TM solver matches the ODE solver.
-4. **Second-order maps.** `TransferMap.compose` for `higher`, and second-order maps for field lenses. Chromatic aberration lands here.
-5. **`LaplaceExpansion.evaluate` and `NonParaxialEquations.bind`**, the third-order field and the full equations. The payoff is fitting C30 of a Glaser lens and comparing it with its known closed form. Build `LaplaceExpansion` as the ν = 0 case of the general `MultipoleField` element (milestone M2 in the [roadmap](roadmap.md)), which also covers deflectors, stigmators and correctors.
-6. **`SampledAxialField` and `FieldMap3D`**, plus the Lorentz/Boris solver, for FEM fields.
-
-For the longer view (exact tracers, external fields, full 3D placement, and aberration analysis matching GPT's), see [roadmap.md](roadmap.md).
+For the longer view, see [roadmap.md](roadmap.md).
 
 ## Adding things
 

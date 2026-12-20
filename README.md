@@ -1,6 +1,10 @@
-# em-ray-tracer
+# EM Ray Tracer
 
-Differentiable electron ray tracing in torch. It uses first-order transfer matrices today; higher-order maps, paraxial and non-paraxial ODE solvers for analytic fields (Glaser, Schiske) and FEM field maps are planned. Aberration coefficients are fitted from the traced rays, and every result can be optimized with respect to lens parameters.
+Differentiable electron ray tracing in torch. It supports various electron-optical systems using thin components, round field lenses, multipole field lenses and complete 3D FEM fields. Standard components such as Glaser and Schiske round lenses are included, custom components can be made by providing a sampled data set or an analytical function.
+
+Electrons are traced using fixed-step 4th order Runge-Kutta, the equations of motions are either paraxial or non-paraxial with a specified order for the axial field expansion.
+Aberration coefficients on an arbitrary basis are fitted from the traced rays, the plane ideal for imaging can be found using a least RMS search on the found trajectory.
+Gradients flow through all systems of EM Ray Tracer, every result can be optimized with respect to any system parameters.
 
 ## Install
 
@@ -34,4 +38,4 @@ system["C2"].learn("power")
 tracer.optimize(ImagePlane(target=1.2), num_iters=10)
 ```
 
-New to the code? Work through [docs/walkthrough.md](docs/walkthrough.md), a self-guided tour with questions and answers. See `examples/` for runnable scripts, [docs/architecture.md](docs/architecture.md) for the design reference, [docs/roadmap.md](docs/roadmap.md) for where the project is headed, and [docs/progress.md](docs/progress.md) for what is done so far. The original scripts are kept for comparison in `scripts/legacy/`.
+New to the code? Work through [docs/walkthrough.md](docs/walkthrough.md), a self-guided tour with questions and answers. See `examples/` for runnable scripts, [docs/architecture.md](docs/architecture.md) for the design reference and conventions used throughout EM Ray Tracer. Use [docs/roadmap.md](docs/roadmap.md) for where the project is headed, and [docs/progress.md](docs/progress.md) for what is done so far.

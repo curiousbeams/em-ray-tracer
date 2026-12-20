@@ -15,7 +15,7 @@ class TransferMatrixSolver(SolverBase):
     Rays are pushed through each map in turn rather than through a single composed system
     matrix. That way non-polynomial elements (apertures, biprisms) interleave naturally, and
     higher-order maps work before their truncated composition is implemented. A field lens
-    contributes its thick-lens map, which is a stub for now (see ``FieldLens``).
+    contributes its thick-lens map.
     """
 
     def __init__(self, order: int = 1, r_interest: float | None = None):

@@ -143,6 +143,9 @@ class OpticalSystem(nn.Module, OptimizerMixin):
 
     @classmethod
     def from_components(cls, *components: ComponentBase) -> Self:
+        """
+        Initialize an Optical System by specifying a number of components
+        """
         return cls(components)
 
     @classmethod
@@ -426,7 +429,7 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         z_start: torch.Tensor | float,
         z_end: torch.Tensor | float,
         voltage: float,
-        points: int = 10001,
+        points: int = 2001,
     ) -> torch.Tensor:
         """The paraxial image rotation from ``z_start`` to ``z_end``,
         theta = integral of eta B / (2 sqrt(phi_hat)) dz over the superposed fields, with
