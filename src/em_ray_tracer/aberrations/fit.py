@@ -53,8 +53,11 @@ def fit_coefficients(
     A_real = torch.cat([A.real * sw, A.imag * sw], dim=-2)
     y = torch.cat([w_out.real * sw[..., 0], w_out.imag * sw[..., 0]], dim=-1)
 
-    scale = A_real.detach().abs().amax(dim=-2).clamp_min(torch.finfo(A_real.dtype).tiny)
-    Q, R = torch.linalg.qr(A_real / scale)
+    scale1 = A_real.detach().abs().amax(dim=-2).clamp_min(torch.finfo(A_real.dtype).tiny)
+    scale2= (A_real.detach()/scale1).norm(dim=-2).clamp_min(torch.finfo(A_real.dtype).tiny)
+    scale= scale1*scale2
+
+    Q, R = torch.linalg.qr(A_real / (scale))
     diag = R.diagonal(dim1=-2, dim2=-1).abs().detach()
     bad = (diag < rcond * diag.max()).nonzero().flatten().tolist()
     if bad:

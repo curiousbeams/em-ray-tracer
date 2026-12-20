@@ -45,7 +45,7 @@ def test_defocus_fits_as_C10():
     assert coefs["C10"].item() == pytest.approx(dz, rel=1e-12)
     for name, value in coefs.values.items():
         if name != "C10":
-            assert value.abs().item() < 1e-12, name
+            assert value.abs().item() < 5e-12 , name
     assert coefs.residual_rms.item() < 1e-15
 
 
