@@ -350,11 +350,16 @@ class OpticalSystem(nn.Module, OptimizerMixin):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Paraxial image of the object plane ``z_object``, as ``(z_image, magnification)``.
 
-        only accurate for field systems when the gaussian plane is past the end of the optical system.
+        A round system with image rotation theta maps complex (w, omega) as w' = e^{i theta}
+        (A w + B omega), omega' = e^{i theta} (C w + D omega). A further drift d images when
+        B + d D = 0. When that plane lies past the last component, or the system has no field
+        before it, this closed form is the answer, exact and differentiable (a negative d with
+        no field in the way is a virtual image).
 
-        Closed form, so it is exact and differentiable. A round system with image rotation
-        theta maps complex (w, omega) as w' = e^{i theta} (A w + B omega), omega' =
-        e^{i theta} (C w + D omega). A further drift d images when B + d D = 0.
+        When it falls back inside a field (an immersion lens, say), drifting back is wrong:
+        the rays meet inside the field. The image is then the last plane where the axial ray
+        from the object really crosses the axis, found on a paraxial trace and refined by
+        Newton steps on the map to that plane, the last of them differentiable.
 
         The magnification is complex, e^{i theta} (A + d C): its modulus is the scale and its
         argument the image rotation (Larmor rotation for magnetic lenses; 0 otherwise).
@@ -363,7 +368,60 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         """
         A, B, C, D = self._complex_blocks(self.transfer_map(z_object, voltage=voltage))
         d = (-B / D).real
-        return self.z_last + d, A + d * C
+        z_image = self.z_last + d
+        if float(d.detach()) < 0 and self._field_after(z_image.detach(), z_object):
+            inside = self._image_inside_fields(z_object, voltage)
+            if inside is not None:
+                return inside
+        return z_image, A + d * C
+
+    def _field_after(self, z: torch.Tensor, z_object) -> bool:
+        """Whether a field acts between ``z`` (or the object, if later) and the last component."""
+        start = max(float(z), float(torch.as_tensor(z_object).detach()))
+        return any(
+            isinstance(seg, FieldSpan) and float(seg.z1.detach()) > start
+            for seg in self.segments(z_object)
+        )
+
+    def _image_inside_fields(
+        self, z_object, voltage: float | None, newton_steps: int = 4
+    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """The last real crossing of the axial ray from ``z_object``, as ``(z_image,
+        magnification)``, or ``None`` if it never crosses after the object."""
+        from em_ray_tracer.rays import Rays
+        from em_ray_tracer.solvers.ode import ODESolver
+
+        z0 = float(torch.as_tensor(z_object).detach())
+        state = torch.zeros(2, 5, dtype=get_default_dtype(), device=self._device())
+        state[0, 0] = 1.0  # g: unit height, parallel to the axis
+        state[1, 1] = 1.0  # h: from the axis at unit slope
+        with torch.no_grad():
+            traj = (
+                ODESolver.paraxial()
+                .trace(self, Rays(state=state, z=z0, voltage=voltage), record=True)
+                .trajectory
+            )
+        z, s = traj.z, traj.state
+        b, dd = torch.complex(s[:, 1, 0], s[:, 1, 2]), torch.complex(s[:, 1, 1], s[:, 1, 3])
+        d = (-b / dd).real  # drift to the image if the rest were field-free
+        step = z[1:] - z[:-1]
+        tol = 1e-12 * max(1.0, abs(z0))
+        # a crossing in [z_k, z_k+1): exact in a gap, to O(step^2) in a field (refined below)
+        hits = (d[:-1] >= 0) & (d[:-1] <= step) & (step > 0) & (z[:-1] + d[:-1] > z0 + tol)
+        idx = hits.nonzero().flatten()
+        if len(idx) == 0:
+            return None
+        k = int(idx[-1])
+        z_image = (z[k] + d[k]).to(get_default_dtype())
+        for i in range(newton_steps):
+            last = i == newton_steps - 1
+            with torch.set_grad_enabled(last and torch.is_grad_enabled()):
+                m = self.transfer_map(z_object, z_image.detach(), voltage=voltage)
+                A, B, C, D = self._complex_blocks(m)
+                step_d = (-B / D).real
+            if last:
+                return z_image.detach() + step_d, A + step_d * C
+            z_image = z_image + step_d.detach()
 
     def focal_length(self, voltage: float | None = None, **kwargs) -> torch.Tensor:
         """Complex image-side focal length -1 / (e^{i theta} C). Unchanged by drifts before

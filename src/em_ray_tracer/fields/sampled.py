@@ -61,7 +61,7 @@ class SampledAxialField(AxialField):
             )
 
         # --- check grounded fields ---
-        negligible = torch.max(values, dim=-1).values * _TOL
+        negligible = values.abs().amax(dim=-1) * _TOL  # all-negative profiles too
         if grounded_check and (
             any(values[:, 0].abs() > negligible) or any(values[:, -1].abs() > negligible)
         ):

@@ -10,31 +10,56 @@ import torch
 
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.constants import get_default_dtype, lorentz_factor
-from em_ray_tracer.rays import XP, YP, Rays, X, Y
+from em_ray_tracer.rays import DELTA, STATE_DIM, XP, YP, Rays, X, Y
 from em_ray_tracer.transfer_map import (
     TransferMap,
     deflection_map,
     drift_map,
     quadrupole_map,
+    rotation_map,
     thin_lens_map,
 )
 from em_ray_tracer.utilities.utils import as_parameter, as_tensor
 
 
 class ThinLens(ComponentBase):
-    """Ideal round thin lens.
+    """Round thin lens, ideal unless given spherical or chromatic aberration.
 
     Parameterized by ``power`` = 1/f rather than f, so the lens can pass smoothly through zero
     strength and change sign during optimization. ``rotation`` is the image rotation a
     magnetic lens adds (its Larmor angle); 0 for electrostatic lenses.
+
+    ``cs`` and ``cc`` [m] are the lens's spherical and chromatic aberration coefficients for
+    an object at infinity, the convention of probe-forming lenses: a ray entering parallel to
+    the axis at height r misses the focus by -cs (r/f)^3 in the back focal plane, and an
+    electron with energy deviation delta focuses cc delta further downstream. The kick is
+
+        w' -> w' - P w - cs P^4 |w|^2 w + cc P^2 delta w,      P = power,
+
+    with the image rotation after it. For an object at finite distance the coefficients a
+    fit reports follow from the imaging geometry (e.g. C30 = cs (1 + |M|)^4 / |M|^3 at a
+    real image with magnification M). With ``cs`` or ``cc`` set, the lens acts through
+    :meth:`apply` under every solver; its ``transfer_map`` holds the chromatic term at order
+    >= 2 and the spherical one at order >= 3.
     """
 
-    config_fields = ("power", "rotation")
+    config_fields = ("power", "rotation", "cs", "cc")
 
-    def __init__(self, power: float, *, z: float, rotation: float = 0.0, **kwargs):
+    def __init__(
+        self,
+        power: float,
+        *,
+        z: float,
+        rotation: float = 0.0,
+        cs: float = 0.0,
+        cc: float = 0.0,
+        **kwargs,
+    ):
         super().__init__(z=z, **kwargs)
         self.power = as_parameter(power)
         self.rotation = as_parameter(rotation)
+        self.cs = as_parameter(cs)
+        self.cc = as_parameter(cc)
 
     @classmethod
     def from_focal_length(cls, focal_length: float, *, z: float, **kwargs) -> Self:
@@ -44,9 +69,49 @@ class ThinLens(ComponentBase):
     def focal_length(self) -> torch.Tensor:
         return 1.0 / self.power
 
+    @property
+    def is_ideal(self) -> bool:
+        """No spherical or chromatic aberration, and none being learned."""
+        return not any(p.requires_grad or bool(torch.any(p != 0)) for p in (self.cs, self.cc))
+
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
-        # An ideal thin lens is exactly linear, so the map is the same at every order.
-        return thin_lens_map(self.power, self.rotation)
+        linear = thin_lens_map(self.power, self.rotation)
+        if self.is_ideal or order == 1:
+            return linear  # an ideal thin lens is exactly linear
+        dtype, device = linear.matrix.dtype, linear.matrix.device
+        # the kick before the rotation, as T[i, j, k] s_j s_k and U[i, j, k, l] s_j s_k s_l
+        T = torch.zeros(STATE_DIM, STATE_DIM, STATE_DIM, dtype=dtype, device=device)
+        chroma = self.cc * self.power**2
+        T[XP, X, DELTA], T[YP, Y, DELTA] = chroma, chroma
+        higher = [T]
+        if order >= 3:
+            U = torch.zeros(STATE_DIM, STATE_DIM, STATE_DIM, STATE_DIM, dtype=dtype, device=device)
+            sph = -self.cs * self.power**4
+            for out, a in ((XP, X), (YP, Y)):  # -cs P^4 (x^2 + y^2) (x or y)
+                U[out, a, X, X], U[out, a, Y, Y] = sph, sph
+            higher.append(U)
+        R = rotation_map(self.rotation).matrix[:STATE_DIM, :STATE_DIM].to(dtype)
+        higher = [torch.einsum("ia,a...->i...", R, t) for t in higher] + [
+            torch.zeros((STATE_DIM,) * (n + 1), dtype=dtype, device=device)
+            for n in range(len(higher) + 2, order + 1)
+        ]
+        return TransferMap(linear.matrix, higher)
+
+    def apply(self, rays: Rays, order: int = 1, r_interest: float | None = None) -> Rays:
+        if self.is_ideal:
+            return super().apply(rays, order=order, r_interest=r_interest)
+        s = rays.state
+        x, y = s[..., X] - self.shift[0], s[..., Y] - self.shift[1]  # the lens's own axis
+        P = self.power
+        gain = -P - self.cs * P**4 * (x**2 + y**2) + self.cc * P**2 * s[..., DELTA]
+        xp, yp = s[..., XP] + gain * x, s[..., YP] + gain * y
+        c, sn = torch.cos(self.rotation), torch.sin(self.rotation)
+        xr, yr = x * c - y * sn, x * sn + y * c  # the image rotation, about the lens axis
+        xpr, ypr = xp * c - yp * sn, xp * sn + yp * c
+        state = torch.stack(
+            [xr + self.shift[0], xpr, yr + self.shift[1], ypr, s[..., DELTA]], dim=-1
+        )
+        return rays.replace(state=state, z=self.z_end)
 
 
 class Quadrupole(ComponentBase):
@@ -91,7 +156,8 @@ class Multipole(ComponentBase):
 
     def apply(self, rays: Rays, **kwargs):
         s = rays.state.clone()
-        w = torch.complex(s[..., X], s[..., Y])
+        # measured from the multipole's own axis; a tilt does nothing to a zero-length kick
+        w = torch.complex(s[..., X] - self.shift[0], s[..., Y] - self.shift[1])
         strength = self.power * torch.exp(1j * self.order * self.orientation)
         kick = -strength * w.conj() ** (self.order - 1)
         s[..., XP] = s[..., XP] + kick.real

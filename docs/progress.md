@@ -33,8 +33,9 @@ A checklist of what is implemented, to tick off as work lands. [architecture.md]
 - [x] Least-RMS plane by grid search with refinement (`Trajectory.least_rms`)
 - [ ] Rotational terms in GPT's sense (every column × i): real monomials such as C30 carry no imaginary part
 - [x] Residual RMS of the fit, and an error for unconstrained terms
-- [ ] Full statistics from the QR factors: covariance, rms errors, t/p-values, adjusted R², condition number
-- [ ] Energy order on every term (needs δ in the equations of motion first)
+- [x] Standard errors from the QR factors (`AberrationCoefficients.uncertainty`, `significance`, `significant`), with the caveat that a traced residual is systematic (`tests/test_fixes.py`)
+- [ ] Further statistics: covariance between terms, t/p-values, adjusted R², condition number
+- [x] Energy order on every term: `chromatic=k` on every basis adds `<term>_d1 .. _dk`; `C10_d1` matches the change of focus with voltage (`tests/test_chromatic.py`)
 - [ ] Conventions: `referred_to_object()` (`rescaled` exists but needs the magnification passed in by hand), frame rotation, a name map, angle–slope conversion
 - [ ] Orders up to 7 validated (the bases are arbitrary-order and orders 5 and 7 are traced, but C50 and higher are not checked against theory)
 - [ ] Field decomposition into multipoles
@@ -48,8 +49,9 @@ A checklist of what is implemented, to tick off as work lands. [architecture.md]
 - [ ] `Pose`: a full rigid transform for field components
 - [x] Overlapping round field components: `OpticalSystem.segments` superposes them into
   `FieldSpan`s, places thin components (and the two kicks of a `DoubleDeflector`) inside
-  them, and clips fields to the traced span. Field misalignment inside a superposed span
-  is not supported yet
+  them, and clips fields to the traced span. A misaligned field component is integrated in its
+  own frame by the ODE solvers (`tests/test_misalignment.py`); components superposed in one span
+  must share one misalignment (equal shifts, no tilt)
 - [ ] Overlap for multipole and 3D components (they must be crossed whole: `segments()` raises if anything overlaps or sits inside them)
 
 ## M5: exact tracers
@@ -58,7 +60,8 @@ A checklist of what is implemented, to tick off as work lands. [architecture.md]
 - [ ] `ZDomainLorentz` with adaptive DOPRI-45 and exact screens
 - [ ] `TimeDomainLorentz` with differentiable screen crossings (`SolverParams.Lorentz` raises `NotImplementedError`)
 - [x] Checkpointing for backpropagation: `IntegratorParams.RK4(dz, checkpoint=True | k)` for the z-domain ODE solvers; gradients are bit for bit those without it (`tests/test_devices.py`)
-- [ ] Energy dependence in the force (δ is carried by the rays and maps, but dδ/dz = 0 and the force uses the reference energy)
+- [x] Energy dependence in the force: a ray with energy deviation δ sees the potential φ + δV in the paraxial and non-paraxial equations (`tests/test_chromatic.py`)
+- [x] `gaussian_image` finds an image inside a field (the axial ray's last real crossing), not only past the last component
 - [ ] Convergence checks: series radius, step size
 
 ## Devices and precision
@@ -71,7 +74,9 @@ A checklist of what is implemented, to tick off as work lands. [architecture.md]
 
 ## M6: design and calibration
 
-- [x] Objectives: ray target, spot size, transmission, image plane, magnification, focal length, aberration target
+- [x] Objectives: ray target, spot size (RMS or FW50, `em_ray_tracer.spot`), transmission, image plane, magnification, focal length, aberration target
+- [x] `ThinLens` with spherical and chromatic aberration (`cs`, `cc`), for quick probe models
+- [x] Stochastic Coulomb interactions in a field-free segment, by direct N-body simulation in time (`em_ray_tracer.coulomb`); not coupled to the z-domain tracer
 - [x] Optimizers (Adam, AdamW, SGD, LBFGS) and schedulers (plateau, exponential, cosine); analytic-field optimization demonstrated
 - [x] A worked design that optimizes strengths directly for a target objective
 - [ ] Digital twin: fit excitations and misalignments to measurements

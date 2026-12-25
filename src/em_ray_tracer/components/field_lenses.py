@@ -117,11 +117,21 @@ class RoundFieldLens(FieldComponent):
         kind_set: FieldKind | tuple[FieldKind, ...],
         z: float,
         grounded_check=True,
+        B_kwargs: dict | None = None,
         **kwargs,
     ) -> Self:
-        """From an on-axis profile exported by an FEM model (``z_samples`` relative to ``z``)."""
+        """From an on-axis profile exported by an FEM model (``z_samples`` relative to ``z``).
+
+        ``B_kwargs`` go to the B-spline fit of :class:`SampledAxialField` (``order``,
+        ``window_size``, ``lam``, ``extrapolate``; see :meth:`from_file_with_axial_samples`).
+        The defaults suit a smooth export; samples from a coarse grid (a finite-difference
+        solve, say) need a wider ``window_size`` or some ``lam`` before the higher derivatives
+        that the non-paraxial expansion uses are trustworthy.
+        """
         return cls(
-            SampledAxialField(z_samples, values, kind_set, grounded_check=grounded_check),
+            SampledAxialField(
+                z_samples, values, kind_set, grounded_check=grounded_check, **(B_kwargs or {})
+            ),
             z=z,
             **kwargs,
         )
@@ -248,7 +258,11 @@ class RoundFieldLens(FieldComponent):
         from em_ray_tracer.system import FieldSpan
 
         return span_transfer_map(
-            FieldSpan.of(self), order=order, voltage=voltage, r_interest=self.r_interest
+            FieldSpan.of(self),
+            order=order,
+            voltage=voltage,
+            r_interest=self.r_interest,
+            aligned=True,  # the local map; ``transfer_map`` adds the misalignment
         )
 
 

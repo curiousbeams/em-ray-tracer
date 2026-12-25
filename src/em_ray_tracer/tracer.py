@@ -4,7 +4,6 @@ Build it from its parts with ``from_models``, then ``trace``, ``fit_aberrations`
 ``optimize``.
 """
 
-import warnings
 from collections.abc import Sequence
 from typing import Literal, Self
 
@@ -82,24 +81,21 @@ class RayTracer:
 
         The image rotation is removed first: "standard" fits it from the rays, "larmor" takes
         the paraxial Larmor angle of the fields between the rays' start and the plane
-        (``OpticalSystem.larmor_angle``), and a tensor is used as given. Both named modes add
-        the pi of a real inverted image, read from the paraxial slope map, so an uncorrected
-        round lens fits a positive C30 and a negative C30 means a corrected system.
+        (``OpticalSystem.larmor_angle``; zero when no magnetic field acts), and a tensor is
+        used as given. Both named modes add the pi of a real inverted image, read from the
+        paraxial slope map, so an uncorrected round lens fits a positive C30 and a negative
+        C30 means a corrected system.
         """
         trace = trace or self.trace()
         if isinstance(rotation, str) and rotation == "larmor":
             rays_out = trace.final if plane is None else trace.planes[plane]
-            if not self.system.has_magnetic_field(trace.initial.z, rays_out.z):
-                rotation = "standard"
-                warnings.warn(
-                    "system has no magnetic field to retrieve larmor rotation from, "
-                    "used standard rotation fitter instead"
-                )
-            else:
+            if self.system.has_magnetic_field(trace.initial.z, rays_out.z):
                 theta = self.system.larmor_angle(
                     trace.initial.z, rays_out.z, voltage=trace.initial.voltage
                 )
-                rotation = with_inversion(theta, trace.initial, rays_out)
+            else:  # electrostatic or field-free: the Larmor angle is exactly zero
+                theta = torch.zeros((), dtype=rays_out.state.dtype, device=rays_out.state.device)
+            rotation = with_inversion(theta, trace.initial, rays_out)
         return AberrationCoefficients.from_trace(
             trace, basis or AberrationBasis.axial(), plane, rotation=rotation
         )

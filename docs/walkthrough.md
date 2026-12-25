@@ -185,7 +185,7 @@ This is the one data structure every other module passes around: a batch of rays
 1. **`ThinLens`**:
    - It stores `power` = 1/f; `from_focal_length` is the alternative entry point, and `focal_length` is computed from the power.
    - `rotation` is the Larmor rotation of a magnetic lens.
-   - Its map is exact at every order: an ideal thin lens has no aberrations.
+   - Its map is exact at every order: an ideal thin lens has no aberrations. Given `cs` or `cc`, it gets the spherical and chromatic aberration of a lens for an object at infinity, and then acts through its own `apply`.
 2. **`Quadrupole`** produces pure two-fold astigmatism (C12). A stigmator is one of these with a chosen `orientation`.
 3. **`Deflector`.** `kind` is a plain string setting, not a parameter. `dispersion_coefficient` computes k from `Rays.voltage`; without a voltage, the deflector acts as achromatic.
 4. **`DoubleDeflector`**, an *extended* element spanning [z, z₂] (it overrides `z_end`):
@@ -225,7 +225,7 @@ This is the one data structure every other module passes around: a batch of rays
    - the system has no overall matrix: `trace.transfer_map` is `None`, and `system.transfer_map()` / `gaussian_image()` raise, so `ImagePlane`, `Magnification` and `FocalLength` can't be used across a biprism.
 4. **Only rays inside the band radius ± edge_width/2.** Rays further in have weight exactly 1 and rays further out exactly 0, so neither changes when the radius moves. If the band holds zero or one ray, transmission becomes a staircase and the gradient is mostly zero with spikes, so the optimizer stalls. Units: metres, a transverse length in the aperture plane, like `radius`.
 5. **In the order you added them** (`OpticalSystem.ordered()` uses a stable sort on z). Here it doesn't matter: a thin element changes only slopes, as a function of position (x′ += f(x)), and two such kicks commute; the aperture only reads positions. It matters when an element also rotates positions: a thin magnetic lens with `rotation ≠ 0` next to a quadrupole.
-6. **C30 ≈ 0 to round-off:** ideal thin lenses are exactly linear. Spherical aberration will first appear with field lenses integrated non-paraxially (item 5 of the roadmap in architecture.md), and later in the higher-order maps derived from them.
+6. **C30 ≈ 0 to round-off:** ideal thin lenses are exactly linear. Spherical aberration appears with field lenses integrated non-paraxially, or when you give a `ThinLens` a `cs`.
 
 </details>
 
@@ -252,7 +252,7 @@ This is the one data structure every other module passes around: a batch of rays
 6. **`forward(rays)`** traces with the default matrix solver, so `torch.func` tools work on the system.
 7. **Closed-form optics:**
    - `transfer_map` multiplies the element maps together.
-   - `gaussian_image` packs the map's x-columns into complex numbers e^{iθ}(A, B, C, D), sets d = Re(−B/D), and returns the complex magnification e^{iθ}(A + dC).
+   - `gaussian_image` packs the map's x-columns into complex numbers e^{iθ}(A, B, C, D), sets d = Re(−B/D), and returns the complex magnification e^{iθ}(A + dC). If that drifts back into a field, it finds the plane where the axial ray really crosses the axis instead.
    - `focal_length` is complex in the same way.
 
    These are only meaningful for round systems.

@@ -17,8 +17,8 @@ The short answer: (*see [progress.md](progress.md) for details on each M...*)
 - **M1 (analytic round lenses and the z-domain ODE) is finished and validated.** Paraxial and non-paraxial equations, thick-lens maps and superposed axial fields all work.
 - **M2 (multipole fields), most of M3 (aberration analysis) and half of M4 (external fields) exist.** Rose's hexapole corrector with magnetic Glaser lenses runs end to end and reproduces theory to better than 0.6 %.
 - **The biggest remaining gap is external validation.** Nothing has been compared with GPT, TEMGYM Advanced or EOD, and 3D fields have only internal checks.
-- **The biggest physics gap is energy dependence.** Rays carry δ, but field components ignore it (dδ/dz = 0 and the force uses the reference energy), so there is no Cc.
-- **Next in line:** overlap for multipole and 3D fields, energy (chromatic) terms, adaptive integration, and convergence checks.
+- **Energy dependence is in.** A ray's δ shifts the potential it sees in both ODE solvers, and every basis can carry chromatic terms, so Cc and the chromatic change of any term can be fitted.
+- **Next in line:** overlap for multipole and 3D fields, adaptive integration, and convergence checks.
 - **Optimization and hardware are where we're already ahead:** exact gradients, LBFGS/Adam, batched torch tensors, gradient checkpointing.
 
 ---
@@ -69,7 +69,7 @@ Our χ terms ω^a ω̄^b w^c w̄^d with Δw = 2∂χ/∂ω̄ are GPT's ψ_jklm, 
 Validation: the fitted C30 of a Glaser lens agrees with the third-order aberration integral to ~10⁻⁷ relative for non-paraxial orders 3, 5 and 7. Order 1 is off by ~4 %, which is expected (see section 4).
 
 Still open from this milestone:
-- Cc of the Glaser lens is not validated, because there are no chromatic terms yet (M3).
+- Cc of the Glaser lens is checked only internally: the fitted `C10_d1` agrees with the change of C10 with the beam voltage (`tests/test_chromatic.py`), but not yet with the chromatic aberration integral.
 - Electrostatic (Schiske) lenses are used in the test suite, but no aberration result for them is shown against theory.
 
 ### M2. `MultipoleField`: one element for every static lens: **Mostly done**
@@ -144,7 +144,7 @@ We rely on externally computed fields (COMSOL, FEMM, …) rather than our own fi
 - **Velocity Verlet: Partial.** `velocity_verlet_step` and `IntegratorParams.VelocityVerlet` exist, but `ODESolver` raises `NotImplementedError` for anything but RK4. It would be only second order, and not symplectic for these equations.
 - **Adaptive DOPRI5(4) with `rtol`/`atol`: Open.** `dopri45_step` is a stub and `IntegratorParams.DormandPrince45` is only a config class. An adaptive step must be reconciled with a fixed-shape autograd graph.
 - **`TimeDomainLorentz`: Open.** `SolverParams.Lorentz` raises `NotImplementedError`, and `boris_push` is a stub. It is needed only for guns, mirrors, and particles that start at rest; the z-domain tracer cannot model reflection.
-- **Energy dependence: Open.** The state carries δ and the transfer maps have a δ row and column, but `state_derivative` sets dδ/dz = 0 and the force never sees δ. Only the thin `Deflector` is chromatic (a δ-dependent kick).
+- **Energy dependence: Done for the z-domain solvers.** A ray with energy deviation δ sees the potential φ + δV in the paraxial and non-paraxial equations, which is exact for a static field (it traces like the same ray at voltage V(1 + δ)). Thin elements: `Deflector` (a δ-dependent kick) and `ThinLens(cc=...)`. Field-lens transfer maps stay first order, so their chromatic terms appear only under the ODE solvers.
 - **Convergence checks: Open.** Nothing warns when the Laplace or multipole series is outside its convergence radius, or when Δz is too coarse (see section 4).
 - **Config classes that fail late.** The `Params` dataclasses accept integrators that the solver rejects only at trace time; validate earlier.
 
@@ -191,7 +191,6 @@ These are documented in the thesis discussion or in the source, and belong on th
 - **Fixed step.** Δz must be small against the shortest field length scale. Halving Δz should reduce the error ~16×; this check is manual.
 - **Beam energy is required.** Field components raise a `ValueError` unless `Rays(voltage=...)` is set.
 - **z-domain only.** Electrons that reverse direction cannot be traced.
-- **No chromatic aberration.** See M3 and M5.
 
 ## 5. A boundary-element solver: analysis and decision
 

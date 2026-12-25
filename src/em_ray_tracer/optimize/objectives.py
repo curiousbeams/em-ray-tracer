@@ -101,19 +101,30 @@ class RayTarget(Objective):
 
 @dataclass
 class SpotSize(Objective):
-    """Squared difference between the RMS spot radius at ``plane`` and ``target``."""
+    """Squared difference between the spot size at ``plane`` and ``target``.
+
+    ``metric`` is ``"rms"`` (the RMS radius, the default) or ``"fw50"`` (the diameter that
+    holds half the current, :func:`em_ray_tracer.spot.fw50`). FW50 suits probe-size work and
+    ignores a faint halo that would dominate the RMS; it needs rays sampled uniformly in
+    current (``Rays.from_disk``).
+    """
 
     target: float = 0.0
     plane: str | None = None
+    metric: str = "rms"
 
     def loss(self, evaluation):
+        from em_ray_tracer.spot import fw50, rms_radius
+
         rays = evaluation.rays(self.plane)
-        weight = rays.weight * rays.alive
-        centre_x = (rays.x * weight).sum() / weight.sum()
-        centre_y = (rays.y * weight).sum() / weight.sum()
-        r2 = (rays.x - centre_x) ** 2 + (rays.y - centre_y) ** 2
-        rms = torch.sqrt((r2 * weight).sum() / weight.sum())
-        return (rms - self.target) ** 2
+        match self.metric:
+            case "rms":
+                size = rms_radius(rays)
+            case "fw50":
+                size = fw50(rays)
+            case _:
+                raise ValueError(f"metric must be 'rms' or 'fw50', got {self.metric!r}")
+        return (size - self.target) ** 2
 
 
 @dataclass

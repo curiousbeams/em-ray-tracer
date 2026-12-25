@@ -61,7 +61,7 @@ A 4×4 matrix cannot represent them because they do not depend on the ray.
 
 With the 1 in place:
 - **Composition is plain matrix multiplication.** rayTEM keeps `(M, a)` pairs instead and has to compose them as `(M2 M1, M2 a1 + a2)`.
-- **Misalignment is conjugation.** A lens shifted by `s` is `T(s) M T(-s)`, which equals the centred lens plus a deflection `P s` (tested).
+- **Misalignment is conjugation.** A lens shifted by `s` is `T(s) M T(-s)`, which equals the centred lens plus a deflection `P s` (tested). The ODE solvers use the same frame for field components: they evaluate the equations at x − s − t(z − z_c), x′ − t, so a shifted or tilted field lens traces alike under every solver (exactly for the paraxial equations, to first order in the tilt for the non-paraxial ones).
 - **Deflector dispersion is first order.** It is the entry `M[x', delta]`: −γ/(1+γ)·α for a magnetic deflector, −(γ²+1)/(γ(γ+1))·α for an electrostatic one.
 - **Round-lens chromatic aberration (x·delta, x'·delta) is second order.** It belongs in the second-order map.
 
@@ -238,9 +238,8 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 1. Direct comparison and validation against existing tracers such as GPT and EOD
 2. Add overlapping field support for both multipole and 3D fields
 3. Convergence guards and warnings in order to protect against poor results in the field expansion.
-4. Energy dependance, $\delta$,  implementation throughout EM Ray Tracer
-5. Implementation of integrator Dormand-Prince 45
-6. Incorperating time-domain Lorentz/Boris solver, this allowes movement of electrons in more complex shapes including negative z direction and ortogonal to optical axis.
+4. Implementation of integrator Dormand-Prince 45
+5. Incorporating time-domain Lorentz/Boris solver, this allowes movement of electrons in more complex shapes including negative z direction and ortogonal to optical axis.
 
 For the longer view, see [roadmap.md](roadmap.md).
 
