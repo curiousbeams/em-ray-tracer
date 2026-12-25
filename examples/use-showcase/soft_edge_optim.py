@@ -3,7 +3,7 @@
 Axial profile: B(z) = B0 / (1 + (z/a)^2)^p. Changing p reshapes the width and tails of the
 bell non-linearly, so it is not a pure scaling in field value or z. p is learnable.
 
-Run: uv run python examples/soft_edge_optim.py [output.png]
+Run: uv run python examples/use-showcase/soft_edge_optim.py [output.png]
 """
 
 import sys

@@ -64,26 +64,26 @@ def test_gradcheck_deflection_and_misalignment():
     assert torch.autograd.gradcheck(f, inputs)
 
 
-def legacy_system():
-    """The legacy v2 optimizer's setup. Its 100-point grid over 12 m snapped the lens at z = 5
-    onto grid point 42, i.e. z = 42 * 12/99 = 5.0909, which is what its target -6.4502...
-    encodes for f = 4.2."""
+def grid_optimizer_system():
+    """The setup of an early grid-based version of the optimizer. Its 100-point grid over 12 m
+    snapped the lens at z = 5 onto grid point 42, i.e. z = 42 * 12/99 = 5.0909, which is what
+    its target -6.4502... encodes for f = 4.2."""
     lens = ThinLens.from_focal_length(5.0, z=42 * 12 / 99).learn("power")
     system = OpticalSystem.from_components(lens, Plane(z=12.0, name="screen"))
     rays = Rays.from_state([[10.0, 0.0, 0.0, 0.0]])
     return system, rays
 
 
-def test_legacy_optimizer_regression_lbfgs():
-    system, rays = legacy_system()
+def test_grid_optimizer_regression_lbfgs():
+    system, rays = grid_optimizer_system()
     tracer = RayTracer.from_models(system, rays, verbose=False)
     tracer.optimize(RayTarget(-6.450220584869385, plane="screen"), num_iters=5)
     assert system["ThinLens0"].focal_length.item() == pytest.approx(4.2, rel=1e-6)
     assert tracer.losses[-1] < 1e-12
 
 
-def test_legacy_optimizer_regression_adam_from_dicts():
-    system, rays = legacy_system()
+def test_grid_optimizer_regression_adam_from_dicts():
+    system, rays = grid_optimizer_system()
     tracer = RayTracer.from_models(system, rays, verbose=False)
     tracer.optimize(
         RayTarget(-6.450220584869385, plane="screen"),

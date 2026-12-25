@@ -21,7 +21,7 @@ from em_ray_tracer.solvers.ode import map_integrator
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.system import Element, FieldSpan, Gap
 from em_ray_tracer.transfer_map import deflection_map, drift_map
-from tests.test_stubs import glaser_exact
+from tests.test_closed_forms import glaser_exact
 from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30
 
 pytestmark = pytest.mark.float64  # identities to 1e-10, finite-difference gradients

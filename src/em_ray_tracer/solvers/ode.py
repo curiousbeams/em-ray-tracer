@@ -135,7 +135,7 @@ class ParaxialEquations(EquationsOfMotion):
 
     The magnetic signs follow ``equationsOfMotion`` in the em-widgets kit (kit/nonparaxial.js).
     Substituting x + iy = w exp(i theta), with theta' = s B / 2, recovers the rotating-frame
-    equation above. Checked against the Glaser closed form (tests/test_stubs.py) and, for
+    equation above. Checked against the Glaser closed form (tests/test_closed_forms.py) and, for
     electrostatic lenses and the sense of the rotation, in tests/test_paraxial.py.
 
     A ray with energy deviation delta (the state's last column, ``(E - E0) / E0``) sees the

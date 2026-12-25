@@ -1,6 +1,6 @@
 """Paraxial ray equations through field lenses (ODESolver.paraxial).
 
-The Glaser closed form, which checks the magnetic equations, is in tests/test_stubs.py.
+The Glaser closed form, which checks the magnetic equations, is in tests/test_closed_forms.py.
 """
 
 import math

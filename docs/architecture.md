@@ -1,8 +1,8 @@
 # Architecture
 
-New to the code? Start with the self-guided [walkthrough](walkthrough.md), then use this page as the reference.
+This page describes how the package is built and the conventions it keeps. [contributing.md](contributing.md) has the practical side: setup, tests, and how to add a component, field, solver or objective.
 
-This package replaces the scripts in `scripts/legacy/` with one structure that stays the same as the physics grows. It will grow from thin-lens matrices to higher-order maps, then to integrating analytic fields, and eventually to FEM field maps. The code is split into three parts that can each be swapped without touching the others:
+The same structure serves thin-lens matrices, analytic and sampled field lenses, multipoles and sampled 3D field maps. The code is split into three parts that can each be swapped without touching the others:
 
 | Part | Question it answers | Where |
 |---|---|---|
@@ -10,7 +10,7 @@ This package replaces the scripts in `scripts/legacy/` with one structure that s
 | **Solver** | How is a ray moved through it, and how accurately? | `solvers/` |
 | **Analysis** | Which aberration coefficients describe the result? | `aberrations/` |
 
-Two supporting pieces sit alongside them: `rays.py` (the ray bundle) and `optimize/` (optimizers and objectives). `RayTracer` (`tracer.py`) ties everything together:
+Supporting pieces sit alongside them: `rays.py` (the ray bundle), `optimize/` (optimizers and objectives), `spot.py` (RMS and FW50 spot sizes) and `coulomb.py` (a separate time-domain simulation of electron-electron interactions in a field-free segment). `RayTracer` (`tracer.py`) ties everything together:
 
 ```python
 from em_ray_tracer import *
@@ -52,7 +52,7 @@ Everything is torch (float64 unless you choose float32, see [Units and numerics]
 
 There is one Cartesian code path; a 2D (meridional) diagram is just `y = y' = 0` (`Rays.from_fan`).
 
-First-order maps are **6×6 homogeneous matrices** acting on `[x, x', y, y', delta, 1]`. This is TEMGYM's 5×5 `[x, x', y, y', 1]` convention (and the one in `first_order_v1_3D_class.py`) plus an energy row and column. The constant 1 is what lets these live in the last column of the matrix:
+First-order maps are **6×6 homogeneous matrices** acting on `[x, x', y, y', delta, 1]`. This is TEMGYM's 5×5 `[x, x', y, y', 1]` convention plus an energy row and column. The constant 1 is what lets these live in the last column of the matrix:
 - deflectors
 - misaligned elements
 - beam shift and tilt
@@ -61,7 +61,7 @@ A 4×4 matrix cannot represent them because they do not depend on the ray.
 
 With the 1 in place:
 - **Composition is plain matrix multiplication.** rayTEM keeps `(M, a)` pairs instead and has to compose them as `(M2 M1, M2 a1 + a2)`.
-- **Misalignment is conjugation.** A lens shifted by `s` is `T(s) M T(-s)`, which equals the centred lens plus a deflection `P s` (tested). The ODE solvers use the same frame for field components: they evaluate the equations at x − s − t(z − z_c), x′ − t, so a shifted or tilted field lens traces alike under every solver (exactly for the paraxial equations, to first order in the tilt for the non-paraxial ones).
+- **Misalignment is conjugation.** A lens shifted by `s` is `T(s) M T(-s)`, which equals the centered lens plus a deflection `P s` (tested). The ODE solvers use the same frame for field components: they evaluate the equations at x − s − t(z − z_c), x′ − t, so a shifted or tilted field lens traces alike under every solver (exactly for the paraxial equations, to first order in the tilt for the non-paraxial ones).
 - **Deflector dispersion is first order.** It is the entry `M[x', delta]`: −γ/(1+γ)·α for a magnetic deflector, −(γ²+1)/(γ(γ+1))·α for an electrostatic one.
 - **Round-lens chromatic aberration (x·delta, x'·delta) is second order.** It belongs in the second-order map.
 
@@ -176,33 +176,42 @@ $$
 M_\text{lab} = T(s, t)\; M_\text{local}\; T(-s, -t).
 $$
 
-For a thin lens shifted by $s_x$, this gives $x' \to x' - P(x - s_x)$: the centred lens plus a deflection $P s_x$.
+For a thin lens shifted by $s_x$, this gives $x' \to x' - P(x - s_x)$: the centered lens plus a deflection $P s_x$.
 
 Higher orders follow the TRANSPORT convention. They are stored in `TransferMap.higher` as tensors T[i,j,k], U[i,j,k,l], … acting on the 5-vector (not the homogeneous one), so nothing is counted twice. `TransferMap.apply` already evaluates them. Truncated *composition* is not written yet, which is why the solver applies element maps one after another instead of multiplying out a single system map.
 
 ## Forward model
 
-`OpticalSystem` is an ordered set of components. **Drifts are not components**: they are the gaps between positions, so moving a lens is differentiable. In the legacy code, a lens snapped to the z-grid and had zero position gradient.
+`OpticalSystem` is an ordered set of components. **Drifts are not components**: they are the gaps between positions, so a lens position is a parameter like any other and moving a lens is differentiable.
 
 Solvers never touch components directly. They walk `system.segments(z_start, z_end)`, a list of:
 
 - `Gap(z0, z1)`: field-free space, which every solver treats as a drift. This is exact at every order, because a straight line is linear in slope coordinates.
-- `Element(component)`: a thin element (`z_start == z_end`) or an extended one (`DoubleDeflector`, `RoundFieldLens`).
+- `Element(component)`: a thin element (`z_start == z_end`), including each thin action of an extended component such as the two kicks of a `DoubleDeflector`.
+- `FieldSpan(z0, z1, components)`: a stretch covered by one or more round field lenses, whose axial profiles superpose.
+- `FieldPiece(z0, z1, component)`: a stretch of one multipole or 3D field. These fields are expanded on their own, so nothing else may overlap them.
+
+The segments come from a sweep over breakpoints: every field's start and end, every thin element, and the ends of the span. So thin components (planes, apertures, deflectors) can sit inside any field, and a trace can start or stop inside one; the field is then crossed in pieces.
 
 A component implements `local_transfer_map(order, voltage)`, its map in its own aligned frame. The base class adds misalignment. Elements that are not polynomial maps override `apply(rays)`:
-- **Aperture:** a mask; its map is the identity. With `edge_width > 0` the edge is soft: rays in the band `radius ± edge_width/2` keep a smoothstep fraction of their weight. That makes current and weighted spot sizes differentiable in `radius`, so the aperture can be optimized, e.g. the smallest spot subject to a minimum current (`SpotSize` + `Transmission(target, at_least=True)`; see `examples/optimize_lenses.py`). The gradient comes only from rays inside the band, so it should hold several of them. Use a hard edge for plain simulation.
+- **Aperture:** a mask; its map is the identity. With `edge_width > 0` the edge is soft: rays in the band `radius ± edge_width/2` keep a smoothstep fraction of their weight. That makes current and weighted spot sizes differentiable in `radius`, so the aperture can be optimized, e.g. the smallest spot subject to a minimum current (`SpotSize` + `Transmission(target, at_least=True)`; see `examples/other-examples/optimize_lenses.py`). The gradient comes only from rays inside the band, so it should hold several of them. Use a hard edge for plain simulation.
 - **Biprism:** a kick depending on sign(x); it has no map, so a system containing one has `trace.transfer_map = None`.
 
 ## Solvers
 
-`SolverBase.trace` owns the loop over segments and records `Plane`s, the composed map, and optionally the trajectory. A solver only decides how to cross an element:
+`SolverBase.trace` owns the loop over segments and records `Plane`s, the composed map, and optionally the trajectory. A solver only decides how to cross each kind of segment:
 
-| Element | `TransferMatrixSolver(order)` | `ODESolver(equations, integrator)` |
+| Segment | `TransferMatrixSolver(order)` | `ODESolver(equations, integrator)` |
 |---|---|---|
-| thin | its map | its map / `apply` |
-| field (`FieldComponent`) | its thick-lens map | integrate `equations.bind(component, voltage)` with the integrator |
+| `Element` | its map | its map, or `apply` |
+| `FieldSpan` | the span's map, from principal rays (`span_transfer_map`) | integrate the equations of the summed profiles |
+| `FieldPiece` | the piece's map, from principal rays (`field_transfer_map`) | integrate the non-paraxial equations of the field |
 
-So a system of thin elements traces identically under both solvers (tested). A `RoundFieldLens` traces under the paraxial `ODESolver` today; the transfer-matrix solver needs `RoundFieldLens.local_transfer_map`, which is still a stub.
+So a system of thin elements traces identically under both solvers, and so do field lenses, to the accuracy of the maps (both tested). Multipole and 3D fields need the non-paraxial equations: the paraxial `ODESolver` refuses them.
+
+The maps of field segments are traced internally with RK4, and two choices make them independent of the lens size:
+- the step is the default `dz` or less, so that at least `MAP_MIN_STEPS` (1000) steps cross the shortest field (`map_integrator`). `OpticalSystem.gaussian_image` uses the same step;
+- non-paraxial maps are the linear part of a trace of principal rays of height and slope `r_interest`. Its default is 1 µm, smaller in proportion for fields shorter than 1 cm (`default_r_interest`), so that the rays sample the same fraction of a small lens's bore as of a large one. The linearization error goes as `r_interest`²; pass a smaller value for maps that must compose exactly.
 
 ## Aberrations
 
@@ -212,15 +221,17 @@ A basis is a list of terms of the aberration function, `chi = Re[c · norm · om
 
 The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR least squares, which is differentiable. Fitting chi rather than free polynomials ties together, for example, the two deviation monomials of B2.
 
-- **Axial terms** use the polar notation C_nm, φ_nm of wave-optics codes, so `coefs.to_polar()` returns `{"C10", "C12", "phi12", ...}` (in metres; check the sign convention of C10 before passing it to a wave-optics code).
+- **Axial terms** use the polar notation C_nm, φ_nm of wave-optics codes, so `coefs.to_polar()` returns `{"C10", "C12", "phi12", ...}` (in meters; check the sign convention of C10 before passing it to a wave-optics code).
 - **Off-axial terms** (`round_lens(order=3)`) are the Seidel set, whose imaginary parts are the anisotropic aberrations of magnetic lenses.
 - **Every basis includes `shift`**, which absorbs deflections so they do not leak into C10.
+- **Chromatic terms.** `chromatic=k` adds each term times δ¹ … δᵏ, named `<term>_d<k>`, fitted from rays with a spread in δ (the fifth state column). `C10_d1` is the chromatic change of focus, from which Cc follows; an uncorrected lens fits a negative one.
+- **Uncertainties.** The fit reports a standard error for every coefficient, from the residuals and the design matrix, *given the basis*: a term left out of the basis shows up as a systematic error that the standard errors don't include. `coefs.significance(name)` and `coefs.significant(threshold)` tell real terms from fitting noise, which matters for the parasitic terms of a misaligned system.
 
 **Convention:** the coefficients relate *image-plane positions* to *input slopes and positions*. A drift `dz` past a focus fits as `C10 = dz`. To refer them to image-side slopes (as a probe's Cs is quoted), use `coefs.rescaled(slope_scale=angular_magnification)`.
 
 ## Units and numerics
 
-- SI throughout (m, V, T). The em-widgets kit uses SI too; the rest of that kit uses Å.
+- SI throughout (m, V, T).
 - float64 by default: third-order ray aberrations sit ~1e-6 below the paraxial terms.
   - `set_default_dtype(torch.float32)` builds every later parameter, ray and table in float32, which Apple GPUs (MPS) need. Paraxial traces and C30 then agree with float64 to a few parts in 1e4, but fifth-order terms do not survive. Call it before building anything.
   - Tolerances that guard grid lookups and spline edges scale with the dtype's machine epsilon.
@@ -228,24 +239,15 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
   - Factories put new tensors on the device of the data they come from; `Rays.from_*` take `device=`.
   - The RK4 loop reads nothing back from the GPU per step: the integrator passes each half step's index into the precomputed tables.
 - Memory: `IntegratorParams.RK4(dz, checkpoint=True)` keeps the state only every ~√n steps and recomputes the rest during backward (`checkpoint=k`: every k steps). 3D B-spline maps are evaluated in chunks of rays, since each point gathers (order + 1)³ coefficients per channel.
-- Use the relativistic potential `phi_hat = phi (1 + e phi / 2mc²)` in every ray equation (`constants.relativistic_potential`). The em-widgets kit is non-relativistic, which is about 20% off at 200 kV.
-- Integrators: RK4 or adaptive DOPRI45 for the z-domain equations. Velocity-Verlet is second-order and symplectic only for velocity-independent forces. The magnetic force and the electrostatic damping term (φ'/2φ) r' both depend on velocity, so it is not a good fit for either. For time-domain Lorentz tracing through field maps, use the Boris pusher.
-*Currently, only verlocity Verlet and RK4 are implemented.*
+- Every ray equation uses the relativistic potential `phi_hat = phi (1 + e phi / 2mc²)` (`constants.relativistic_potential`). Leaving it out is about 20% off at 200 kV.
+- Integrators: `ODESolver` integrates with fixed-step RK4. Choose `dz` small against the shortest length over which the field changes, and check by halving it: the error should fall about 16×. A velocity-Verlet step exists but is not wired into the solver, because it is second order and symplectic only for velocity-independent forces, and both the magnetic force and the electrostatic damping term (φ'/2φ) r' depend on velocity. Adaptive DOPRI45 for the z-domain equations and a Boris pusher for time-domain tracing are planned ([roadmap.md](roadmap.md)).
 - LBFGS is the default optimizer. Its tolerances are absolute and tightened for SI-scale losses: a 2 µm error is a loss of 4e-12.
 
-## What is next, in suggested order
+## Current limits
 
-1. Direct comparison and validation against existing tracers such as GPT and EOD
-2. Add overlapping field support for both multipole and 3D fields
-3. Convergence guards and warnings in order to protect against poor results in the field expansion.
-4. Implementation of integrator Dormand-Prince 45
-5. Incorporating time-domain Lorentz/Boris solver, this allowes movement of electrons in more complex shapes including negative z direction and ortogonal to optical axis.
+- Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
+- Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
+- The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
+- Nothing checks at trace time that the Laplace series converges at the rays' radius, or that `dz` resolves the field.
 
-For the longer view, see [roadmap.md](roadmap.md).
-
-## Adding things
-
-- **A component:** subclass `ComponentBase`. Store physical quantities with `as_parameter`, list the constructor arguments in `config_fields` so `OpticalSystem.to_config()` round-trips, and implement `local_transfer_map`. Override `apply` for anything that is not a polynomial map.
-- **A solver:** subclass `SolverBase` and implement `propagate(component, rays) -> (rays, map | None)`. Then add a `SolverParams` dataclass and a `case` in `SolverBase.from_params`.
-- **An objective:** subclass `Objective` (a dataclass) and implement `loss(evaluation)`. Read everything through the `Evaluation`: `evaluation.rays(plane)`, `.trace`, `.gaussian_image`, `.focal_length`, `.aberrations(basis, plane)`. It computes each on first use and shares it across the objectives in one loss evaluation. Rays are traced only if an objective asks for them, and never for objectives that work from the transfer map.
-- **Tests:** `uv run pytest`. `torch.func.functional_call(system, {"components.C1.power": p}, (rays,))` treats the system as a pure function of its parameters, which is how `test_optimize.py` runs `gradcheck`. Parameters are named `components.<component name>.<parameter>`, because components are stored in an `nn.ModuleDict` keyed by name.
+[roadmap.md](roadmap.md) lists these and the rest of the open work.

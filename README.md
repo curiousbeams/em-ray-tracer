@@ -40,4 +40,9 @@ system["C2"].learn("power")
 tracer.optimize(ImagePlane(target=1.2), num_iters=10)
 ```
 
-New to the code? Work through [docs/walkthrough.md](docs/walkthrough.md), a self-guided tour with questions and answers. See `examples/` for runnable scripts, [docs/architecture.md](docs/architecture.md) for the design reference and conventions used throughout EM Ray Tracer. Use [docs/roadmap.md](docs/roadmap.md) for where the project is headed, and [docs/progress.md](docs/progress.md) for what is done so far.
+## Documentation
+
+- `examples/`: runnable scripts. `use-showcase/` has end-to-end examples, and `other-examples/` shorter ones on single features.
+- [docs/architecture.md](docs/architecture.md): how the package is built, and the conventions used throughout.
+- [docs/roadmap.md](docs/roadmap.md): what works, how it has been validated, and what is planned.
+- [docs/contributing.md](docs/contributing.md): setup, tests, and how to add components, fields, solvers and objectives.

@@ -1,10 +1,6 @@
-"""The tests the student's field and ODE work has to pass.
-
-Each one is marked xfail(strict=True, raises=NotImplementedError). They fail now because
-the stubs raise. Once a stub is implemented, a passing test turns into an XPASS, which
-strict mode reports as a failure: that is the cue to delete the marker. The expected values
-come from the em-widgets kit tests (test/paraxial.test.js, test/nonparaxial.test.js), made
-relativistic.
+"""Closed-form checks of the field derivatives, the paraxial equations, the thick-lens maps
+and the Laplace expansion. The expected values are the non-relativistic ones of the em-widgets
+kit tests (test/paraxial.test.js, test/nonparaxial.test.js), made relativistic.
 """
 
 import math
@@ -22,8 +18,6 @@ from em_ray_tracer.solvers.transfer_matrix import TransferMatrixSolver
 from em_ray_tracer.system import OpticalSystem
 
 pytestmark = pytest.mark.float64  # closed-form rays and finite differences
-
-stub = pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="stub")
 
 GLASER = dict(B0=0.01, a=0.0075)
 VOLTAGE = 1000.0

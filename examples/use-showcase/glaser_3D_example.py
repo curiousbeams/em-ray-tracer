@@ -62,9 +62,9 @@ def make_rays(points_xy: np.ndarray) -> Rays:
 
 def trace(system: OpticalSystem, rays: Rays):
     solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=DZ))
-    return RayTracer.from_models(
-        system, rays, solver=solver, z_end=Z_END, verbose=False
-    ).trace(record=True)
+    return RayTracer.from_models(system, rays, solver=solver, z_end=Z_END, verbose=False).trace(
+        record=True
+    )
 
 
 def xy(rays: Rays) -> np.ndarray:
@@ -124,7 +124,7 @@ def main(screenshot: str | None = None):
     plot_rays_3d(spoke_trace, plotter=pl, color=SPOKE_COLOR, line_width=3.5)
 
     # the lenses, as translucent tubes around each field's centre (green: +B, magenta: -B)
-    #for zc, color in zip(LENS_Z, LENS_COLORS):
+    # for zc, color in zip(LENS_Z, LENS_COLORS):
     #    tube = pv.Cylinder(
     #        center=(0, 0, zc), direction=(0, 0, 1), radius=A, height=2 * A, resolution=64
     #    )
