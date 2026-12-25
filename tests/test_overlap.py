@@ -17,6 +17,7 @@ from em_ray_tracer import (
     TransferMatrixSolver,
 )
 from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
+from em_ray_tracer.solvers.ode import map_integrator
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.system import Element, FieldSpan, Gap
 from em_ray_tracer.transfer_map import deflection_map, drift_map
@@ -124,9 +125,14 @@ def test_glaser_plus_schiske_equals_one_profile_with_both(name):
     )
 
 
+def map_steps(lens):
+    """The integrator the transfer-matrix solver's maps use across ``lens``."""
+    return map_integrator(float((lens.z_end - lens.z_start).detach()))
+
+
 def test_overlapping_tails_trace_alike_under_both_solvers():
     lenses = (RoundFieldLens.glaser(**GLASER, z=0.0), RoundFieldLens.glaser(**GLASER, z=0.012))
-    ode = final(ODESolver.paraxial(), *lenses)
+    ode = final(ODESolver.paraxial(map_steps(lenses[0])), *lenses)
     tm = final(TransferMatrixSolver(), *lenses)
     torch.testing.assert_close(tm, ode, rtol=1e-10, atol=1e-16)
 
@@ -283,7 +289,7 @@ def test_double_deflector_around_a_thin_lens_is_kick_drift_lens_drift_kick():
 def test_double_deflector_inside_a_lens_field():
     dd = DoubleDeflector((2e-3, -1e-3), z=-0.01, z_2=0.004, pivot=0.1).learn("tilt")
     lens = RoundFieldLens.glaser(**GLASER, z=0.0)
-    ode = final(ODESolver.paraxial(), dd, lens)
+    ode = final(ODESolver.paraxial(map_steps(lens)), dd, lens)
     tm = final(TransferMatrixSolver(), dd, lens)
     torch.testing.assert_close(tm, ode, rtol=1e-10, atol=1e-16)
     system = OpticalSystem.from_components(dd, lens, Plane(z=0.1, name="out"))

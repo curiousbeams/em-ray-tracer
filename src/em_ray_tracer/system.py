@@ -107,7 +107,53 @@ class FieldSpan:
         return span_transfer_map(self, order=order, voltage=voltage, r_interest=r_interest)
 
 
-Segment = Gap | Element | FieldSpan
+@dataclass(frozen=True, eq=False)
+class FieldPiece:
+    """``z0`` to ``z1`` inside one multipole or 3D field component.
+
+    These fields are expanded or interpolated on their own, so no other field may overlap them.
+    Thin components (planes, apertures) can sit inside one, and the span's ends can cut it: the
+    schedule then crosses it in pieces. A piece over the whole extent is crossed exactly as the
+    component on its own.
+    """
+
+    z0: torch.Tensor
+    z1: torch.Tensor
+    component: ComponentBase
+
+    @property
+    def is_field(self) -> str:
+        return self.component.is_field
+
+    @property
+    def whole(self) -> ComponentBase | None:
+        """The component, if the piece is its whole extent; else ``None``."""
+        c = self.component
+        if abs(_value(self.z0) - _value(c.z_start)) > _TOL:
+            return None
+        if abs(_value(self.z1) - _value(c.z_end)) > _TOL:
+            return None
+        return c
+
+    def transfer_map(
+        self, order: int = 1, voltage: float | None = None, r_interest: float | None = None
+    ) -> TransferMap:
+        """The piece's map: the component's own over its whole extent, otherwise traced with
+        principal rays over the piece, misalignment included."""
+        if (c := self.whole) is not None:
+            return c.transfer_map(order=order, voltage=voltage, r_interest=r_interest)
+        from em_ray_tracer.solvers.ode import field_transfer_map
+
+        local = field_transfer_map(
+            self.component, order, voltage, r_interest, z0=self.z0, z1=self.z1
+        )
+        return self.component.to_lab(local, self.z0, self.z1)
+
+
+Segment = Gap | Element | FieldSpan | FieldPiece
+
+# the marks where a field starts or ends: round fields superpose, the others ("solo") don't
+_FIELD_MARKS = ("on", "off", "solo_on", "solo_off")
 
 
 def _value(z: torch.Tensor | float) -> float:
@@ -118,7 +164,8 @@ class OpticalSystem(nn.Module, OptimizerMixin):
     """Components placed along z, the forward model shared by every solver.
 
     Solvers never look at the components directly. They walk :meth:`segments`, an ordered
-    list of :class:`Gap` and :class:`Element`, and each solver decides how to cross each kind.
+    list of :class:`Gap`, :class:`Element`, :class:`FieldSpan` and :class:`FieldPiece`, and each
+    solver decides how to cross each kind.
     That is what makes solvers interchangeable.
 
     Components are stored in an ``nn.ModuleDict`` keyed by name, so parameters are named
@@ -223,14 +270,16 @@ class OpticalSystem(nn.Module, OptimizerMixin):
 
         A sweep over breakpoints: the span's ends, every field component's start and end, and
         every thin action. Between consecutive breakpoints the space is a :class:`Gap` if no
-        field covers it and a :class:`FieldSpan` of the fields that do. Each thin action is an
-        :class:`Element` at its own z. So fields superpose, and thin components (apertures,
-        planes, the two kicks of a ``DoubleDeflector``) can sit inside fields.
+        field covers it, a :class:`FieldSpan` of the round fields that do, or a
+        :class:`FieldPiece` of the one multipole or 3D field that does. Each thin action is an
+        :class:`Element` at its own z. So round fields superpose, and thin components
+        (apertures, planes, the two kicks of a ``DoubleDeflector``) can sit inside any field.
 
         - Breakpoints are the components' own tensors, and segments are emitted even at zero
           length, so gradients reach every position.
         - A field that reaches past either end of the span is clipped to it, so rays can start
           or stop inside a field.
+        - A multipole or 3D field can't be superposed: another field overlapping it raises.
         - An extended component that can't be split (``thin_parts()`` is ``None``) is crossed
           whole; anything inside it, or a span that cuts it, raises.
         - Thin components outside the span are skipped.
@@ -242,20 +291,22 @@ class OpticalSystem(nn.Module, OptimizerMixin):
 
         # (value, tensor, kind, payload); sorted by value, ties keep insertion order
         marks: list[tuple[float, torch.Tensor, str, Any]] = []
-        active: list[ComponentBase] = []  # fields that start before the span
+        active: list[ComponentBase] = []  # round fields that start before the span
+        solo: list[ComponentBase] = []  # a multipole or 3D field, which nothing may overlap
         for c in self.ordered():
             c0, c1 = _value(c.z_start), _value(c.z_end)
             if c1 < lo - _TOL or c0 > hi + _TOL:
                 continue
-            if c.is_field == "axial":
+            if c.is_field in ("axial", "multipole", "3D"):
                 if c1 <= lo + _TOL or c0 >= hi - _TOL:
                     continue  # touches the span at one end only
+                on, off = ("on", "off") if c.is_field == "axial" else ("solo_on", "solo_off")
                 if c0 < lo - _TOL:
-                    active.append(c)
+                    (active if c.is_field == "axial" else solo).append(c)
                 else:
-                    marks.append((c0, c.z_start, "on", c))
+                    marks.append((c0, c.z_start, on, c))
                 if c1 <= hi + _TOL:
-                    marks.append((c1, c.z_end, "off", c))
+                    marks.append((c1, c.z_end, off, c))
                 continue
             parts = c.thin_parts()
             if parts is None:
@@ -273,36 +324,51 @@ class OpticalSystem(nn.Module, OptimizerMixin):
                     marks.append((pz, part.z_start, "thin", part))
         marks.sort(key=lambda m: m[0])
 
+        def no_overlap(name: str):
+            fields = [*active, *solo]
+            if solo and len(fields) > 1:
+                raise ValueError(
+                    f"{name} overlaps the field of {[f.name for f in fields]}. A multipole or 3D "
+                    "field can't be superposed with other fields."
+                )
+
         segments: list[Segment] = []
         cursor = z_start
         inside: ComponentBase | None = None  # an unsplittable component being crossed
+        no_overlap("the start of the span")
         for value, z, kind, payload in [*marks, (hi, z_end, "end", None)]:
             if inside is not None:
                 if kind == "whole_end" and payload is inside:
                     cursor, inside = z, None
                     continue
-                if value < _value(inside.z_end) - _TOL or kind in ("on", "off"):
+                if value < _value(inside.z_end) - _TOL or kind in _FIELD_MARKS:
                     name = getattr(payload, "name", "the end of the span")
                     raise ValueError(
                         f"{name} at {value} lies inside {inside.name} "
                         f"[{_value(inside.z_start)}, {_value(inside.z_end)}]. Overlapping "
                         "an extended component that can't be split is not supported."
                     )
-            segments.append(FieldSpan(cursor, z, tuple(active)) if active else Gap(cursor, z))
+            if solo:
+                segments.append(FieldPiece(cursor, z, solo[0]))
+            elif active:
+                segments.append(FieldSpan(cursor, z, tuple(active)))
+            else:
+                segments.append(Gap(cursor, z))
             cursor = z
             match kind:
-                case "on":
-                    active.append(payload)
-                case "off":
-                    active.remove(payload)
+                case "on" | "solo_on":
+                    (active if kind == "on" else solo).append(payload)
+                    no_overlap(payload.name)
+                case "off" | "solo_off":
+                    (active if kind == "off" else solo).remove(payload)
                 case "thin":
                     segments.append(Element(payload))
                 case "whole":
-                    if active:
+                    if active or solo:
+                        names = [f.name for f in [*active, *solo]]
                         raise ValueError(
-                            f"{payload.name} lies inside the field of "
-                            f"{[f.name for f in active]}. Overlapping an extended component "
-                            "that can't be split is not supported."
+                            f"{payload.name} lies inside the field of {names}. Overlapping an "
+                            "extended component that can't be split is not supported."
                         )
                     segments.append(Element(payload))
                     inside = payload
@@ -340,7 +406,7 @@ class OpticalSystem(nn.Module, OptimizerMixin):
                     m = c.transfer_map(order=order, voltage=voltage, r_interest=r_interest)
                     if m is None:
                         raise ValueError(f"{c.name} is not a polynomial map; trace rays instead")
-                case FieldSpan():
+                case FieldSpan() | FieldPiece():
                     m = seg.transfer_map(order=order, voltage=voltage, r_interest=r_interest)
             total = m if total is None else m @ total
         return total
@@ -389,15 +455,20 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         """The last real crossing of the axial ray from ``z_object``, as ``(z_image,
         magnification)``, or ``None`` if it never crosses after the object."""
         from em_ray_tracer.rays import Rays
-        from em_ray_tracer.solvers.ode import ODESolver
+        from em_ray_tracer.solvers.ode import ODESolver, map_integrator
 
         z0 = float(torch.as_tensor(z_object).detach())
+        extents = [
+            float((c.z_end - c.z_start).detach())
+            for c in self.components.values()
+            if c.is_field == "axial"
+        ]
         state = torch.zeros(2, 5, dtype=get_default_dtype(), device=self._device())
         state[0, 0] = 1.0  # g: unit height, parallel to the axis
         state[1, 1] = 1.0  # h: from the axis at unit slope
         with torch.no_grad():
             traj = (
-                ODESolver.paraxial()
+                ODESolver.paraxial(map_integrator(min(extents, default=0.0)))
                 .trace(self, Rays(state=state, z=z0, voltage=voltage), record=True)
                 .trajectory
             )

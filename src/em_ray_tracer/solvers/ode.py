@@ -5,8 +5,12 @@ are integrated with the chosen integrator (fixed-step RK4):
 
 - round fields arrive as ``FieldSpan`` segments (``cross``), superposed where they overlap, and
   work with both the paraxial and the non-paraxial equations;
-- multipole and 3D components are integrated on their own over their extent
-  (``integrate_field``), with the non-paraxial equations only.
+- multipole and 3D components arrive as ``FieldPiece`` segments (``cross``), one field each,
+  in pieces where thin components sit inside them, with the non-paraxial equations only.
+
+Maps and image searches made internally (``span_transfer_map``, ``field_transfer_map``,
+``OpticalSystem.gaussian_image``) take their step from ``map_integrator``, so that small lenses
+are resolved as well as large ones.
 
 A system of thin elements traces identically under either solver.
 """
@@ -28,7 +32,7 @@ from em_ray_tracer.rays import DELTA, STATE_DIM, XP, YP, Rays, X, Y
 from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.integrators import RHS, rk4_step
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
-from em_ray_tracer.system import FieldSpan
+from em_ray_tracer.system import FieldPiece, FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
 from em_ray_tracer.utilities.utils import as_tensor, device_of
 
@@ -247,18 +251,21 @@ class NonParaxialEquations(EquationsOfMotion):
         self.expansion_order = expansion_order
         self.f: RHS | None = None
 
-    def bind(self, field_component: FieldSpan | FieldComponent, voltage: float):
+    def bind(self, field_component: FieldSpan | FieldPiece | FieldComponent, voltage: float):
         # the expansion of the summed profiles, in lab z; it lives here, not on a component
         self.field_component = field_component
-        match field_component.is_field:
+        target = (
+            field_component.component
+            if isinstance(field_component, FieldPiece)
+            else field_component
+        )
+        match target.is_field:
             case "axial":
-                self.field = LaplaceExpansion(field_component, order=self.expansion_order)
+                self.field = LaplaceExpansion(target, order=self.expansion_order)
             case "3D":
-                self.field = field_component
+                self.field = target
             case "multipole":
-                self.field = MultipoleExpansion(
-                    _LensHarmonics(field_component), order=self.expansion_order
-                )
+                self.field = MultipoleExpansion(_LensHarmonics(target), order=self.expansion_order)
             case _:
                 raise TypeError(
                     f"type of field component is unknown, got {field_component.is_field}"
@@ -302,7 +309,7 @@ class NonParaxialEquations(EquationsOfMotion):
         fc = self.field_component
         if not hasattr(self.field, "pre_calc"):
             return
-        if isinstance(fc, FieldSpan):
+        if isinstance(fc, (FieldSpan, FieldPiece)):
             self.field.pre_calc(fc.z0, fc.z1, n_steps=n_steps)
         else:
             self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
@@ -322,7 +329,12 @@ def _field_frame(fields) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | No
     when they are shifted alike and not tilted; anything else would need each field expanded
     in its own frame, which the summed expansion of a ``FieldSpan`` cannot do.
     """
-    components = fields.components if isinstance(fields, FieldSpan) else (fields,)
+    if isinstance(fields, FieldSpan):
+        components = fields.components
+    elif isinstance(fields, FieldPiece):
+        components = (fields.component,)
+    else:
+        components = (fields,)
     if not any(c.is_misaligned for c in components):
         return None
     first = components[0]
@@ -372,15 +384,21 @@ class ODESolver(SolverBase):
 
     def cross(
         self,
-        span: FieldSpan,
+        span: FieldSpan | FieldPiece,
         rays: Rays,
         snapshots: list[Rays] | None = None,
         aligned: bool = False,
     ) -> tuple[Rays, None, list[Rays] | None]:
         """Integrate through the superposed fields of ``span``, from ``span.z0`` to ``span.z1``,
-        each where its ``shift`` and ``tilt`` put it (``aligned=True`` ignores them)."""
+        each where its ``shift`` and ``tilt`` put it (``aligned=True`` ignores them). A
+        ``FieldPiece`` of a multipole or 3D field needs the non-paraxial equations."""
         if rays.voltage is None:
             raise ValueError("Field components need the beam energy: set Rays(voltage=...)")
+        if isinstance(span, FieldPiece) and isinstance(self.equations, ParaxialEquations):
+            raise ValueError(
+                f"{type(span.component).__name__} needs the non-paraxial equations: "
+                "use ODESolver.nonparaxial"
+            )
         f = self._bound(span, rays.voltage, aligned, _has_delta(rays))
         state = self._integrate(f, span.z0, span.z1, rays, snapshots)
         return rays.replace(state=state, z=span.z1), None, snapshots
@@ -394,15 +412,8 @@ class ODESolver(SolverBase):
     ) -> tuple[Rays, None, list[Rays] | None]:
         """Integrate through one multipole or 3D field component over its whole extent, where
         its ``shift`` and ``tilt`` put it (``aligned=True`` ignores them)."""
-        if rays.voltage is None:
-            raise ValueError("Field components need the beam energy: set Rays(voltage=...)")
-        if isinstance(self.equations, ParaxialEquations):
-            raise ValueError(
-                f"{type(lens).__name__} needs the non-paraxial equations: use ODESolver.nonparaxial"
-            )
-        f = self._bound(lens, rays.voltage, aligned, _has_delta(rays))
-        state = self._integrate(f, lens.z_start, lens.z_end, rays, snapshots)
-        return rays.replace(state=state, z=lens.z_end), None, snapshots
+        piece = FieldPiece(lens.z_start, lens.z_end, lens)
+        return self.cross(piece, rays, snapshots=snapshots, aligned=aligned)
 
     def _bound(
         self, fields, voltage: float, aligned: bool = False, chromatic: bool | None = None
@@ -488,11 +499,39 @@ class ODESolver(SolverBase):
 #: when no ``r_interest`` is given. Unit rays (1 m, 1 rad) leave any real field and blow up.
 DEFAULT_R_INTEREST = 1e-6
 
+MAP_MIN_STEPS = 1000
+"""The fewest RK4 steps an internal map or image search takes across a field."""
 
-def _principal_scale(order: int, r_interest: float | None) -> float:
+
+def map_integrator(extent: float) -> IntegratorParams.RK4:
+    """The integrator for maps and image searches made internally across a field of length
+    ``extent`` [m]: the default RK4 step, or a finer one so that at least
+    :data:`MAP_MIN_STEPS` steps cover the field. Without it, a field a millimeter long would be
+    crossed in ten steps of the default 0.1 mm."""
+    default = IntegratorParams.RK4().dz
+    if extent <= 0:
+        return IntegratorParams.RK4(dz=default)
+    return IntegratorParams.RK4(dz=min(default, extent / MAP_MIN_STEPS))
+
+
+R_INTEREST_EXTENT = 10e-3
+"""Fields shorter than this [m] get principal rays smaller than :data:`DEFAULT_R_INTEREST`."""
+
+
+def default_r_interest(extent: float) -> float:
+    """The height and slope of the principal rays that linearize a nonlinear field of length
+    ``extent`` [m]: :data:`DEFAULT_R_INTEREST`, or less for fields shorter than
+    :data:`R_INTEREST_EXTENT`, in proportion. A fixed height would sample the aberrations of a
+    small lens, where it is a larger fraction of the bore, and spoil its linear map."""
+    if extent <= 0:
+        return DEFAULT_R_INTEREST
+    return DEFAULT_R_INTEREST * min(1.0, extent / R_INTEREST_EXTENT)
+
+
+def _principal_scale(order: int, r_interest: float | None, extent: float) -> float:
     if r_interest is not None:
         return r_interest
-    return 1.0 if order == 1 else DEFAULT_R_INTEREST
+    return 1.0 if order == 1 else default_r_interest(extent)
 
 
 def _map_from_principal(out_rays: torch.Tensor, scale: float) -> TransferMap:
@@ -514,18 +553,22 @@ def span_transfer_map(
     Order 1 traces them with the paraxial equations, higher orders with the non-paraxial ones
     (all with RK4); the map itself is linear either way, so at order > 1 it is the linear part
     of the non-paraxial trace, sampled with principal rays of height and slope ``r_interest``
-    (default :data:`DEFAULT_R_INTEREST` at order > 1, unit rays at order 1, where the
+    (default :func:`default_r_interest` at order > 1, unit rays at order 1, where the
     equations are linear). ``aligned`` traces in the components' own frame, ignoring their
     misalignment (``ComponentBase.transfer_map`` adds it back).
     """
     z0 = as_tensor(span.z0)
-    scale = _principal_scale(order, r_interest)
+    # the step and the principal rays follow the shortest field in the span, the same for
+    # every piece of it
+    extent = min(float((c.z_end - c.z_start).detach()) for c in span.components)
+    scale = _principal_scale(order, r_interest, extent)
     principal = Rays.principal(z=float(z0), voltage=voltage, r_interest=scale, device=z0.device)
     principal.state[4, 4] = scale  # the energy ray too, so the map is a linearization in delta
+    integrator = map_integrator(extent)
     if order == 1:
-        solver = ODESolver.paraxial()
+        solver = ODESolver.paraxial(integrator)
     else:
-        solver = ODESolver.nonparaxial(expansion_order=order)
+        solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
     out_rays = solver.cross(span, principal, aligned=aligned)[0].state
     return _map_from_principal(out_rays, scale)
 
@@ -535,17 +578,23 @@ def field_transfer_map(
     order: int = 1,
     voltage: float | None = None,
     r_interest: float | None = None,
+    z0: torch.Tensor | float | None = None,
+    z1: torch.Tensor | float | None = None,
 ) -> TransferMap:
     """The first-order map across a multipole or 3D field component from its principal rays,
-    traced with the non-paraxial equations to ``order`` (RK4) in the component's own frame.
-    ``r_interest`` is the height and slope of the principal rays (default
-    :data:`DEFAULT_R_INTEREST`): the field is nonlinear, so the map is its linearization at
-    that scale.
+    traced with the non-paraxial equations to ``order`` (RK4) in the component's own frame,
+    from ``z0`` to ``z1`` (default: its whole extent). ``r_interest`` is the height and slope
+    of the principal rays (default :func:`default_r_interest`): the field is nonlinear, so the
+    map is its linearization at that scale.
     """
-    z0 = as_tensor(fc.z_start, device=device_of(fc))
-    scale = DEFAULT_R_INTEREST if r_interest is None else r_interest
+    kw = {"device": device_of(fc)}
+    z0 = as_tensor(fc.z_start if z0 is None else z0, **kw)
+    z1 = as_tensor(fc.z_end if z1 is None else z1, **kw)
+    extent = float((fc.z_end - fc.z_start).detach())
+    scale = default_r_interest(extent) if r_interest is None else r_interest
     principal = Rays.principal(z=float(z0), voltage=voltage, r_interest=scale, device=z0.device)
     principal.state[4, 4] = scale
-    solver = ODESolver.nonparaxial(expansion_order=order)
-    out_rays = solver.integrate_field(fc, principal, aligned=True)[0].state
+    integrator = map_integrator(extent)
+    solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+    out_rays = solver.cross(FieldPiece(z0, z1, fc), principal, aligned=True)[0].state
     return _map_from_principal(out_rays, scale)

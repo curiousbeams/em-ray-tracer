@@ -270,8 +270,9 @@ class MultipoleFieldLens(FieldComponent):
     """A multipole element defined by the axial strengths of its harmonics, magnetic or
     electrostatic: m = 0 round, 1 dipole, 2 quadrupole, 3 hexapole, and so on.
 
-    Traced by ``ODESolver`` with the non-paraxial equations (``MultipoleExpansion``) over its
-    whole extent; it cannot overlap other components yet.
+    Traced by ``ODESolver`` with the non-paraxial equations (``MultipoleExpansion``). Its field
+    can't be superposed with other fields, but planes, apertures and other thin components can
+    sit inside it.
     """
 
     is_field = "multipole"

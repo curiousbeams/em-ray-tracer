@@ -163,3 +163,129 @@ def test_fit_about_the_axis_keeps_a_round_lens_round():
     allowed = {"o01w00", "o01w10", "o11w00", "o22w00", "o12w10", "o02w20", "o11w11", "o01w21"}
     assert set(about_mean.significant()) - allowed  # spurious terms about the mean
     assert set(about_axis.significant()) <= allowed
+
+
+# --- maps of small lenses take enough steps --------------------------------------------------
+
+
+@pytest.mark.float64
+def test_gaussian_image_scales_with_the_lens():
+    """Scaling a magnetic lens by s with B0 / s scales every ray by s, and so its image. The maps
+    behind gaussian_image used to take the default 0.1 mm step, which crosses a lens a fraction
+    of a millimeter long in a handful of steps."""
+
+    def image(s):
+        lens = RoundFieldLens.glaser(B0=0.05 / s, a=4 * MM * s, z=0.0)
+        z, m = OpticalSystem.from_components(lens).gaussian_image(-50 * MM * s, voltage=V)
+        return float(z) / s, complex(m)
+
+    (z_big, m_big), (z_small, m_small) = image(1.0), image(1e-2)
+    assert z_small == pytest.approx(z_big, rel=1e-9)
+    assert m_small == pytest.approx(m_big, rel=1e-9)
+
+
+@pytest.mark.float64
+def test_multipole_lens_map_scales_with_the_lens():
+    def focal_length(s):
+        lens = MultipoleFieldLens.from_axial_analytical(
+            {0: lambda z: _einzel(z / s)}, "electrostatic", z=0.0, half_extent=20 * MM * s
+        )
+        return float(abs(OpticalSystem.from_components(lens).focal_length(voltage=V))) / s
+
+    # below 1 cm the principal rays shrink with the field, so the small lenses agree exactly;
+    # their maps sample the third-order terms at 1e-4 of the field length, which moves the focus
+    # by parts in 10^6 (it was 10^-3 at s = 0.01 with 1 um rays)
+    assert focal_length(1e-2) == pytest.approx(focal_length(1e-1), rel=1e-9)
+    assert focal_length(1e-2) == pytest.approx(focal_length(1.0), rel=1e-5)
+
+
+# --- planes and apertures inside multipole and 3D fields -------------------------------------
+
+
+def _einzel(z):
+    return -5e3 * torch.exp(-((z / (4 * MM)) ** 2))
+
+
+def _quadrupole(z):
+    return 2e6 * torch.exp(-((z / (3 * MM)) ** 2))  # V/m^2
+
+
+def _rays():
+    state = torch.tensor([[1e-3, 0, 0, 0], [0, 2e-3, 5e-4, 0]], dtype=get_default_dtype())
+    return Rays.from_state(state, z=0.0, voltage=V)
+
+
+def test_plane_inside_a_multipole_lens():
+    """A plane in the middle of a MultipoleFieldLens splits it into two pieces. The rays at the
+    plane and at the end are those of the same profile as a RoundFieldLens, which could always
+    be split."""
+    from em_ray_tracer.system import Element, FieldPiece
+
+    kw = dict(z=50 * MM, half_extent=20 * MM)
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=2e-5))
+
+    def trace(lens):
+        system = OpticalSystem.from_components(
+            lens, Plane(z=50 * MM, name="mid"), Plane(z=100 * MM, name="out")
+        )
+        with torch.no_grad():
+            t = solver.trace(system, _rays())
+        return system, t.planes["mid"].state, t.planes["out"].state
+
+    system, *multi = trace(
+        MultipoleFieldLens.from_axial_analytical({0: _einzel}, "electrostatic", **kw)
+    )
+    _, *round_ = trace(RoundFieldLens.from_axial_analytical(_einzel, "electrostatic", **kw))
+    for m, r in zip(multi, round_):
+        torch.testing.assert_close(m, r, rtol=1e-12, atol=1e-15)
+    kinds = [
+        type(s) for s in system.segments(0.0) if getattr(s, "z0", 0) is not getattr(s, "z1", 1)
+    ]
+    assert FieldPiece in kinds and Element in kinds
+    # a span may also start inside it
+    assert isinstance(system.segments(40 * MM)[0], FieldPiece)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("solver", ["ode", "transfer_matrix"])
+def test_a_misaligned_multipole_lens_crossed_in_pieces_is_crossed_whole(solver):
+    from em_ray_tracer import TransferMatrixSolver
+
+    lens = MultipoleFieldLens.from_axial_analytical(
+        {0: _einzel, 2: _quadrupole},
+        "electrostatic",
+        z=50 * MM,
+        half_extent=20 * MM,
+        shift=(1e-4, -5e-5),
+        tilt=(2e-3, 1e-3),
+    )
+    if solver == "ode":
+        solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=1e-5))
+    else:
+        # each piece is linearized on its own, which composes to the whole only as the
+        # principal rays shrink: the mismatch goes as r_interest^2
+        solver = TransferMatrixSolver(r_interest=4e-8)
+    rays = Rays.from_state(_rays().state * 1e-3, z=0.0, voltage=V)  # small: the maps are linear
+
+    def final(*planes):
+        system = OpticalSystem.from_components(lens, *planes, Plane(z=100 * MM, name="out"))
+        with torch.no_grad():
+            return solver.trace(system, rays).planes["out"].state
+
+    whole = final()
+    pieces = final(Plane(z=45 * MM, name="a"), Plane(z=58 * MM, name="b"))
+    torch.testing.assert_close(pieces, whole, rtol=1e-8, atol=1e-14)
+
+
+def test_a_multipole_lens_cannot_overlap_another_field():
+    multi = MultipoleFieldLens.from_axial_analytical(
+        {0: _einzel}, "electrostatic", z=50 * MM, half_extent=20 * MM
+    )
+    for other in (
+        RoundFieldLens.glaser(B0=0.05, a=4 * MM, z=60 * MM),
+        MultipoleFieldLens.from_axial_analytical(
+            {2: _quadrupole}, "magnetic", z=75 * MM, half_extent=10 * MM
+        ),
+    ):
+        with pytest.raises(ValueError, match="can't be superposed"):
+            OpticalSystem.from_components(multi, other).segments(0.0)
