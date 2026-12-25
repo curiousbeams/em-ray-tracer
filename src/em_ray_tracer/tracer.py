@@ -76,6 +76,7 @@ class RayTracer:
         plane: str | None = None,
         trace: Trace | None = None,
         rotation: torch.Tensor | Literal["larmor", "standard"] = "standard",
+        reference: tuple[complex, complex] | None = None,
     ) -> AberrationCoefficients:
         """Fit ``basis`` (default: axial to third order) to the rays at ``plane``.
 
@@ -85,6 +86,11 @@ class RayTracer:
         used as given. Both named modes add the pi of a real inverted image, read from the
         paraxial slope map, so an uncorrected round lens fits a positive C30 and a negative
         C30 means a corrected system.
+
+        ``reference`` is the ``(w, omega)`` the expansion is made about; by default the mean
+        input position and slope of the rays. Off-axial fits of a round system want the axis,
+        ``(0, 0)``: about any other point, the same aberrations re-expand into terms that look
+        like those of a misaligned system.
         """
         trace = trace or self.trace()
         if isinstance(rotation, str) and rotation == "larmor":
@@ -97,7 +103,7 @@ class RayTracer:
                 theta = torch.zeros((), dtype=rays_out.state.dtype, device=rays_out.state.device)
             rotation = with_inversion(theta, trace.initial, rays_out)
         return AberrationCoefficients.from_trace(
-            trace, basis or AberrationBasis.axial(), plane, rotation=rotation
+            trace, basis or AberrationBasis.axial(), plane, reference=reference, rotation=rotation
         )
 
     # endregion --- forward ---

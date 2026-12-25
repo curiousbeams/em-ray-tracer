@@ -138,3 +138,28 @@ def test_uncertainties_flag_resolved_terms_and_survive_rescaling():
     image_side = third.rescaled(slope_scale=1 / abs(complex(M)))
     ratio = image_side.uncertainty["C30"] / third.uncertainty["C30"]
     torch.testing.assert_close(ratio, image_side["C30"] / third["C30"])
+
+
+@pytest.mark.float64
+def test_fit_about_the_axis_keeps_a_round_lens_round():
+    """Fitted about the mean of an off-centre set of object points, a round lens shows
+    non-round terms; about the axis, every term the symmetry forbids is unresolved."""
+    lens = RoundFieldLens.glaser(B0=0.05, a=4 * MM, z=50 * MM)
+    z_image, _ = OpticalSystem.from_components(lens).gaussian_image(0.0, voltage=V)
+    system = OpticalSystem.from_components(
+        RoundFieldLens.glaser(B0=0.05, a=4 * MM, z=50 * MM), Plane(z=float(z_image), name="image")
+    )
+    k = torch.arange(25, dtype=get_default_dtype())
+    radius, angle = 50e-6 * torch.sqrt((k + 0.5) / 25), k * math.pi * (3 - math.sqrt(5))
+    points = torch.stack([radius * torch.cos(angle), radius * torch.sin(angle)], dim=-1)
+    rays = Rays.from_object_points(points, 1e-3, n_azimuthal=16, n_shells=3, voltage=V)
+    tracer = RayTracer.from_models(
+        system, rays, solver=ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=1e-5))
+    )
+    trace = tracer.trace()
+    basis = AberrationBasis.full(3)
+    about_mean = tracer.fit_aberrations(basis, "image", trace, "larmor")
+    about_axis = tracer.fit_aberrations(basis, "image", trace, "larmor", reference=(0j, 0j))
+    allowed = {"o01w00", "o01w10", "o11w00", "o22w00", "o12w10", "o02w20", "o11w11", "o01w21"}
+    assert set(about_mean.significant()) - allowed  # spurious terms about the mean
+    assert set(about_axis.significant()) <= allowed
