@@ -8,7 +8,7 @@ import torch
 
 from em_ray_tracer import RoundFieldLens
 from em_ray_tracer.constants import get_default_dtype
-from em_ray_tracer.fields import GlaserField, SchiskeField
+from em_ray_tracer.fields import AxialField, GlaserField, SchiskeField
 
 B0, K, A, volt = 0.01, 0.6, 0.0075, 3000
 Z = torch.linspace(-0.05, 0.05, 41, dtype=get_default_dtype())
@@ -72,3 +72,41 @@ def test_field_lenses_copy_and_save_after_use(lens):
 def test_schiske_rejects_a_reflecting_strength():
     with pytest.raises(ValueError, match="reflected"):
         SchiskeField(k=1.0, a=A, voltage=volt)
+
+
+# --- the range of a field ---
+
+
+class _Flat(AxialField):
+    def derivative(self, n, z):
+        return {"magnetic": torch.ones_like(z) if n == 0 else torch.zeros_like(z)}
+
+
+class _Symmetric(_Flat):
+    half_extent = 0.02
+
+
+class _OffCentre(_Flat):
+    z_range = (0.01, 0.05)
+
+
+def test_a_field_gives_its_range_or_if_symmetric_its_half_extent():
+    for field, ends, centre in [
+        (_Symmetric(), (-0.02, 0.02), 0.0),
+        (_OffCentre(), (0.01, 0.05), 0.03),
+    ]:
+        assert field.z_range == ends
+        assert field.z_centre == pytest.approx(centre)
+        lens = RoundFieldLens(field, z=0.1)
+        assert float(lens.z_start) == pytest.approx(0.1 + ends[0])
+        assert float(lens.z_end) == pytest.approx(0.1 + ends[1])
+        middle = lens.axial_derivative(0, 0.1 + centre)["magnetic"]
+        assert float(middle) == 1.0
+    with pytest.raises(NotImplementedError, match="z_range"):
+        _Flat().z_range
+
+
+def test_builtin_symmetric_fields_have_a_range():
+    lens = RoundFieldLens.glaser(0.05, 4e-3, z=0.0)
+    assert lens.field.z_range == pytest.approx((-0.04, 0.04))
+    assert lens.field.half_extent == pytest.approx(0.04)

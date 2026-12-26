@@ -23,8 +23,8 @@ _TOL = 1e-3
 
 
 class SampledAxialField(AxialField):
-    """An axial profile sampled at ``z_samples`` [m], ascending. Their z = 0 is the component's ``z``; 
-    it doesn't need to be the middle of the samples, or among even among the samples."""
+    """An axial profile sampled at ``z_samples`` [m], ascending. Their z = 0 is the component's ``z``;
+    it doesn't need to be the middle of the samples, or even among the samples."""
 
     def __init__(
         self,
@@ -105,10 +105,6 @@ class SampledAxialField(AxialField):
         return cls(z_samples, field_samples, kind_set, grounded_check=grounded_check, **B_kwargs)
 
     @property
-    def half_extent(self) -> float:
-        return float((self.z_samples[-1] - self.z_samples[0]) / 2)
-
-    @property
     def z_range(self) -> tuple[float, float]:
         return float(self.z_samples[0]), float(self.z_samples[-1])
 
@@ -182,7 +178,6 @@ class FieldMap3D(Field3D):
             else:
                 points = float(start) + torch.cat([steps.new_zeros(1), steps.cumsum(0)])
             self.register_buffer(name, points.to(**kw))
-        self.register_buffer("half_extent", 0.5 * (self.grid_z[-1] - self.grid_z[0]))
 
     @property
     def grid(self) -> list[torch.Tensor]:

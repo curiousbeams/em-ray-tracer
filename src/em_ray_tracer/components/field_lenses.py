@@ -63,7 +63,7 @@ class FieldComponent(ComponentBase):
     ):
         super().__init__(z=z, **kwargs)
         if not 0.0 <= taper <= 1.0:
-            raise ValueError(f"taper is a fraction of the half-extent in [0, 1], got {taper}")
+            raise ValueError(f"taper is a fraction in [0, 1], got {taper}")
         self.field = field
         self.taper = float(taper)
         self.z_start_rel_cut = None
