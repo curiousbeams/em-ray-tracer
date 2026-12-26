@@ -8,6 +8,7 @@
   by ``ODESolver`` with the non-paraxial equations.
 """
 
+import math
 from typing import Self, Tuple
 
 import numpy as np
@@ -123,9 +124,9 @@ class SampledAxialField(AxialField):
 
 class FieldMap3D(Field3D):
     """The physical E [V/m] and B [T], as exported by a field solver, sampled on a regular grid
-    with the given ``origin`` and ``spacing`` [m]. The potential is recovered from E by an FFT
-    solve of laplacian(Phi) = -div(E) (E = -grad(Phi)), referenced to the mean of the first z
-    slice; that suits maps whose box edges are grounded."""
+    with the given ``origin`` and ``spacing`` [m]. The potential is recovered from E by
+    :func:`neumann_fft`, referenced to the mean of the first z slice; the field need not vanish
+    at the edges of the box."""
 
     def __init__(
         self,
@@ -328,7 +329,7 @@ class FieldMap3D(Field3D):
         )
 
     def setup(self):
-        phi = _efield_to_potential_fft(self.E, self.spacing)
+        phi = neumann_fft(self.E, self.spacing)
         self.register_buffer("Phi", phi)
         B_kwargs = self.B_kwargs
         B_kwargs.setdefault("order", 7)
@@ -356,42 +357,40 @@ class FieldMap3D(Field3D):
         return (E, B, Phi.squeeze(dim=-1) + voltage)  # same output shape as laplace
 
 
-def _efield_to_potential_fft(E, spacing):
-    """The potential Phi of the physical field E = -grad(Phi) on a uniform 3D grid, by FFT."""
-    nx, ny, nz, _ = E.shape
-    dx, dy, dz = spacing
-
-    dEx_dx = torch.zeros_like(E)[..., 0]
-    dEy_dy = torch.zeros_like(E)[..., 1]
-    dEz_dz = torch.zeros_like(E)[..., 2]
-
-    dEx_dx[1:-1, :, :] = (E[2:, :, :, 0] - E[:-2, :, :, 0]) / (2 * dx)
-    dEy_dy[:, 1:-1, :] = (E[:, 2:, :, 1] - E[:, :-2, :, 1]) / (2 * dy)
-    dEz_dz[:, :, 1:-1] = (E[:, :, 2:, 2] - E[:, :, :-2, 2]) / (2 * dz)
-
-    # Poisson equation: laplacian(Phi) = -div(E), as E = -grad(Phi)
-    rho = -(dEx_dx + dEy_dy + dEz_dz)
-    px, py, pz = nx // 2, ny // 2, nz // 2
-    pad = (pz, pz, py, py, px, px)
-    rho_p = torch.nn.functional.pad(rho, pad)
-    Nx, Ny, Nz = rho_p.shape
-
-    rho_fft = torch.fft.rfftn(rho_p)
-
-    kw = {"dtype": E.dtype, "device": E.device}
-    kx = 2 * torch.pi * torch.fft.fftfreq(Nx, d=dx, **kw)
-    ky = 2 * torch.pi * torch.fft.fftfreq(Ny, d=dy, **kw)
-    kz = 2 * torch.pi * torch.fft.rfftfreq(Nz, d=dz, **kw)
-    KX, KY, KZ = torch.meshgrid(kx, ky, kz, indexing="ij")
-
-    # Laplacian operator in Fourier space
-    denom = -(KX**2 + KY**2 + KZ**2)
-    denom[0, 0, 0] = 1.0  # Prevent division by zero
-
-    Phi_fft = rho_fft / denom
-    Phi_fft[0, 0, 0] = 0.0
-
-    Phi = torch.fft.irfftn(Phi_fft, s=rho_p.shape)
-    Phi = Phi[px : px + nx, py : py + ny, pz : pz + nz]
-    Phi -= Phi[:, :, 0].mean()
-    return Phi
+def neumann_fft(E, spacing):
+    """The potential Phi of the physical field E = -grad(Phi) on a uniform 3D grid: the
+    least-squares solution, by a cosine transform (via FFT). The slope of Phi at the faces of the
+    box comes from E, so the field need not vanish there. Phi has zero mean over the first z
+    slice."""
+    n = E.shape[:3]
+    rhs = torch.zeros(n, dtype=E.dtype, device=E.device)
+    lam = torch.zeros(n, dtype=E.dtype, device=E.device)
+    for d, h in enumerate(spacing):
+        Ed = E[..., d].movedim(d, 0)
+        s = -0.5 * (Ed[1:] + Ed[:-1])  # slope of Phi on each grid edge
+        zero = torch.zeros_like(Ed[:1])
+        rhs += (torch.diff(torch.cat([zero, s, zero]), dim=0) / h).movedim(0, d)
+        shape = [1, 1, 1]
+        shape[d] = n[d]
+        k = torch.arange(n[d], dtype=E.dtype, device=E.device)
+        lam += ((2 * torch.cos(math.pi * k / n[d]) - 2) / h**2).reshape(shape)
+    ext = rhs
+    for d in range(3):
+        ext = torch.cat([ext, ext.flip(d)], dim=d)  # even mirror: zero-flux faces
+    F = torch.fft.fftn(ext)[: n[0], : n[1], : n[2]]
+    for d in range(3):  # half-sample phase: DCT-II
+        shape = [1, 1, 1]
+        shape[d] = n[d]
+        k = torch.arange(n[d], dtype=E.dtype, device=E.device)
+        F = F * torch.exp(-0.5j * math.pi * k / n[d]).reshape(shape)
+    C = F.real / torch.where(lam == 0, torch.ones_like(lam), lam)
+    C[0, 0, 0] = 0
+    for d in range(3):  # inverse DCT-II along each axis
+        m = n[d]
+        k = torch.arange(m, dtype=E.dtype, device=E.device)
+        x = torch.arange(m, dtype=E.dtype, device=E.device) + 0.5
+        M = torch.cos(math.pi * torch.outer(x, k) / m) * (2 / m)
+        M[:, 0] = 1 / m
+        C = torch.movedim(torch.tensordot(M, C.movedim(d, 0), dims=1), 0, d)
+    C = C / 8  # each mirrored axis doubled the transform
+    return C - C[:, :, 0].mean()
