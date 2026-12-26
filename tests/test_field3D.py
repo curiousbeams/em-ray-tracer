@@ -236,7 +236,7 @@ def test_bad_steps_raise(bad):
 
 @pytest.mark.float64
 def test_from_csv_with_graded_axes(tmp_path):
-    """The rows land on the right points when the steps vary; z is centred on its extent."""
+    """The rows land on the right points when the steps vary, at the file's own z."""
     xs, ys = np.array([-1.0, -0.2, 0.0, 0.3, 1.0]), np.linspace(-1, 1, 5)  # mm
     zs = np.array([40.0, 43.0, 43.5, 44.0, 45.0, 48.0])
 
@@ -246,7 +246,7 @@ def test_from_csv_with_graded_axes(tmp_path):
     path = tmp_path / "map.csv"
     write_csv(path, "x_mm,y_mm,z_mm,Bx_mT,By_mT,Bz_mT", xs, ys, zs, bz)
     field = FieldMap3D.from_csv(str(path))
-    for got, want in zip(field.grid, (xs, ys, zs - 44)):
+    for got, want in zip(field.grid, (xs, ys, zs)):
         np.testing.assert_allclose(got.cpu().numpy(), want * 1e-3, rtol=0, atol=1e-11)
     expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
     np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12, atol=1e-15)
@@ -272,7 +272,7 @@ def write_csv(path, header, xs, ys, zs, bz):
         ),
     ],
 )
-def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns):
+def test_from_csv_converts_units_and_centres_x_and_y(tmp_path, header, columns):
     """Rows in any order fill the grid; the unit suffixes apply to renamed columns too."""
     xs, ys, zs = np.linspace(9, 11, 5), np.linspace(-1, 1, 5), np.linspace(40, 48, 17)  # mm
 
@@ -284,7 +284,7 @@ def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns)
     field = FieldMap3D.from_csv(str(path), columns=columns, centerxy=(10e-3, 0.0))
 
     np.testing.assert_allclose(field.spacing, (0.5e-3, 0.5e-3, 0.5e-3), rtol=1e-9)
-    np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, -4e-3), rtol=1e-9, atol=1e-15)
+    np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, 40e-3), rtol=1e-9, atol=1e-15)
     expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
     np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12)
     assert field.B[..., :2].abs().max() == 0
@@ -498,6 +498,17 @@ def test_map_covers_its_own_z_range(start):
     assert float(lens.z_start) == pytest.approx(0.05, abs=1e-8)
     assert float(lens.z_end) == pytest.approx(0.05 + length, abs=1e-8)
     torch.testing.assert_close(state, trace(-0.5)[1], rtol=0.0, atol=1e-8)
+
+
+def test_off_centre_map_keeps_its_range_when_moved_and_can_be_cut():
+    B = torch.zeros(9, 9, 9, 3, dtype=get_default_dtype())
+    lens = make_lens((None, B, (-4e-3, -4e-3, 0.02), (1e-3,) * 3), z=0.05)
+    lens = lens.to(torch.float32)
+    assert float(lens.z_start) == pytest.approx(0.07, abs=1e-7)
+    assert float(lens.z_end) == pytest.approx(0.078, abs=1e-7)
+    lens.z_end = 0.075
+    assert float(lens.z_start) == pytest.approx(0.07, abs=1e-7)
+    assert float(lens.z_end) == pytest.approx(0.075, abs=1e-7)
 
 
 def test_field_can_be_cut_at_its_centre():

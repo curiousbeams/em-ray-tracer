@@ -33,6 +33,18 @@ class AxialField(nn.Module, ABC):
     def half_extent(self) -> float:
         """Half-width [m] beyond which the field is negligible; sets the integration span."""
 
+    @property
+    def z_range(self) -> tuple[float, float]:
+        """Where the field starts and ends [m], in its own z. Symmetric about z = 0 unless the
+        field says otherwise, as sampled ones do."""
+        return -self.half_extent, self.half_extent
+
+    @property
+    def z_centre(self) -> float:
+        """The middle of the field itself [m], in its own z: the taper at each end is a fraction
+        of the distance from here to that end."""
+        return 0.0
+
 
 class MultipoleField(nn.Module, ABC):
     """A multipole field given by the axial strengths of its scalar-potential harmonics: per
@@ -54,6 +66,18 @@ class MultipoleField(nn.Module, ABC):
     @abstractmethod
     def half_extent(self) -> float:
         """Half-width [m] beyond which the field is negligible; sets the integration span."""
+
+    @property
+    def z_range(self) -> tuple[float, float]:
+        """Where the field starts and ends [m], in its own z. Symmetric about z = 0 unless the
+        field says otherwise, as sampled ones do."""
+        return -self.half_extent, self.half_extent
+
+    @property
+    def z_centre(self) -> float:
+        """The middle of the field itself [m], in its own z: the taper at each end is a fraction
+        of the distance from here to that end."""
+        return 0.0
 
     @property
     @abstractmethod

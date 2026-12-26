@@ -23,7 +23,8 @@ _TOL = 1e-3
 
 
 class SampledAxialField(AxialField):
-    """An axial profile sampled at ``z_samples``."""
+    """An axial profile sampled at ``z_samples`` [m], ascending. Their z = 0 is the component's ``z``; 
+    it doesn't need to be the middle of the samples, or among even among the samples."""
 
     def __init__(
         self,
@@ -80,6 +81,7 @@ class SampledAxialField(AxialField):
         self.register_buffer("z_samples", z_samples)
         self.register_buffer("values", values)
         self.kind_set = kind_set
+        self._z_centre = _centroid(z_samples, values)
 
     @classmethod
     def from_file(
@@ -105,6 +107,16 @@ class SampledAxialField(AxialField):
     @property
     def half_extent(self) -> float:
         return float((self.z_samples[-1] - self.z_samples[0]) / 2)
+
+    @property
+    def z_range(self) -> tuple[float, float]:
+        return float(self.z_samples[0]), float(self.z_samples[-1])
+
+    @property
+    def z_centre(self) -> float:
+        """The centroid of the squared profile. Not the middle of the samples: with a long tail
+        on one side, a taper measured from there would reach into the lens on the other."""
+        return self._z_centre
 
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         if not self.smoothed:
@@ -175,6 +187,10 @@ class FieldMap3D(Field3D):
     @property
     def grid(self) -> list[torch.Tensor]:
         return [self.grid_x, self.grid_y, self.grid_z]
+
+    @property
+    def z_range(self) -> tuple[float, float]:
+        return float(self.grid_z[0]), float(self.grid_z[-1])
 
     def _apply(self, fn, *args, **kwargs):
         out = super()._apply(fn, *args, **kwargs)
@@ -254,8 +270,8 @@ class FieldMap3D(Field3D):
         Lines starting with ``#`` are ignored.
 
         ``centerxy`` is the point (x, y) of the file's grid, in metres, that becomes the optical
-        axis; by default the axis is at the file's x = y = 0. The file's z coordinates are not
-        kept: the grid is centred on the lens's own z.
+        axis; by default the axis is at the file's x = y = 0. The file's z coordinates are kept,
+        relative to the lens's own z.
         """
         data = np.genfromtxt(
             path,
@@ -290,8 +306,7 @@ class FieldMap3D(Field3D):
 
         # origin handed to the lens: shifted so centerxy becomes (0, 0)
         cx, cy = (0.0, 0.0) if centerxy is None else centerxy
-        z_origin = -0.5 * float(np.sum(np.broadcast_to(spacing[2], shape[2] - 1)))  # centred
-        origin = (float(points[0][0]) - cx, float(points[1][0]) - cy, z_origin)
+        origin = (float(points[0][0]) - cx, float(points[1][0]) - cy, float(points[2][0]))
         if len(data) != int(np.prod(shape)):
             raise ValueError(
                 f"{len(data)} rows do not fill a {shape} grid ({int(np.prod(shape))} points)"
@@ -363,6 +378,19 @@ class FieldMap3D(Field3D):
         )
         E, B, Phi = torch.split(field_val, split_size_or_sections=[3, 3, 1], dim=-1)
         return (E, B, Phi.squeeze(dim=-1) + voltage)  # same output shape as laplace
+
+
+def _centroid(z: torch.Tensor, values: torch.Tensor) -> float:
+    """The centroid along ``z`` of the squared profiles ``values`` (n_fields, n_z), each scaled
+    to its own peak; the middle of the range if they are all zero."""
+    z, values = z.detach(), values.detach()
+    middle = (z[0] + z[-1]) / 2
+    peak = values.abs().amax(dim=-1, keepdim=True)
+    density = ((values / torch.where(peak > 0, peak, torch.ones_like(peak))) ** 2).sum(dim=0)
+    total = torch.trapezoid(density, z)
+    if not total > 0:
+        return float(middle)
+    return float(middle + torch.trapezoid(density * (z - middle), z) / total)
 
 
 def _axis_steps(spacing, n: int) -> torch.Tensor:

@@ -13,7 +13,8 @@ overlap other components yet. ``ODESolver`` integrates the ray equation through 
 ``TransferMatrixSolver`` uses the map from the principal rays g (g = 1, g' = 0) and h (h = 0,
 h' = 1) traced through it: at first order, the thick-lens matrix with the Larmor rotation.
 
-The field's own z coordinate is measured from the component's centre ``z``.
+The field's own z coordinate is measured from the component's ``z``. An analytic field is centred
+there; a sampled one lies wherever its samples put it (``field.z_range``).
 """
 
 import math
@@ -42,9 +43,10 @@ class FieldComponent(ComponentBase):
     ``FieldSpan`` segments, where every field covering an interval is superposed.
 
     The profile falls smoothly to zero at the extent: over the outer ``taper`` fraction of the
-    half-extent it is multiplied by a C^9 window (``fields.taper``). A field cut off at a
-    nonzero value would give rays a spurious rotation at the cut. ``taper=0`` keeps the hard
-    cut. In the core, the profile is the field's own.
+    distance from the field's centre (``field.z_centre``) to each end it is multiplied by a C^9
+    window (``fields.taper``). A field cut off at a nonzero value would give rays a spurious
+    rotation at the cut. ``taper=0`` keeps the hard cut. In the core, the profile is the field's
+    own.
 
     The default, 0.4 (a Glaser field is untouched within 6a), is wide enough that the window's
     derivatives stay on the scale of the tail's own: at 0.2 they inflate the fitted C70 of a
@@ -71,13 +73,13 @@ class FieldComponent(ComponentBase):
     def z_start(self) -> torch.Tensor:
         if self.z_start_rel_cut is not None:
             return self.z + self.z_start_rel_cut
-        return self.z - self.field.half_extent
+        return self.z + self.field.z_range[0]
 
     @property
     def z_end(self) -> torch.Tensor:
         if self.z_end_rel_cut is not None:
             return self.z + self.z_end_rel_cut
-        return self.z + self.field.half_extent
+        return self.z + self.field.z_range[1]
 
     @z_start.setter
     def z_start(self, value):
@@ -86,6 +88,23 @@ class FieldComponent(ComponentBase):
     @z_end.setter
     def z_end(self, value):
         self.z_end_rel_cut = as_parameter(value) - self.z
+
+    def _edges(self, zeta: torch.Tensor) -> tuple[bool, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Where ``zeta``, in the field's own z, lies in the taper: ``(core, inside, t, slope)``.
+
+        ``core``: every point is where the window is 1. ``inside``: which points are within the
+        extent. The window is S(t), with ``t`` running from 0 at the nearest end to 1 where the
+        core starts, and ``slope`` = dt/dzeta; both are meaningless for ``taper = 0``."""
+        (lo, hi), centre = self.field.z_range, self.field.z_centre
+        width_lo, width_hi = self.taper * (centre - lo), self.taper * (hi - centre)
+        at = zeta.detach()
+        core = bool(((at >= lo + width_lo) & (at <= hi - width_hi)).all())
+        inside = (at >= lo) & (at <= hi)
+        slope = torch.where(
+            at < centre, torch.full_like(at, width_lo), torch.full_like(at, -width_hi)
+        ).reciprocal()
+        t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
+        return core, inside, t, slope
 
     def config(self):
         raise NotImplementedError("config() for field components is not implemented yet")
@@ -120,7 +139,8 @@ class RoundFieldLens(FieldComponent):
         B_kwargs: dict | None = None,
         **kwargs,
     ) -> Self:
-        """From an on-axis profile exported by an FEM model (``z_samples`` relative to ``z``).
+        """From an on-axis profile exported by an FEM model (``z_samples`` relative to ``z``;
+        they need not be centred on it).
 
         ``B_kwargs`` go to the B-spline fit of :class:`SampledAxialField` (``order``,
         ``window_size``, ``lam``, ``extrapolate``; see :meth:`from_file_with_axial_samples`).
@@ -162,7 +182,8 @@ class RoundFieldLens(FieldComponent):
             For several kinds pass a tuple, e.g.
             ``("magnetic", "electrostatic")``.
         z : float
-            Position of the lens along the optical axis [m].
+            Position along the optical axis of the file's z = 0 [m], which need not be the
+            middle of the samples.
         delimiter : str, optional
             Column delimiter used in the file.
         grounded_check : bool, default True
@@ -225,22 +246,18 @@ class RoundFieldLens(FieldComponent):
 
     def axial_derivative(self, n: int, z: torch.Tensor | float) -> dict:
         """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
-        the profile), tapered at the ends. The field's own coordinate is measured from the lens
-        centre."""
+        the profile), tapered at the ends. The field's own coordinate is measured from the lens's
+        ``z``."""
         zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
-        half = float(self.field.half_extent)
-        width = self.taper * half
-        if bool((zeta.detach().abs() <= half - width).all()):
+        core, inside, t, slope = self._edges(zeta)
+        if core:
             return self.field.derivative(n, zeta)  # all in the core: the window is 1
-        if width == 0:  # a hard cut: the profile inside the extent, nothing outside
-            inside = zeta.detach().abs() <= half
+        if self.taper == 0:  # a hard cut: the profile inside the extent, nothing outside
             return {
                 kind: torch.where(inside, value, torch.zeros_like(value))
                 for kind, value in self.field.derivative(n, zeta).items()
             }
-        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
-        t = (half - zeta.abs()) / width
-        slope = -torch.sign(zeta) / width  # dt/dzeta
+        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t)
         window = [smoothstep(m, t) * slope**m for m in range(n + 1)]
         parts = [self.field.derivative(k, zeta) for k in range(n + 1)]
         return {
@@ -306,7 +323,7 @@ class MultipoleFieldLens(FieldComponent):
     def axial_derivative(self, m: int, n: int, z: torch.Tensor | float) -> dict:
         """The n-th z-derivative of harmonic ``m``'s strength at the absolute position ``z``
         (n = 0 is the strength itself), tapered at the ends. Returns {kind: (a, b)} like
-        ``MultipoleField.derivative``. The field's own coordinate is measured from the lens centre.
+        ``MultipoleField.derivative``. The field's own coordinate is measured from the lens's ``z``.
 
         The window multiplies the strength, which vanishes at the ends for every m >= 1 and for
         the grounded electrostatic potential at m = 0. The magnetic scalar potential of a round
@@ -315,20 +332,16 @@ class MultipoleFieldLens(FieldComponent):
         multiplies B = phi_b', as ``RoundFieldLens`` does; the potential itself (n = 0) is never
         used for the magnetic force and is returned as it is."""
         zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
-        half = float(self.field.half_extent)
-        width = self.taper * half
-        if bool((zeta.detach().abs() <= half - width).all()):
+        core, inside, t, slope = self._edges(zeta)
+        if core:
             return self.field.derivative(m, n, zeta)  # all in the core: the window is 1
-        if width == 0:  # a hard cut: the strengths inside the extent, nothing outside
-            inside = zeta.detach().abs() <= half
+        if self.taper == 0:  # a hard cut: the strengths inside the extent, nothing outside
             return {
                 kind: tuple(torch.where(inside, c, torch.zeros_like(c)) for c in value)
                 for kind, value in self.field.derivative(m, n, zeta).items()
             }
 
-        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t), t = (half - |zeta|) / width
-        t = (half - zeta.abs()) / width
-        slope = -torch.sign(zeta) / width  # dt/dzeta
+        # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t)
         window = [smoothstep(j, t) * slope**j for j in range(n + 1)]
         parts = [self.field.derivative(m, k, zeta) for k in range(n + 1)]  # {kind: (a, b)} each
 
@@ -361,12 +374,6 @@ class FieldLens(FieldComponent):
 
     is_field = "3D"
 
-    def __init__(self, field: AxialField | Field3D, *, z: float, taper: float = 0.4, **kwargs):
-        super().__init__(field, z=z, taper=taper, **kwargs)
-        if self.field.grid[2][-1] != -self.field.origin[2]:
-            self.z_end_rel_cut = self.field.grid[2][-1]
-            self.z_start_rel_cut = self.field.grid[2][0]
-
     @classmethod
     def from_3D_samples(
         cls,
@@ -379,7 +386,7 @@ class FieldLens(FieldComponent):
         **kwargs,
     ) -> Self:
         """A lens at ``z`` from E [V/m] and/or B [T] of shape (nx, ny, nz, 3); pass None for a
-        missing one. ``origin`` is the first grid point relative to the lens centre [m], and each
+        missing one. ``origin`` is the first grid point relative to the lens's ``z`` [m], and each
         entry of ``spacing`` the step of that axis, or its n - 1 steps (``torch.diff`` of the
         coordinates) if they vary. The potential follows from E by
         :func:`~em_ray_tracer.fields.sampled.efield_to_potential`. ``B_kwargs`` go to the
