@@ -9,6 +9,13 @@ Three swappable parts:
 ``RayTracer`` ties them together and optimizes the system's learnable parameters.
 """
 
+from importlib.metadata import PackageNotFoundError, version as _version
+
+try:
+    __version__ = _version("em-ray-tracer")
+except PackageNotFoundError:  # running from a source tree that is not installed
+    __version__ = "0+unknown"
+
 from em_ray_tracer.constants import (
     get_default_dtype as get_default_dtype,
     set_default_dtype as set_default_dtype,
@@ -54,3 +61,4 @@ from em_ray_tracer.optimize import (
     Transmission as Transmission,
 )
 from em_ray_tracer.tracer import RayTracer as RayTracer
+from em_ray_tracer.spot import fw50 as fw50, rms_radius as rms_radius

@@ -115,7 +115,7 @@ class MultipoleExpansion(Field3D):
             if count(m, nm) > 0 and not (m == 0 and nm.endswith("b"))  # s_0 = 0: no skew at m=0
         )
         S = len(names)
-        K = max((count(m, nm) for _, m, nm in names),default=1)
+        K = max((count(m, nm) for _, m, nm in names), default=1)
 
         used = {
             (m, order_of(m, k), kd, comp)

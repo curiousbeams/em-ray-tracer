@@ -11,6 +11,7 @@ import torch
 E_CHARGE = 1.602176634e-19  # |e| [C]
 M_E = 9.1093837015e-31  # electron rest mass [kg]
 C_LIGHT = 299_792_458.0  # [m/s]
+EPS0 = 8.8541878128e-12  # vacuum permittivity [F/m]
 REST_ENERGY_EV = M_E * C_LIGHT**2 / E_CHARGE  # m c^2 / e [V], ~511 kV
 
 ETA = math.sqrt(E_CHARGE / (2 * M_E))

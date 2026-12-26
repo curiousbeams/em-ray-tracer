@@ -192,8 +192,9 @@ class SolverBase(ABC):
     def cross(
         self, span: "FieldSpan", rays: Rays, snapshots: list[Rays] | None = None
     ) -> tuple[Rays, TransferMap | None, list[Rays] | None]:
-        """Cross ``span``, the superposed fields of one or more field components; return the
-        rays at ``span.z1`` and the span's map (``None`` if the solver makes none)."""
+        """Cross ``span``, the superposed round fields of one or more field components or a
+        piece of one multipole or 3D field (``FieldPiece``); return the rays at ``span.z1`` and
+        the span's map (``None`` if the solver makes none)."""
 
     def trace(
         self,
@@ -205,7 +206,7 @@ class SolverBase(ABC):
     ) -> Trace:
         """Trace ``rays`` from ``rays.z`` to ``z_end`` (default: the last component).
         Use record = "light" if you only want the edges of elements tracked"""
-        from em_ray_tracer.system import Element, FieldSpan, Gap
+        from em_ray_tracer.system import Element, FieldPiece, FieldSpan, Gap
 
         current = rays
         snapshots = [rays] if record else []
@@ -231,7 +232,7 @@ class SolverBase(ABC):
                         current, m, _ = self.propagate(component, current)
                     if isinstance(component, Plane):
                         planes[component.name] = current
-                case FieldSpan():
+                case FieldSpan() | FieldPiece():
                     if record is True:
                         current, m, snapshots = self.cross(seg, current, snapshots=snapshots)
                     elif record == "light":

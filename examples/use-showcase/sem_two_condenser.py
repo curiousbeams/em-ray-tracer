@@ -1,6 +1,6 @@
-"""SEM column with two condensers and an objective: the legacy v2 demo on the new API.
+"""SEM column with two condensers and an objective.
 
-Run: uv run python examples/sem_two_condenser.py [output.png]
+Run: uv run python examples/use-showcase/sem_two_condenser.py [output.png]
 """
 
 import math

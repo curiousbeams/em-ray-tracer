@@ -3,7 +3,7 @@
 from em_ray_tracer.components.base import ComponentBase
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.base import SolverBase
-from em_ray_tracer.system import FieldSpan
+from em_ray_tracer.system import FieldPiece, FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
 
 
@@ -38,9 +38,10 @@ class TransferMatrixSolver(SolverBase):
         return current, m, snapshots
 
     def cross(
-        self, span: FieldSpan, rays: Rays, snapshots: list[Rays] | None = None
+        self, span: FieldSpan | FieldPiece, rays: Rays, snapshots: list[Rays] | None = None
     ) -> tuple[Rays, TransferMap | None, list[Rays] | None]:
-        """Cross the superposed fields of ``span`` with its map (``FieldSpan.transfer_map``)."""
+        """Cross the fields of ``span`` with its map (``FieldSpan.transfer_map`` or
+        ``FieldPiece.transfer_map``)."""
         m = span.transfer_map(order=self.order, voltage=rays.voltage, r_interest=self.r_interest)
         current = rays.replace(state=m.apply(rays.state), z=span.z1)
         if snapshots is not None:

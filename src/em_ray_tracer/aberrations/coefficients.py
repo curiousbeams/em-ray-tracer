@@ -37,6 +37,7 @@ class AberrationCoefficients:
     basis: AberrationBasis
     residual_rms: torch.Tensor
     rotation: torch.Tensor
+    uncertainty: dict[str, torch.Tensor] | None = None
 
     # region --- entry points ---
 
@@ -50,15 +51,30 @@ class AberrationCoefficients:
         weight: torch.Tensor | None = None,
         rotation: torch.Tensor | Literal["standard"] = "standard",
         spread_tol: tuple[float, float] | None = None,
+        delta: torch.Tensor | None = None,
     ) -> Self:
-        """Fit from complex input slopes, input positions and output positions.
+        """Fit from complex input slopes, input positions and output positions (and the input
+        energy deviations ``delta``, which chromatic terms need).
 
         Without output slopes, "standard" can only fit the rotation from positions, modulo pi;
         :meth:`from_rays` also settles the inversion."""
-        values, residual, larmor_rotation = fit_coefficients(
-            basis, omega, w, w_out, weight=weight, spread_tol=spread_tol, rotation=rotation
+        values, residual, larmor_rotation, uncertainty = fit_coefficients(
+            basis,
+            omega,
+            w,
+            w_out,
+            weight=weight,
+            spread_tol=spread_tol,
+            rotation=rotation,
+            delta=delta,
         )
-        return cls(values=values, basis=basis, residual_rms=residual, rotation=larmor_rotation)
+        return cls(
+            values=values,
+            basis=basis,
+            residual_rms=residual,
+            rotation=larmor_rotation,
+            uncertainty=uncertainty,
+        )
 
     @classmethod
     def from_rays(
@@ -72,7 +88,8 @@ class AberrationCoefficients:
         """Fit output rays against the input rays they came from.
 
         ``reference`` is ``(w_ref, omega_ref)``; it defaults to the mean input position and
-        slope of the rays that reach the output alive. Dead rays get zero weight.
+        slope of the rays that reach the output alive. Dead rays get zero weight. Chromatic
+        terms use each ray's own delta, measured from the reference energy (not centred).
 
         ``rotation="standard"`` fits the image rotation from the ray positions (modulo pi) and
         takes the inversion of a real image from the paraxial slope map (``with_inversion``);
@@ -103,6 +120,7 @@ class AberrationCoefficients:
             weight=weight,
             rotation=rotation,
             spread_tol=spread_tol,
+            delta=rays_in.delta if basis.is_chromatic else None,
         )
 
     @classmethod
@@ -146,13 +164,26 @@ class AberrationCoefficients:
             if not term.is_axial or not term.name.startswith("C"):
                 continue
             n, m = term.name[1], term.name[2]
+            suffix = f"_d{term.energy}" if term.energy else ""  # chromatic: C10_d1, ...
             value = self.values[term.name]
             if term.multiplicity == 0:
-                out[f"C{n}{m}"] = float(value.real)
+                out[f"C{n}{m}{suffix}"] = float(value.real)
             else:
-                out[f"C{n}{m}"] = float(value.abs())
-                out[f"phi{n}{m}"] = float(self.angle(term.name))
+                out[f"C{n}{m}{suffix}"] = float(value.abs())
+                out[f"phi{n}{m}{suffix}"] = float(self.angle(term.name))
         return out
+
+    def significance(self, name: str) -> torch.Tensor:
+        """|value| / |uncertainty| of a term: how many standard errors it stands from zero.
+        See ``fit_coefficients`` for what the uncertainty of a traced fit means."""
+        if self.uncertainty is None:
+            raise ValueError("These coefficients carry no uncertainties")
+        value, sigma = self.values[name], self.uncertainty[name]
+        return value.abs() / sigma.abs().clamp_min(torch.finfo(sigma.abs().dtype).tiny)
+
+    def significant(self, threshold: float = 3.0) -> list[str]:
+        """The terms that stand more than ``threshold`` standard errors from zero."""
+        return [n for n in self.values if float(self.significance(n).detach()) > threshold]
 
     def rescaled(self, slope_scale: float = 1.0, position_scale: float = 1.0) -> Self:
         """Coefficients against omega' = slope_scale * omega and w' = position_scale * w.
@@ -161,13 +192,19 @@ class AberrationCoefficients:
         slope_scale^p position_scale^q. With the angular magnification as ``slope_scale``,
         this refers the coefficients to the image-side slope.
         """
-        values = {}
+        values, uncertainty = {}, None if self.uncertainty is None else {}
         for term in self.basis:
             a, b, c, d = term.powers
             factor = slope_scale ** (a + b - 1) * position_scale ** (c + d)
             values[term.name] = self.values[term.name] / factor
+            if uncertainty is not None:
+                uncertainty[term.name] = self.uncertainty[term.name] / factor
         return type(self)(
-            values=values, basis=self.basis, residual_rms=self.residual_rms, rotation=self.rotation
+            values=values,
+            basis=self.basis,
+            residual_rms=self.residual_rms,
+            rotation=self.rotation,
+            uncertainty=uncertainty,
         )
 
     def __repr__(self) -> str:

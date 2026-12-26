@@ -133,12 +133,19 @@ class ComponentBase(nn.Module, ABC):
         """The map in the lab frame: :meth:`local_transfer_map` conjugated by misalignment."""
         self.r_interest = r_interest
         local = self.local_transfer_map(order=order, voltage=voltage)
-        if local is None or not self.is_misaligned:
+        if local is None:
+            return local
+        return self.to_lab(local, self.z_start, self.z_end)
+
+    def to_lab(self, local: TransferMap, z_in, z_out) -> TransferMap:
+        """``local``, a map from ``z_in`` to ``z_out`` in the element's own frame, in the lab
+        frame: shifted and tilted as the element is (unchanged if it is aligned)."""
+        if not self.is_misaligned:
             return local
         sx, sy = self.shift
         tx, ty = self.tilt
-        rel_in = self.z_start - self.z
-        rel_out = self.z_end - self.z
+        rel_in = z_in - self.z
+        rel_out = z_out - self.z
         to_local = translation_map(-(sx + tx * rel_in), -(sy + ty * rel_in), -tx, -ty)
         to_lab = translation_map(sx + tx * rel_out, sy + ty * rel_out, tx, ty)
         return to_lab @ local @ to_local

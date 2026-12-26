@@ -5,7 +5,7 @@ Compares
   2. larmor : fit_aberrations(..., rotation="larmor").rotation
   3. direct : fit_aberrations(..., rotation="standard").rotation
 
-Run: uv run python examples/glaser_rotation.py [output.png]
+Run: uv run python examples/other-examples/glaser_rotation.py [output.png]
 """
 
 import sys

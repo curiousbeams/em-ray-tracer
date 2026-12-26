@@ -1,10 +1,10 @@
 """Optimizing lens parameters with RayTracer.optimize.
 
-1. The legacy v2 optimizer: find the focal length that puts a ray at a target height.
+1. A regression case: find the focal length that puts a ray at a target height.
 2. A design problem: choose two lens powers for a given magnification and image plane.
 3. Aperture size: the smallest spot that still delivers a minimum probe current.
 
-Run: uv run python examples/optimize_lenses.py
+Run: uv run python examples/other-examples/optimize_lenses.py
 """
 
 import math
@@ -27,9 +27,9 @@ from em_ray_tracer import (
     Transmission,
 )
 
-# 1. Legacy v2: a ray at x = 10 through one lens should land at x = -6.4502 on a screen at
-#    z = 12. The legacy grid snapped the lens from z = 5 to grid point 42 of 100 (z = 5.0909);
-#    that is where the target number comes from, so the lens goes there too. The target was
+# 1. A ray at x = 10 through one lens should land at x = -6.4502 on a screen at z = 12. The
+#    target comes from an early grid-based version of the optimizer, which snapped the lens
+#    from z = 5 to grid point 42 of 100 (z = 5.0909), so the lens goes there too. The target was
 #    computed in float32, so f = 4.2 is only recovered to ~1e-7.
 lens = ThinLens.from_focal_length(5.0, z=42 * 12 / 99, name="L").learn("power")
 system = OpticalSystem.from_components(lens, Plane(z=12.0, name="screen"))
@@ -42,7 +42,7 @@ tracer.optimize(
     optimizer_params=OptimizerParams.Adam(lr=1e-2),
     scheduler_params=SchedulerParams.Plateau(patience=20, cooldown=0),
 )
-print(f"Adam:  f = {lens.focal_length.item():.6f} (legacy target 4.2)\n")
+print(f"Adam:  f = {lens.focal_length.item():.6f} (target 4.2)\n")
 
 # The optimizer state lives on the system, so a new optimizer is requested
 # explicitly rather than continuing the Adam run above.

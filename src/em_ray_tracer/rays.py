@@ -197,17 +197,32 @@ class Rays:
         z: float = 0.0,
         voltage: float | None = None,
         device: torch.device | str | None = None,
+        stop_z: float | None = None,
     ) -> Self:
         """A cone (see :meth:`from_cone`) from each of ``points`` (P, 2), concatenated.
 
         This is the bundle an off-axial aberration fit needs: it varies both the object
         position w and the slope omega.
+
+        By default every cone is centred on the direction of the axis. With ``stop_z``, each
+        is centred on its chief ray instead, the ray from its point toward the axis at
+        ``stop_z`` (an aperture or a deflector's pivot), with slope -w / (stop_z - z). The
+        off-axial aberrations of a lens depend strongly on where its bundles cross it: a fit
+        to these cones sees the same polynomial in (omega, w), sampled where the stop puts
+        the rays.
         """
         points = as_tensor(points, dtype=get_default_dtype()).tolist()
         cones = [
             cls.from_cone(semiangle, n_azimuthal, n_shells, origin=(px, py), device=device)
             for px, py in points
         ]
+        if stop_z is not None:
+            distance = float(stop_z) - float(z)
+            if distance == 0:
+                raise ValueError("stop_z must differ from the object plane z")
+            for cone, (px, py) in zip(cones, points):
+                cone.state[:, XP] -= px / distance
+                cone.state[:, YP] -= py / distance
         state = torch.cat([c.state for c in cones], dim=0)
         return cls(state=state, z=z, voltage=voltage)
 
