@@ -470,6 +470,42 @@ def test_cropped_einzel_map_deflects_like_the_analytic_lens(axes_of):
     assert mapped == pytest.approx(analytic, rel=0.03)
 
 
+@pytest.mark.parametrize("start", [0.0, -0.5, -1.0], ids=["starts_at_0", "centred", "ends_at_0"])
+def test_map_covers_its_own_z_range(start):
+    """The lens spans the map's grid, also where the grid starts or ends at exactly 0, and the
+    same field at the same place gives the same rays wherever its own z = 0 lies."""
+    length, n = 0.03125, 33  # a power of 2, so that the end lands on exactly 0
+    half = 5e-3
+    x, y = (torch.linspace(-half, half, 11, dtype=get_default_dtype()) for _ in range(2))
+    step = length / (n - 1)
+    u = step * torch.arange(n, dtype=get_default_dtype()) - length / 2  # from the map's middle
+    X, Y, U = torch.meshgrid(x, y, u, indexing="ij")
+    a = 5e-3
+    Bz = 0.05 * torch.exp(-((U / a) ** 2))
+    B = torch.stack([X * U / a**2 * Bz, Y * U / a**2 * Bz, Bz], -1)
+
+    def trace(start):
+        spacing = (2 * half / 10, 2 * half / 10, step)
+        lens = make_lens(
+            (None, B, (-half, -half, start * length), spacing), z=0.05 - start * length
+        )
+        rays = Rays.from_state([[0.0, 1e-3, 0.0, 0.0]], z=0.0, voltage=VOLTAGE)
+        system = OpticalSystem.from_components(lens, Plane(z=0.15, name="out"))
+        with torch.no_grad():
+            return lens, solver(5e-4).trace(system, rays).planes["out"].state
+
+    lens, state = trace(start)
+    assert float(lens.z_start) == pytest.approx(0.05, abs=1e-8)
+    assert float(lens.z_end) == pytest.approx(0.05 + length, abs=1e-8)
+    torch.testing.assert_close(state, trace(-0.5)[1], rtol=0.0, atol=1e-8)
+
+
+def test_field_can_be_cut_at_its_centre():
+    lens = RoundFieldLens.glaser(0.05, 4e-3, z=0.05)
+    lens.z_start_rel_cut = 0.0
+    assert float(lens.z_start) == float(lens.z)
+
+
 def test_system_trace_routes_3D_lens():
     lens = make_lens(uniform_map(Bz=0.01), extrapolate="clamp")
     system = OpticalSystem.from_components(lens, Plane(z=0.1, name="out"))

@@ -69,13 +69,13 @@ class FieldComponent(ComponentBase):
 
     @property
     def z_start(self) -> torch.Tensor:
-        if self.z_start_rel_cut:
+        if self.z_start_rel_cut is not None:
             return self.z + self.z_start_rel_cut
         return self.z - self.field.half_extent
 
     @property
     def z_end(self) -> torch.Tensor:
-        if self.z_end_rel_cut:
+        if self.z_end_rel_cut is not None:
             return self.z + self.z_end_rel_cut
         return self.z + self.field.half_extent
 
