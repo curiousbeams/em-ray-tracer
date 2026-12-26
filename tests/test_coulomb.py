@@ -3,6 +3,7 @@ import pytest
 from em_ray_tracer.coulomb import fw50_points, refocus, simulate_segment
 
 
+@pytest.mark.float64  # 1e-14 m at z ~ 50 mm is below float32 roundoff
 def test_a_weak_beam_is_ballistic():
     r = simulate_segment(100e-12, 5e3, 50e-3, 10e-3, steps=100, runs=40, seed=3)
     assert len(r.energy) > 30
