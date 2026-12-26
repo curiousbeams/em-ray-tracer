@@ -17,7 +17,7 @@ import torch
 from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, ThinLens
 from em_ray_tracer.components.field_lenses import FieldLens, RoundFieldLens
 from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, relativistic_potential
-from em_ray_tracer.fields.sampled import FieldMap3D, _efield_to_potential_fft
+from em_ray_tracer.fields.sampled import FieldMap3D, neumann_fft
 from em_ray_tracer.interpolation import b_spline
 from em_ray_tracer.solvers.params import IntegratorParams
 
@@ -119,13 +119,58 @@ def test_spline_rejects_int_derivative_and_outside_points(poly_spline):
         poly_spline(0, torch.tensor([2.0, 0.0, 0.0], dtype=get_default_dtype()))
 
 
-# --------------------------------------------------------------------------- FFT potential
-def test_fft_potential_sign_and_shape(gaussian_data):
-    E, V, _, spacing = gaussian_data
-    phi = _efield_to_potential_fft(E, torch.tensor(spacing, dtype=get_default_dtype()))
+# --------------------------------------------------------------------------- neumann_fft
+K, A = 0.5, 5e-3  # Schiske einzel lens
+
+
+def grounded_data():
+    """Potential zero on every wall, field not zero there."""
+    half = (5e-3, 5e-3, 3e-2)
+    axes = make_axes(half, (41, 41, 121))
+    k = [math.pi / (2 * h) for h in half]
+    U = torch.meshgrid(*axes, indexing="ij")
+    sx, sy, sz = (torch.sin(q * (u + h)) for q, u, h in zip(k, U, half))
+    cx, cy, cz = (torch.cos(q * (u + h)) for q, u, h in zip(k, U, half))
+    V = -2500 * sx * sy * sz
+    E = 2500 * torch.stack([k[0] * cx * sy * sz, k[1] * sx * cy * sz, k[2] * sx * sy * cz], -1)
+    return E, V, *grid_args(axes)
+
+
+def schiske_axial(n, z):
+    """n-th z-derivative of the Schiske potential on the axis."""
+    w = torch.complex(z, torch.full_like(z, -A))
+    scale = -(K**2) * VOLTAGE * A * (-1) ** n * math.factorial(n)
+    return scale * (w ** (-(n + 1.0))).imag
+
+
+def einzel_data():
+    """Field map cropped around the beam: the electrodes' charge is outside the box."""
+    axes = make_axes((2e-3, 2e-3, 5e-2), (17, 17, 101))
+    X, Y, Z = torch.meshgrid(*axes, indexing="ij")
+    r2 = X**2 + Y**2
+
+    def c(j):
+        return (-1) ** j / (4**j * math.factorial(j) ** 2)
+
+    Ez = -sum(c(j) * r2**j * schiske_axial(2 * j + 1, Z) for j in range(8))
+    Er_r = -sum(c(j) * 2 * j * r2 ** (j - 1) * schiske_axial(2 * j, Z) for j in range(1, 8))
+    V = sum(c(j) * r2**j * schiske_axial(2 * j, Z) for j in range(8))
+    return torch.stack([X * Er_r, Y * Er_r, Ez], -1), V, *grid_args(axes)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("data", ["gaussian", "grounded", "einzel"])
+def test_neumann_fft_recovers_the_potential(data, request):
+    """A field that has died out at the walls, and two that have not. The offset is fixed by a
+    zero mean over the entrance face."""
+    if data == "gaussian":
+        E, V, _, spacing = request.getfixturevalue("gaussian_data")
+    else:
+        E, V, _, spacing = {"grounded": grounded_data, "einzel": einzel_data}[data]()
+    phi = neumann_fft(E, spacing)
+    expected = V - V[:, :, 0].mean()
     assert phi.shape == V.shape
-    # the constant offset is arbitrary here, so compare relative to a corner
-    torch.testing.assert_close(phi - phi[0, 0, 0], V, rtol=0, atol=3e-2 * V0)
+    assert (phi - expected).abs().max() < 0.02 * expected.abs().max()
 
 
 # --------------------------------------------------------------------------- FieldMap3D
@@ -360,6 +405,24 @@ def test_weak_positive_potential_deflects_electrons_inwards(bump_lens):
     )
     assert float(out.xp[0]) == pytest.approx(expected, rel=3e-2)
     assert abs(float(out.yp[0])) < 1e-3 * abs(expected)
+
+
+@pytest.mark.float64
+def test_cropped_einzel_map_deflects_like_the_analytic_lens():
+    """A strong lens whose field is not zero at the walls of the map."""
+    E, _, origin, spacing = einzel_data()
+    z_lens, z_out, slope = 0.06, 0.15, 1e-3
+
+    def deflection(lens):
+        system = OpticalSystem.from_components(lens, Plane(z=z_out, name="out"))
+        state = torch.tensor([[0.0, slope, 0.0, 0.0]], dtype=get_default_dtype())
+        rays = Rays.from_state(state, z=0.0, voltage=VOLTAGE)
+        with torch.no_grad():
+            return float(solver(1e-4).trace(system, rays).planes["out"].x[0]) - slope * z_out
+
+    mapped = deflection(make_lens((E, None, origin, spacing), z=z_lens))
+    analytic = deflection(RoundFieldLens.schiske(K, A, VOLTAGE, z=z_lens))
+    assert mapped == pytest.approx(analytic, rel=0.03)
 
 
 def test_system_trace_routes_3D_lens():
