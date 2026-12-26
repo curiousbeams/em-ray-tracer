@@ -13,7 +13,17 @@ The same structure serves thin-lens matrices, analytic and sampled field lenses,
 Supporting pieces sit alongside them: `rays.py` (the ray bundle), `optimize/` (optimizers and objectives), `spot.py` (RMS and FW50 spot sizes) and `coulomb.py` (a separate time-domain simulation of electron-electron interactions in a field-free segment). `RayTracer` (`tracer.py`) ties everything together:
 
 ```python
-from em_ray_tracer import *
+from em_ray_tracer import (
+    AberrationBasis,
+    Aperture,
+    Magnification,
+    OpticalSystem,
+    Plane,
+    Rays,
+    RayTracer,
+    SolverParams,
+    ThinLens,
+)
 
 system = OpticalSystem.from_components(
     ThinLens.from_focal_length(2.0, z=3.0, name="L1"),

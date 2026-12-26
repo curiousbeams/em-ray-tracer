@@ -10,11 +10,14 @@ Stochastic Coulomb interactions in a field-free beam segment can be simulated se
 
 ## Install
 
-Uses [uv](https://docs.astral.sh/uv/):
+```bash
+pip install em-ray-tracer   # or: uv add em-ray-tracer
+```
+
+For development, clone the repository and use [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync --all-groups          # package + test and dev tools
-uv sync --extra viz           # optional pyvista for 3D plots
 uv run pytest
 uv run pytest --device cuda   # or mps (float32); --dtype float32 on any device
 ```
@@ -22,7 +25,16 @@ uv run pytest --device cuda   # or mps (float32); --dtype float32 on any device
 ## Quick start
 
 ```python
-from em_ray_tracer import *
+from em_ray_tracer import (
+    AberrationBasis,
+    Aperture,
+    ImagePlane,
+    OpticalSystem,
+    Plane,
+    Rays,
+    RayTracer,
+    ThinLens,
+)
 
 system = OpticalSystem.from_components(
     ThinLens.from_focal_length(0.2, z=0.2, name="C1"),
@@ -42,7 +54,11 @@ tracer.optimize(ImagePlane(target=1.2), num_iters=10)
 
 ## Documentation
 
-- `examples/`: runnable scripts. `use-showcase/` has end-to-end examples, and `other-examples/` shorter ones on single features.
-- [docs/architecture.md](docs/architecture.md): how the package is built, and the conventions used throughout.
-- [docs/roadmap.md](docs/roadmap.md): what works, how it has been validated, and what is planned.
-- [docs/contributing.md](docs/contributing.md): setup, tests, and how to add components, fields, solvers and objectives.
+- [`examples/`](https://github.com/curiousbeams/em-ray-tracer/tree/main/examples): runnable scripts. `use-showcase/` has end-to-end examples, and `other-examples/` shorter ones on single features.
+- [docs/architecture.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/architecture.md): how the package is built, and the conventions used throughout.
+- [docs/roadmap.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/roadmap.md): what works, how it has been validated, and what is planned.
+- [docs/contributing.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/contributing.md): setup, tests, and how to add components, fields, solvers and objectives.
+
+## License
+
+MIT, see [LICENSE](https://github.com/curiousbeams/em-ray-tracer/blob/main/LICENSE).

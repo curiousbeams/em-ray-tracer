@@ -1,4 +1,4 @@
-"""Ray diagrams and spot diagrams (matplotlib), and 3D rays (pyvista, ``viz`` extra)."""
+"""Ray diagrams, spot diagrams, and 3D ray paths, with matplotlib."""
 
 import sys
 from time import time
@@ -135,23 +135,25 @@ def plot_spot(rays: Rays, ax: plt.Axes | None = None, **kwargs) -> plt.Axes:
     return ax
 
 
-def plot_rays_3d(trace: Trace, plotter=None, **kwargs):
-    """3D rays with pyvista. Requires the ``viz`` extra: ``uv sync --extra viz``."""
-    try:
-        import pyvista as pv
-    except ImportError as err:
-        raise ImportError("plot_rays_3d needs pyvista: uv sync --extra viz") from err
+def plot_rays_3d(trace: Trace, ax=None, **kwargs):
+    """3D ray paths on a matplotlib 3D axis, with z along the vertical axis.
+
+    ``kwargs`` go to ``ax.plot``; a new figure is made when ``ax`` is not given.
+    """
     if trace.trajectory is None:
         raise ValueError("Trace with record=True to plot trajectories")
+    if ax is None:
+        ax = plt.figure().add_subplot(projection="3d")
     traj = trace.trajectory
     z = traj.z.detach().cpu().numpy()
     x = traj.state[..., X].detach().cpu().numpy().reshape(len(z), -1)
     y = traj.state[..., Y].detach().cpu().numpy().reshape(len(z), -1)
-    plotter = plotter or pv.Plotter()
     for i in range(x.shape[1]):
-        points = np.column_stack([x[:, i], y[:, i], z])
-        plotter.add_mesh(pv.lines_from_points(points), **kwargs)
-    return plotter
+        ax.plot(x[:, i], y[:, i], z, **kwargs)
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("y [m]")
+    ax.set_zlabel("z [m]")
+    return ax
 
 
 def _run_case(i, step_size, system, rays, z_end):

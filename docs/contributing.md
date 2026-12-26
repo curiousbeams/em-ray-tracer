@@ -65,3 +65,13 @@ Some practicalities:
 ## Examples
 
 Examples are scripts, run from the repository root (`uv run python examples/use-showcase/sem_two_condenser.py`). They should run in a minute or two, and show their figures unless given an output path. If a change to the API breaks one, fix it in the same commit.
+
+## Releasing
+
+Releases go to [PyPI](https://pypi.org/project/em-ray-tracer/) from GitHub, through trusted publishing, so no API token is stored anywhere.
+
+1. Bump the version with `uv version --bump patch` (or `minor`, or `major`), which updates `pyproject.toml` and `uv.lock`, and commit it.
+2. Publish a GitHub release whose tag is the new version with a `v` in front, such as `v0.1.1`.
+3. The release workflow (`.github/workflows/release.yml`) checks that the tag matches the version, builds the sdist and the wheel, imports the wheel, and uploads both.
+
+`em_ray_tracer.__version__` reads the installed version, and `tests/test_version.py` checks that it matches `pyproject.toml`.

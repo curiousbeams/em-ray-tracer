@@ -1,4 +1,4 @@
-"""Image rotation in a pair of opposed magnetic lenses, shown in 3D with pyvista.
+"""Image rotation in a pair of opposed magnetic lenses, shown in 3D with matplotlib.
 
 A ring of rays, with one marked spoke, travels through two identical Glaser lenses whose
 fields are equal but opposite (+B0 then -B0). The first lens rotates the bundle about the
@@ -10,9 +10,8 @@ the middle one is turned by the first lens' Larmor angle, the exit one is back a
 The paraxial angle, theta = integral of eta B / (2 sqrt(phi_hat)) dz, is printed next to the
 angle the traced spoke actually turns through.
 
-Needs the ``viz`` extra:  uv sync --extra viz
-Run:  uv run python examples/glaser_rotation_3d.py [screenshot.png]
-(with a filename the scene is rendered off screen and saved instead of opened)
+Run:  uv run python examples/use-showcase/glaser_3D_example.py [figure.png]
+(with a filename the figure is saved instead of shown)
 
 Note: transverse sizes are ~1 mm while the column is ~200 mm long, so z is compressed with
 ``Z_STRETCH`` to make the rotation visible. The geometry is otherwise exact.
@@ -21,8 +20,8 @@ Note: transverse sizes are ~1 mm while the column is ~200 mm long, so z is compr
 import math
 import sys
 
+import matplotlib.pyplot as plt
 import numpy as np
-import pyvista as pv
 import torch
 
 from em_ray_tracer.components.field_lenses import RoundFieldLens
@@ -117,22 +116,13 @@ def main(screenshot: str | None = None):
         )
 
     # --- scene ---
-    pl = pv.Plotter(off_screen=screenshot is not None, window_size=(1400, 900))
-    pl.set_background("#fcfcfb")
-
-    plot_rays_3d(ring_trace, plotter=pl, color=RING_COLOR, line_width=1.5, opacity=0.8)
-    plot_rays_3d(spoke_trace, plotter=pl, color=SPOKE_COLOR, line_width=3.5)
-
-    # the lenses, as translucent tubes around each field's centre (green: +B, magenta: -B)
-    # for zc, color in zip(LENS_Z, LENS_COLORS):
-    #    tube = pv.Cylinder(
-    #        center=(0, 0, zc), direction=(0, 0, 1), radius=A, height=2 * A, resolution=64
-    #    )
-    #    pl.add_mesh(tube, color=color, opacity=0.15, show_edges=False)
-    #    pl.add_mesh(tube.extract_feature_edges(), color=color, line_width=1.0)
+    fig = plt.figure(figsize=(6, 8))
+    ax = fig.add_subplot(projection="3d")
+    plot_rays_3d(ring_trace, ax=ax, color=RING_COLOR, lw=0.8, alpha=0.8)
+    plot_rays_3d(spoke_trace, ax=ax, color=SPOKE_COLOR, lw=2.0)
 
     # optic axis
-    pl.add_mesh(pv.Line((0, 0, z0), (0, 0, Z_END)), color="#52514e", line_width=1.0, opacity=0.6)
+    ax.plot([0, 0], [0, 0], [z0, Z_END], color="#52514e", lw=0.8, alpha=0.6)
 
     # reference spokes, ring end points and outlines in the entrance, mid and exit planes
     planes = (
@@ -140,37 +130,40 @@ def main(screenshot: str | None = None):
         (Z_MID, spoke_trace.planes["mid"], ring_trace.planes["mid"]),
         (Z_END, spoke_trace.planes["exit"], ring_trace.planes["exit"]),
     )
+    t = np.linspace(0, 2 * np.pi, 97)
     for z, spoke_rays, ring_rays in planes:
         tip = xy(spoke_rays)[-1]  # the outermost spoke ray
-        pl.add_mesh(pv.Line((0, 0, z), (tip[0], tip[1], z)), color=SPOKE_COLOR, line_width=5)
+        ax.plot([0, tip[0]], [0, tip[1]], [z, z], color=SPOKE_COLOR, lw=3)
         p = xy(ring_rays)
-        pts = np.column_stack([p[:, 0], p[:, 1], np.full(len(p), z)])
-        pl.add_points(pts, color=RING_COLOR, point_size=8, render_points_as_spheres=True)
-        circle = pv.Polygon(center=(0, 0, z), radius=RING_RADIUS, normal=(0, 0, 1), n_sides=96)
-        pl.add_mesh(circle.extract_feature_edges(), color="#52514e", line_width=0.7, opacity=0.5)
+        ax.scatter(p[:, 0], p[:, 1], np.full(len(p), z), color=RING_COLOR, s=12, depthshade=False)
+        circle = RING_RADIUS * np.cos(t), RING_RADIUS * np.sin(t), np.full_like(t, z)
+        ax.plot(*circle, color="#52514e", lw=0.6, alpha=0.5)
 
-    pl.set_scale(zscale=Z_STRETCH)
-    pl.add_text(
+    # true transverse proportions, z compressed by Z_STRETCH
+    spans = [np.ptp(lim) for lim in (ax.get_xlim3d(), ax.get_ylim3d(), ax.get_zlim3d())]
+    ax.set_box_aspect((spans[0], spans[1], spans[2] * Z_STRETCH), zoom=1.2)
+    ax.view_init(elev=25, azim=-40)
+    ticks = (-RING_RADIUS, 0.0, RING_RADIUS)
+    ax.set_xticks(ticks, [f"{v / MM:g}" for v in ticks])
+    ax.set_yticks(ticks, [f"{v / MM:g}" for v in ticks])
+    zticks = np.arange(0.0, Z_END + 1e-9, 50 * MM)
+    ax.set_zticks(zticks, [f"{v / MM:g}" for v in zticks])
+    ax.set_xlabel("x [mm]")
+    ax.set_ylabel("y [mm]")
+    ax.set_zlabel("z [mm]", labelpad=8)
+    ax.set_title(
         f"Two opposed Glaser lenses (+{B0} T / -{B0} T), a = {A / MM:g} mm, "
         f"{VOLTAGE / 1e3:g} kV\n"
         f"Larmor rotation: {math.degrees(thetas['mid']):+.1f} deg after lens 1, "
         f"{math.degrees(thetas['exit']):+.1f} deg net  (z stretched x{Z_STRETCH:g})",
-        position="upper_left",
-        font_size=11,
-        color="#0b0b0b",
+        fontsize=10,
     )
 
-    # frame from the (scaled) scene bounds; z points up the screen, viewed obliquely
-    pl.view_isometric()
-    pl.camera.azimuth = 20
-    pl.camera.zoom(1.3)
-    pl.reset_camera_clipping_range()
-
     if screenshot:
-        pl.show(screenshot=screenshot, auto_close=True)
+        fig.savefig(screenshot, dpi=150, bbox_inches="tight")
         print(f"saved {screenshot}")
     else:
-        pl.show()
+        plt.show()
 
 
 if __name__ == "__main__":
