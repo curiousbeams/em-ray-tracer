@@ -115,7 +115,7 @@ class MultipoleExpansion(Field3D):
             if count(m, nm) > 0 and not (m == 0 and nm.endswith("b"))  # s_0 = 0: no skew at m=0
         )
         S = len(names)
-        K = max(count(m, nm) for _, m, nm in names)
+        K = max((count(m, nm) for _, m, nm in names),default=1)
 
         used = {
             (m, order_of(m, k), kd, comp)
@@ -158,7 +158,7 @@ class MultipoleExpansion(Field3D):
         for m, n in p.calls:
             d = self.multipole.derivative(m, n, z)  # {kind: (a, b)}
             vals.extend(d[kd][comp] for kd, comp in p.at[(m, n)])
-        vals.append(torch.zeros_like(vals[0]))
+        vals.append(torch.zeros_like(z))
         V = torch.stack(vals)  # (M+1, *z.shape)
         extra = (1,) * (V.dim() - 1)
         cm = p.cmat.to(dtype=V.dtype, device=V.device)
