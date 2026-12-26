@@ -28,7 +28,7 @@ pytestmark = pytest.mark.float64  # identities to 1e-10, finite-difference gradi
 
 VOLTAGE = 1e4
 GLASER = dict(B0=0.05, a=4e-3)
-RK4 = IntegratorParams.RK4(dz=10e-6)
+RK4 = IntegratorParams.RK4(dz=20e-6)
 
 
 def solvers():

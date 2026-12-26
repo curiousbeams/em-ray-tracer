@@ -9,9 +9,12 @@ The project uses [uv](https://docs.astral.sh/uv/):
 ```bash
 uv sync --all-groups          # the package, plus test and dev tools
 uv run pre-commit install     # ruff check --fix and ruff format on every commit
-uv run pytest                 # the whole suite, a few minutes on a laptop
-uv run pytest --device cuda   # or mps (float32); --dtype float32 on any device
+uv run pytest                 # the whole suite, one worker per core (pytest-xdist)
+uv run pytest -n0 tests/test_optics.py   # one process, e.g. for a debugger or a single file
+uv run pytest --device cuda -n 8   # or mps (float32); --dtype float32 on any device
 ```
+
+Each worker opens its own CUDA context, so limit the workers on a GPU, especially on a machine with many cores.
 
 The pre-commit hook aborts a commit whenever it reformats a file. Stage the reformatted files and commit again. CI runs `ruff check` and the test suite on Python 3.11 to 3.14.
 
@@ -54,6 +57,7 @@ Some practicalities:
 - Tests build their tensors on torch's default device, so `--device` moves the whole suite. Don't pass `device="cpu"` in a test.
 - To check gradients, treat the system as a pure function of its parameters with `torch.func.functional_call(system, {"components.L1.power": p}, (rays,))` and run `torch.autograd.gradcheck`, as `test_optimize.py` does. Parameters are named `components.<component name>.<parameter>`.
 - Tolerances should follow from the numerics: an RK4 error falls as dz⁴, and a linearization by principal rays as `r_interest`². Say in a comment why a tolerance is what it is.
+- Keep tests fast: most take well under a second, and the whole suite runs in about 20 s on a laptop. Use the coarsest step that still passes at twice its value. A test that compares two traces with the same discretization, or autograd against finite differences of the same trace, does not need a fine step at all.
 
 ## Adding things
 

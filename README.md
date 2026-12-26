@@ -18,8 +18,8 @@ For development, clone the repository and use [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync --all-groups          # package + test and dev tools
-uv run pytest
-uv run pytest --device cuda   # or mps (float32); --dtype float32 on any device
+uv run pytest                 # in parallel; -n0 for one process
+uv run pytest --device cuda -n 8   # or mps (float32); --dtype float32 on any device
 ```
 
 ## Quick start

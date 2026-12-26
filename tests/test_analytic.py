@@ -95,7 +95,8 @@ def test_gradients_reach_every_parameter():
     from em_ray_tracer.solvers.ode import ODESolver
     from em_ray_tracer.solvers.params import IntegratorParams
 
-    solver = ODESolver.paraxial(IntegratorParams.RK4(dz=1e-5))
+    # autograd and the differences below see the same discretization, so dz can be coarse
+    solver = ODESolver.paraxial(IntegratorParams.RK4(dz=1e-4))
     rays = Rays.from_state(
         torch.tensor([[1e-4, 0, 0, 0]], dtype=get_default_dtype()), z=-0.05, voltage=VOLTAGE
     )

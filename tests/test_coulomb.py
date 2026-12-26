@@ -14,8 +14,9 @@ def test_a_weak_beam_is_ballistic():
 def test_trajectory_displacement_grows_with_current():
     """Holtsmark-like growth (I^(2/3) gives 2.5 for a fourfold current), with a space-charge
     lens that refocusing removes."""
-    low = simulate_segment(100e-9, 5e3, 50e-3, 30e-3, steps=600, seed=1)
-    high = simulate_segment(400e-9, 5e3, 50e-3, 30e-3, steps=600, seed=1)
+    # converged: 300 steps give the same ratios as 600
+    low = simulate_segment(50e-9, 5e3, 50e-3, 30e-3, steps=300, seed=1)
+    high = simulate_segment(200e-9, 5e3, 50e-3, 30e-3, steps=300, seed=1)
     res_low, shift, _ = refocus(low)
     res_high, _, _ = refocus(high)
     assert float(shift) != 0.0
