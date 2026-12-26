@@ -439,3 +439,30 @@ def test_multipole_lens_needs_the_nonparaxial_equations():
     rays = Rays.from_parallel(1e-3, 3, z=float(lens.z_start), voltage=TRACE_VOLTAGE)
     with pytest.raises(ValueError, match="non-paraxial"):
         ODESolver.paraxial().propagate(lens, rays)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("kind", ["magnetic", "electrostatic"])
+@pytest.mark.parametrize("m", [3, 4], ids=["hexapole", "octupole"])
+def test_default_solver_treats_higher_multipoles_as_a_drift(m, kind):
+    """The field of a pure hexapole or higher grows as r^2 or faster, so its first-order map, as
+    used by the default solver, is that of a drift. No term of the expansion is left at order 1."""
+    from em_ray_tracer import MultipoleFieldLens, OpticalSystem, Plane, Rays, RayTracer
+
+    peak = {"magnetic": 20.0, "electrostatic": 2e9}[kind] * 1e3 ** (m - 3)
+    lens = MultipoleFieldLens.from_axial_analytical(
+        {m: lambda z: peak * torch.exp(-((z / 5e-3) ** 2))}, kind, z=0.05, half_extent=0.02
+    )
+    state = torch.tensor([[1e-4, 1e-3, 0, 0], [0, 1e-3, 5e-5, -1e-3]], dtype=get_default_dtype())
+    drift = state.clone()
+    drift[:, [0, 2]] += 0.1 * state[:, [1, 3]]
+
+    system = OpticalSystem.from_components(lens, Plane(z=0.1, name="out"))
+    rays = Rays.from_state(state, z=0.0, voltage=TRACE_VOLTAGE)
+    with torch.no_grad():
+        out = RayTracer.from_models(system, rays, verbose=False).trace().planes["out"]
+    torch.testing.assert_close(out.state[:, :4], drift, rtol=0, atol=1e-12)
+
+    # the lens is not weak: integrated to third order, it moves the same rays
+    integrated = _trace_to(lens, state.tolist())
+    assert (integrated.state[:, :4] - drift).abs().max() > 1e-8
