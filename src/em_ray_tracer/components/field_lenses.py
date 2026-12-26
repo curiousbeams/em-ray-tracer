@@ -370,14 +370,20 @@ class FieldLens(FieldComponent):
     @classmethod
     def from_3D_samples(
         cls,
-        E: torch.Tensor,
-        B: torch.Tensor,
+        E: torch.Tensor | None,
+        B: torch.Tensor | None,
         origin: tuple[float, float, float],
-        spacing: tuple[float, float, float],
+        spacing: tuple[float | torch.Tensor, ...],
         z: float,
         B_kwargs: dict = {},
         **kwargs,
     ) -> Self:
+        """A lens at ``z`` from E [V/m] and/or B [T] of shape (nx, ny, nz, 3); pass None for a
+        missing one. ``origin`` is the first grid point relative to the lens centre [m], and each
+        entry of ``spacing`` the step of that axis, or its n - 1 steps (``torch.diff`` of the
+        coordinates) if they vary. The potential follows from E by
+        :func:`~em_ray_tracer.fields.sampled.efield_to_potential`. ``B_kwargs`` go to the
+        B-spline."""
         return cls(FieldMap3D(E, B, origin, spacing, **B_kwargs), z=z, **kwargs)
 
     @classmethod

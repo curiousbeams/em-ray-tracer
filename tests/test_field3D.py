@@ -17,7 +17,7 @@ import torch
 from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, ThinLens
 from em_ray_tracer.components.field_lenses import FieldLens, RoundFieldLens
 from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, relativistic_potential
-from em_ray_tracer.fields.sampled import FieldMap3D, neumann_fft
+from em_ray_tracer.fields.sampled import FieldMap3D, efield_to_potential
 from em_ray_tracer.interpolation import b_spline
 from em_ray_tracer.solvers.params import IntegratorParams
 
@@ -32,9 +32,19 @@ def make_axes(half, shape):
     return [torch.linspace(-h, h, n, dtype=get_default_dtype()) for h, n in zip(half, shape)]
 
 
+def graded_axes(half, shape, stretch=1.5):
+    """Axes that are finest at the centre: the steps grow about cosh(stretch) = 2.4 times."""
+    return [
+        h * torch.sinh(stretch * u) / math.sinh(stretch)
+        for h, u in zip(half, make_axes((1.0,) * 3, shape))
+    ]
+
+
 def grid_args(axes):
+    """Origin, and per axis its step, or all of them if they vary."""
     origin = tuple(float(a[0]) for a in axes)
-    spacing = tuple(float(a[1] - a[0]) for a in axes)
+    steps = [torch.diff(a) for a in axes]
+    spacing = tuple(float(s[0]) if torch.allclose(s, s[0], rtol=1e-3) else s for s in steps)
     return origin, spacing
 
 
@@ -66,18 +76,20 @@ CENTRE = (0.5 * SIGMA, -0.3 * SIGMA, 0.2 * SIGMA)
 SHAPE = (49, 57, 61)
 
 
+def make_gaussian_data(axes_of=make_axes):
+    axes = axes_of((HALF,) * 3, SHAPE)
+    V, E = gaussian(*torch.meshgrid(*axes, indexing="ij"), CENTRE)
+    return E, V, *grid_args(axes)
+
+
 @pytest.fixture(scope="module")
 def gaussian_data():
-    axes = make_axes((HALF,) * 3, SHAPE)
-    origin, spacing = grid_args(axes)
-    X, Y, Z = torch.meshgrid(*axes, indexing="ij")
-    V, E = gaussian(X, Y, Z, CENTRE)
-    return E, V, origin, spacing
+    return make_gaussian_data()
 
 
-@pytest.fixture(scope="module")
-def gaussian_map(gaussian_data):
-    E, _, origin, spacing = gaussian_data
+@pytest.fixture(scope="module", params=[make_axes, graded_axes], ids=["uniform", "graded"])
+def gaussian_map(request):
+    E, _, origin, spacing = make_gaussian_data(request.param)
     return FieldMap3D(E, None, origin, spacing)
 
 
@@ -119,14 +131,14 @@ def test_spline_rejects_int_derivative_and_outside_points(poly_spline):
         poly_spline(0, torch.tensor([2.0, 0.0, 0.0], dtype=get_default_dtype()))
 
 
-# --------------------------------------------------------------------------- neumann_fft
+# --------------------------------------------------------------------------- efield_to_potential
 K, A = 0.5, 5e-3  # Schiske einzel lens
 
 
-def grounded_data():
+def grounded_data(axes_of=make_axes):
     """Potential zero on every wall, field not zero there."""
     half = (5e-3, 5e-3, 3e-2)
-    axes = make_axes(half, (41, 41, 121))
+    axes = axes_of(half, (41, 41, 121))
     k = [math.pi / (2 * h) for h in half]
     U = torch.meshgrid(*axes, indexing="ij")
     sx, sy, sz = (torch.sin(q * (u + h)) for q, u, h in zip(k, U, half))
@@ -143,9 +155,9 @@ def schiske_axial(n, z):
     return scale * (w ** (-(n + 1.0))).imag
 
 
-def einzel_data():
+def einzel_data(axes_of=make_axes):
     """Field map cropped around the beam: the electrodes' charge is outside the box."""
-    axes = make_axes((2e-3, 2e-3, 5e-2), (17, 17, 101))
+    axes = axes_of((2e-3, 2e-3, 5e-2), (17, 17, 101))
     X, Y, Z = torch.meshgrid(*axes, indexing="ij")
     r2 = X**2 + Y**2
 
@@ -159,15 +171,13 @@ def einzel_data():
 
 
 @pytest.mark.float64
-@pytest.mark.parametrize("data", ["gaussian", "grounded", "einzel"])
-def test_neumann_fft_recovers_the_potential(data, request):
+@pytest.mark.parametrize("axes_of", [make_axes, graded_axes], ids=["uniform", "graded"])
+@pytest.mark.parametrize("data", [make_gaussian_data, grounded_data, einzel_data])
+def test_efield_to_potential_recovers_the_potential(data, axes_of):
     """A field that has died out at the walls, and two that have not. The offset is fixed by a
     zero mean over the entrance face."""
-    if data == "gaussian":
-        E, V, _, spacing = request.getfixturevalue("gaussian_data")
-    else:
-        E, V, _, spacing = {"grounded": grounded_data, "einzel": einzel_data}[data]()
-    phi = neumann_fft(E, spacing)
+    E, V, _, spacing = data(axes_of)
+    phi = efield_to_potential(E, spacing)
     expected = V - V[:, :, 0].mean()
     assert phi.shape == V.shape
     assert (phi - expected).abs().max() < 0.02 * expected.abs().max()
@@ -206,6 +216,40 @@ def test_from_npz(tmp_path):
     field = FieldMap3D.from_npz(str(path))
     torch.testing.assert_close(field.B, B)
     assert field.E.abs().max() == 0
+
+
+def test_from_npz_with_graded_coordinates(tmp_path):
+    axes = [a.cpu().numpy() for a in graded_axes((5e-3, 6e-3, 2e-2), (9, 10, 11))]
+    path = tmp_path / "map.npz"
+    np.savez(path, B=np.ones((9, 10, 11, 3)), x=axes[0], y=axes[1], z=axes[2])
+    field = FieldMap3D.from_npz(str(path))
+    for got, want in zip(field.grid, axes):
+        np.testing.assert_allclose(got.cpu().numpy(), want, rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("bad", [torch.ones(5), torch.tensor([1.0] * 11 + [-1.0]), 0.0])
+def test_bad_steps_raise(bad):
+    E, B, origin, spacing = uniform_map()
+    with pytest.raises(ValueError, match="steps"):
+        FieldMap3D(E, B, origin, (*spacing[:2], bad))
+
+
+@pytest.mark.float64
+def test_from_csv_with_graded_axes(tmp_path):
+    """The rows land on the right points when the steps vary; z is centred on its extent."""
+    xs, ys = np.array([-1.0, -0.2, 0.0, 0.3, 1.0]), np.linspace(-1, 1, 5)  # mm
+    zs = np.array([40.0, 43.0, 43.5, 44.0, 45.0, 48.0])
+
+    def bz(X, Y, Z):  # mT
+        return X + 10 * Y + 100 * Z
+
+    path = tmp_path / "map.csv"
+    write_csv(path, "x_mm,y_mm,z_mm,Bx_mT,By_mT,Bz_mT", xs, ys, zs, bz)
+    field = FieldMap3D.from_csv(str(path))
+    for got, want in zip(field.grid, (xs, ys, zs - 44)):
+        np.testing.assert_allclose(got.cpu().numpy(), want * 1e-3, rtol=0, atol=1e-11)
+    expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
+    np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12, atol=1e-15)
 
 
 def write_csv(path, header, xs, ys, zs, bz):
@@ -408,9 +452,10 @@ def test_weak_positive_potential_deflects_electrons_inwards(bump_lens):
 
 
 @pytest.mark.float64
-def test_cropped_einzel_map_deflects_like_the_analytic_lens():
+@pytest.mark.parametrize("axes_of", [make_axes, graded_axes], ids=["uniform", "graded"])
+def test_cropped_einzel_map_deflects_like_the_analytic_lens(axes_of):
     """A strong lens whose field is not zero at the walls of the map."""
-    E, _, origin, spacing = einzel_data()
+    E, _, origin, spacing = einzel_data(axes_of)
     z_lens, z_out, slope = 0.06, 0.15, 1e-3
 
     def deflection(lens):

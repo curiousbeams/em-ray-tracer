@@ -3,12 +3,12 @@
 - ``SampledAxialField``: an on-axis profile B_z(z) or phi(z) exported from an axisymmetric FEM
   model, differentiated through a B-spline fit (not finite differences: the non-paraxial
   expansion needs derivatives up to order N + 1).
-- ``FieldMap3D``: the physical E and B on a regular 3D grid, for elements without rotational
+- ``FieldMap3D``: the physical E and B on a rectilinear 3D grid, for elements without rotational
   symmetry, interpolated with a tensor-product B-spline (``interpolation.b_spline``) and traced
-  by ``ODESolver`` with the non-paraxial equations.
+  by ``ODESolver`` with the non-paraxial equations. ``efield_to_potential`` recovers the
+  potential those equations need from the sampled E.
 """
 
-import math
 from typing import Self, Tuple
 
 import numpy as np
@@ -123,17 +123,18 @@ class SampledAxialField(AxialField):
 
 
 class FieldMap3D(Field3D):
-    """The physical E [V/m] and B [T], as exported by a field solver, sampled on a regular grid
-    with the given ``origin`` and ``spacing`` [m]. The potential is recovered from E by
-    :func:`neumann_fft`, referenced to the mean of the first z slice; the field need not vanish
-    at the edges of the box."""
+    """The physical E [V/m] and B [T], as exported by a field solver, sampled on a rectilinear
+    grid that starts at ``origin`` [m]. Each entry of ``spacing`` [m] is the step of that axis, or
+    its n - 1 steps (``torch.diff`` of the coordinates) if they vary. The
+    potential is recovered from E by :func:`efield_to_potential`, referenced to the mean of the
+    first z slice; the field need not vanish at the edges of the box."""
 
     def __init__(
         self,
         E: torch.Tensor | None,
         B: torch.Tensor | None,
         origin: tuple[float, float, float],
-        spacing: tuple[float, float, float],
+        spacing: tuple[float | torch.Tensor | np.ndarray, ...],
         **B_kwargs,
     ):
         super().__init__()
@@ -161,13 +162,15 @@ class FieldMap3D(Field3D):
         grid: list[int] = [nx, ny, nz]
 
         kw = {"dtype": self.E.dtype, "device": self.E.device}
-        origin = torch.as_tensor(self.origin, **kw)
-        spacing = torch.as_tensor(self.spacing, **kw)
-
         # buffers, so the grid moves with the map under .to()
-        for name, i, n in zip(("grid_x", "grid_y", "grid_z"), range(3), grid):
-            self.register_buffer(name, origin[i] + spacing[i] * torch.arange(n, **kw))
-        self.register_buffer("half_extent", 0.5 * (nz - 1) * spacing[2])
+        for name, start, step, n in zip(("grid_x", "grid_y", "grid_z"), origin, spacing, grid):
+            steps = _axis_steps(step, n)
+            if np.ndim(step) == 0:
+                points = float(start) + float(step) * torch.arange(n, **kw)
+            else:
+                points = float(start) + torch.cat([steps.new_zeros(1), steps.cumsum(0)])
+            self.register_buffer(name, points.to(**kw))
+        self.register_buffer("half_extent", 0.5 * (self.grid_z[-1] - self.grid_z[0]))
 
     @property
     def grid(self) -> list[torch.Tensor]:
@@ -183,18 +186,20 @@ class FieldMap3D(Field3D):
     _B_UNITS = {"T": 1.0, "mT": 1e-3, "uT": 1e-6, "G": 1e-4}
 
     @staticmethod
-    def _grid_axis(values: np.ndarray) -> tuple[float, float, int]:
-        """(origin, spacing, n) of a regular axis from the coordinate column of every row."""
+    def _grid_axis(values: np.ndarray) -> tuple[np.ndarray, float | np.ndarray, np.ndarray]:
+        """(points, spacing, index) of an axis from the coordinate column of every row: its
+        distinct coordinates, their step (the n - 1 steps if they vary), and each row's
+        position among them."""
         span = float(values.max() - values.min())
         if span == 0.0:
             raise ValueError("A grid axis has a single coordinate; need at least 2 points")
         # merge coordinates that differ only by text-roundoff in the file
-        unique = np.unique(np.round(values / span, 9)) * span
-        steps = np.diff(unique)
-        spacing = float(steps.mean())
-        if not np.allclose(steps, spacing, rtol=1e-3):
-            raise ValueError("Grid axis is not uniformly spaced")
-        return float(unique[0]), spacing, len(unique)
+        unique, index = np.unique(np.round(values / span, 9), return_inverse=True)
+        points = unique * span
+        steps = np.diff(points)
+        mean = float(steps.mean())
+        uniform = np.allclose(steps, mean, rtol=1e-3, atol=0.0)
+        return points, mean if uniform else steps, index
 
     @classmethod
     def _unit_scale(cls, name: str, header: str) -> float:
@@ -235,8 +240,8 @@ class FieldMap3D(Field3D):
     ) -> Self:
         """A CSV with one row per grid point and a header line naming the columns
         ``x, y, z`` and any of ``Ex, Ey, Ez`` [V/m] and ``Bx, By, Bz``
-        (names case-insensitive). The rows may come in any order but must fill a regular
-        (nx, ny, nz) grid completely.
+        (names case-insensitive). The rows may come in any order but must fill a
+        rectilinear (nx, ny, nz) grid completely; the steps along an axis may vary.
 
         Units are read from a suffix on the header and converted to SI (m, T):
         ``x_mm`` is converted from mm to m, ``Bz_T`` is already tesla, and ``Bx_mT``
@@ -280,23 +285,18 @@ class FieldMap3D(Field3D):
             raise ValueError(f"CSV needs x, y, z columns; found {sorted(table)}")
 
         axes = [cls._grid_axis(c) for c in coords]
-        file_origin = tuple(a[0] for a in axes)  # for placing rows (file frame)
-        spacing = tuple(a[1] for a in axes)
-        shape = tuple(a[2] for a in axes)
+        points, spacing, idx = zip(*axes)  # idx: each row's place, so their order is free
+        shape = tuple(len(p) for p in points)
 
         # origin handed to the lens: shifted so centerxy becomes (0, 0)
         cx, cy = (0.0, 0.0) if centerxy is None else centerxy
-        z_origin = -0.5 * (shape[2] - 1) * spacing[2]  # centre the grid on z = 0
-        origin = (file_origin[0] - cx, file_origin[1] - cy, z_origin)
+        z_origin = -0.5 * float(np.sum(np.broadcast_to(spacing[2], shape[2] - 1)))  # centred
+        origin = (float(points[0][0]) - cx, float(points[1][0]) - cy, z_origin)
         if len(data) != int(np.prod(shape)):
             raise ValueError(
                 f"{len(data)} rows do not fill a {shape} grid ({int(np.prod(shape))} points)"
             )
 
-        # each row's position in the grid, so row order in the file doesn't matter
-        idx = tuple(
-            np.rint((c - o) / s).astype(int) for c, o, s in zip(coords, file_origin, spacing)
-        )
         if len(np.unique(np.ravel_multi_index(idx, shape))) != len(data):
             raise ValueError("Duplicate grid points in CSV")
 
@@ -317,19 +317,27 @@ class FieldMap3D(Field3D):
 
     @classmethod
     def from_npz(cls, path: str, **B_kwargs) -> Self:
-        """An ``.npz`` with arrays ``E`` and/or ``B`` of shape (nx, ny, nz, 3), plus ``origin``
-        and ``spacing``."""
+        """An ``.npz`` with arrays ``E`` and/or ``B`` of shape (nx, ny, nz, 3), plus either
+        ``origin`` and ``spacing`` (3 numbers each) or the coordinates ``x``, ``y`` and ``z`` of
+        the grid, whose steps may vary."""
         data = np.load(path)
+        if "spacing" in data:
+            origin, spacing = tuple(data["origin"]), tuple(data["spacing"])
+        elif all(c in data for c in "xyz"):
+            origin = tuple(float(data[c][0]) for c in "xyz")
+            spacing = tuple(np.diff(data[c]) for c in "xyz")
+        else:
+            raise ValueError("the .npz needs origin and spacing, or x, y and z")
         return cls(
             E=data.get("E"),
             B=data.get("B"),
-            origin=tuple(data["origin"]),
-            spacing=tuple(data["spacing"]),
+            origin=origin,
+            spacing=spacing,
             **B_kwargs,
         )
 
     def setup(self):
-        phi = neumann_fft(self.E, self.spacing)
+        phi = efield_to_potential(self.E, self.spacing)
         self.register_buffer("Phi", phi)
         B_kwargs = self.B_kwargs
         B_kwargs.setdefault("order", 7)
@@ -357,40 +365,66 @@ class FieldMap3D(Field3D):
         return (E, B, Phi.squeeze(dim=-1) + voltage)  # same output shape as laplace
 
 
-def neumann_fft(E, spacing):
-    """The potential Phi of the physical field E = -grad(Phi) on a uniform 3D grid: the
-    least-squares solution, by a cosine transform (via FFT). The slope of Phi at the faces of the
-    box comes from E, so the field need not vanish there. Phi has zero mean over the first z
-    slice."""
-    n = E.shape[:3]
-    rhs = torch.zeros(n, dtype=E.dtype, device=E.device)
-    lam = torch.zeros(n, dtype=E.dtype, device=E.device)
-    for d, h in enumerate(spacing):
+def _axis_steps(spacing, n: int) -> torch.Tensor:
+    """The n - 1 steps (float64, on the CPU) of an axis of n points from its ``spacing``: one
+    number for a uniform axis, or the steps themselves."""
+    steps = torch.as_tensor(spacing, dtype=torch.float64, device="cpu").detach()
+    if steps.ndim == 0:
+        steps = steps.expand(n - 1)
+    if steps.shape != (n - 1,):
+        raise ValueError(f"an axis of {n} points needs 1 or {n - 1} steps, got {len(steps)}")
+    if not (steps > 0).all():
+        raise ValueError("grid steps must be positive")
+    return steps
+
+
+def efield_to_potential(
+    E: torch.Tensor, spacing: tuple[float | torch.Tensor | np.ndarray, ...]
+) -> torch.Tensor:
+    """The potential Phi of the physical field E = -grad(Phi) on a rectilinear 3D grid.
+    E [V/m] has shape (nx, ny, nz, 3) and Phi [V] (nx, ny, nz). Each entry of ``spacing`` [m] is
+    the step of that axis, or its n - 1 steps if they vary.
+
+    Phi is the least-squares solution: its slope on every grid edge is fitted to the mean of -E
+    at the two ends, weighted by the volume of the edge. The slope at the faces of the box comes
+    from E, so the field need not vanish there. Phi has zero mean over the first z slice.
+
+    The normal equations separate into a small eigenproblem per axis. On a uniform axis its
+    modes are the cosines of a DCT-II; on a graded one they have no FFT, so they are always
+    computed and applied as matrices.
+    """
+    kw = {"dtype": E.dtype, "device": E.device}
+    rhs = torch.zeros(E.shape[:3], **kw)
+    lam = torch.zeros(E.shape[:3], **kw)
+    forward, backward = [], []
+    for d, axis_spacing in enumerate(spacing):
+        n = E.shape[d]
+        h = _axis_steps(axis_spacing, n)
+        # width of the cell around each point; the end cells reach half a step past the box
+        cell = 0.5 * (torch.cat([h[:1], h]) + torch.cat([h, h[-1:]]))
+
+        # modes of -d2/dz2 with zero-flux ends, in float64: a graded axis is ill-conditioned
+        D = torch.diff(torch.eye(n, dtype=h.dtype, device=h.device), dim=0)
+        root = cell.sqrt()
+        mu, Q = torch.linalg.eigh(D.T @ (D / h[:, None]) / (root[:, None] * root))
+        mu[0] = 0.0  # the constant mode, which roundoff leaves slightly off zero
+        forward.append((Q * root[:, None]).T.to(**kw))
+        backward.append((Q / root[:, None]).to(**kw))
+
+        shape = [1, 1, 1]
+        shape[d] = n
+        lam = lam + mu.to(**kw).reshape(shape)
         Ed = E[..., d].movedim(d, 0)
-        s = -0.5 * (Ed[1:] + Ed[:-1])  # slope of Phi on each grid edge
+        slope = -0.5 * (Ed[1:] + Ed[:-1])  # of Phi, on each grid edge
         zero = torch.zeros_like(Ed[:1])
-        rhs += (torch.diff(torch.cat([zero, s, zero]), dim=0) / h).movedim(0, d)
-        shape = [1, 1, 1]
-        shape[d] = n[d]
-        k = torch.arange(n[d], dtype=E.dtype, device=E.device)
-        lam += ((2 * torch.cos(math.pi * k / n[d]) - 2) / h**2).reshape(shape)
-    ext = rhs
-    for d in range(3):
-        ext = torch.cat([ext, ext.flip(d)], dim=d)  # even mirror: zero-flux faces
-    F = torch.fft.fftn(ext)[: n[0], : n[1], : n[2]]
-    for d in range(3):  # half-sample phase: DCT-II
-        shape = [1, 1, 1]
-        shape[d] = n[d]
-        k = torch.arange(n[d], dtype=E.dtype, device=E.device)
-        F = F * torch.exp(-0.5j * math.pi * k / n[d]).reshape(shape)
-    C = F.real / torch.where(lam == 0, torch.ones_like(lam), lam)
-    C[0, 0, 0] = 0
-    for d in range(3):  # inverse DCT-II along each axis
-        m = n[d]
-        k = torch.arange(m, dtype=E.dtype, device=E.device)
-        x = torch.arange(m, dtype=E.dtype, device=E.device) + 0.5
-        M = torch.cos(math.pi * torch.outer(x, k) / m) * (2 / m)
-        M[:, 0] = 1 / m
-        C = torch.movedim(torch.tensordot(M, C.movedim(d, 0), dims=1), 0, d)
-    C = C / 8  # each mirrored axis doubled the transform
-    return C - C[:, :, 0].mean()
+        flux = torch.diff(torch.cat([zero, slope, zero]), dim=0)
+        rhs = rhs - (flux / cell.to(**kw)[:, None, None]).movedim(0, d)
+
+    def transform(matrices, values):
+        for d, M in enumerate(matrices):
+            values = torch.tensordot(M, values.movedim(d, 0), dims=1).movedim(0, d)
+        return values
+
+    lam[0, 0, 0] = torch.inf  # Phi is fixed up to a constant: drop that mode
+    phi = transform(backward, transform(forward, rhs) / lam)
+    return phi - phi[:, :, 0].mean()
