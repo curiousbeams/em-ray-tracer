@@ -20,7 +20,7 @@ Fields come from analytic profiles or from external field solvers, as sampled ax
 |---|---|---|
 | Round field lenses | Glaser, Schiske and user-defined analytic profiles, and B-spline-sampled ones; paraxial and non-paraxial equations to any expansion order; superposed fields; thin components inside fields; thick-lens maps | Enge-type edge models (the C⁹ taper is the only one) |
 | Multipole field lenses | Any harmonic m, normal and skew, electrostatic and magnetic, from analytic axial profiles; thin components inside them | Superposition with other fields; sampled profiles; learnable profile parameters |
-| 3D field maps | Uniform grids with a tensor-product B-spline; the potential from a sampled E by an FFT Poisson solve | Non-uniform grids; 2D (r, z) maps; independent validation |
+| 3D field maps | Uniform grids with a tensor-product B-spline; the potential from a sampled E by a least-squares solve (a cosine transform), so the field need not vanish at the edges of the box | Non-uniform grids; 2D (r, z) maps; independent validation |
 | Placement | z position, and shift and tilt of every component under every solver | General orientation (roll, pitch and yaw) |
 | Energy dependence | δ in the paraxial and non-paraxial equations; dispersion of deflectors; thin lenses with Cs and Cc | Chromatic terms in the maps of field lenses |
 | Aberration fitting | Axial and full bases to any order; the third-order round-lens (Seidel) basis; complex coefficients for anisotropic terms; chromatic terms; standard errors and significance; image-rotation removal; image-side rescaling; polar output | The round-lens basis above third order; object-side referral by the complex magnification |
