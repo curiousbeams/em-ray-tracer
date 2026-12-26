@@ -42,6 +42,7 @@ Issues = "https://github.com/curiousbeams/em-ray-tracer/issues"
 test = [
     "pytest>=8.3.5",
     "pytest-cov>=7.0.0",
+    "pytest-xdist>=3.9.0",
     "scipy>=1.4",
 ]
 dev = [
@@ -54,6 +55,7 @@ dev = [
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
+    "--numprocesses=auto",  # pytest-xdist; -n0 to run in one process, e.g. under a debugger
 ]
 testpaths = ["tests"]
 

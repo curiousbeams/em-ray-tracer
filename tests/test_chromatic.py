@@ -26,7 +26,7 @@ SCHISKE = lambda: RoundFieldLens.schiske(k=0.8, a=5 * MM, voltage=V, z=50 * MM) 
 @pytest.mark.parametrize("lens", [GLASER, SCHISKE], ids=["magnetic", "electrostatic"])
 @pytest.mark.parametrize("paraxial", [True, False], ids=["paraxial", "nonparaxial"])
 def test_delta_traces_like_the_beam_voltage_scaled_by_one_plus_delta(lens, paraxial):
-    integrator = IntegratorParams.RK4(dz=1e-5)
+    integrator = IntegratorParams.RK4(dz=1e-4)  # same steps in all three traces: exact at any dz
     solver = ODESolver.paraxial(integrator) if paraxial else ODESolver.nonparaxial(3, integrator)
     system = OpticalSystem.from_components(lens(), Plane(z=0.13, name="image"))
     delta = 1e-3
@@ -48,7 +48,8 @@ def test_delta_traces_like_the_beam_voltage_scaled_by_one_plus_delta(lens, parax
 def test_chromatic_defocus_fit_matches_the_change_of_focus_with_voltage():
     z_image, _ = OpticalSystem.from_components(GLASER()).gaussian_image(0.0, voltage=V)
     system = OpticalSystem.from_components(GLASER(), Plane(z=float(z_image), name="image"))
-    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=1e-5))
+    # the fit and the change of focus with voltage share the discretization, so dz can be coarse
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=1e-4))
     cone = Rays.from_cone(1e-3, 16, 3, voltage=V)
     state = cone.state.repeat(3, 1)
     state[:, 4] = torch.tensor([-1e-4, 0.0, 1e-4]).repeat_interleave(cone.num_rays)

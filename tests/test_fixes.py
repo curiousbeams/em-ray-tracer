@@ -70,7 +70,7 @@ def test_gaussian_image_inside_the_field(B0):
         torch.tensor([[0.0, 1e-3, 0, 0], [1e-6, 0, 0, 0]], dtype=get_default_dtype()), voltage=V
     )
     with torch.no_grad():
-        out = ODESolver.paraxial(IntegratorParams.RK4(dz=1e-6)).trace(end, rays).planes["image"]
+        out = ODESolver.paraxial(IntegratorParams.RK4(dz=5e-6)).trace(end, rays).planes["image"]
     assert abs(complex(out.w[0])) < 1e-3 * 1e-6  # the axial ray crosses here
     assert abs(complex(out.w[1]) / 1e-6 - complex(M)) < 1e-6
 

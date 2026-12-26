@@ -42,8 +42,8 @@ def test_ode_solvers_see_a_misaligned_field_lens(misalignment):
     only by the aberrations of rays that pass the lens off its axis."""
     reference = _land(TransferMatrixSolver(), **misalignment)
     aligned = _land(TransferMatrixSolver())
-    paraxial = _land(ODESolver.paraxial(IntegratorParams.RK4(dz=1e-5)), **misalignment)
-    nonparaxial = _land(ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=1e-5)), **misalignment)
+    paraxial = _land(ODESolver.paraxial(IntegratorParams.RK4(dz=2e-5)), **misalignment)
+    nonparaxial = _land(ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=2e-5)), **misalignment)
     assert (reference - aligned).abs().max() > 1e-6  # the misalignment matters
     torch.testing.assert_close(paraxial, reference, rtol=0, atol=1e-12)
     torch.testing.assert_close(nonparaxial, reference, rtol=0, atol=1e-8)

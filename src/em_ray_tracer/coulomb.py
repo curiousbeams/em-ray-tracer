@@ -91,8 +91,15 @@ def simulate_segment(
         Time steps per run; a run lasts three transit times. Check convergence by doubling it.
     runs
         Independent runs, with their electrons pooled.
+    seed
+        Seed of the first run; run k uses seed + k. The electrons are drawn on the CPU, so a
+        seed gives the same electrons on every device.
+    device
+        Where the electrons are integrated; torch's default device if None.
     """
+    device = torch.get_default_device() if device is None else torch.device(device)
     kw = {"dtype": get_default_dtype(), "device": device}
+    draw = {"dtype": get_default_dtype(), "device": "cpu"}
     v = math.sqrt(2 * E_CHARGE * voltage / M_E)
     transit = length / v
     z_c = crossover * length
@@ -105,13 +112,14 @@ def simulate_segment(
     }
     in_flight = 0
     for run in range(runs):
-        gen = torch.Generator(device=device or "cpu").manual_seed(seed + run)
+        gen = torch.Generator().manual_seed(seed + run)
         # entry times over four transit times; keep the electrons that enter in the middle two
-        rate = torch.tensor(current / E_CHARGE * 4 * transit, **kw)
+        rate = torch.tensor(current / E_CHARGE * 4 * transit, **draw)
         n = int(torch.poisson(rate, generator=gen))
-        t_in = -transit + 4 * transit * torch.rand(n, generator=gen, **kw)
-        start = crossover_radius * _uniform_disc(n, gen, **kw)
-        slope = semiangle * _uniform_disc(n, gen, **kw)
+        t_in = -transit + 4 * transit * torch.rand(n, generator=gen, **draw)
+        start = crossover_radius * _uniform_disc(n, gen, **draw)
+        slope = semiangle * _uniform_disc(n, gen, **draw)
+        t_in, start, slope = (t.to(device) for t in (t_in, start, slope))
         # positions at t = 0 on the unperturbed paths (z < 0: not entered yet)
         z = -v * t_in
         pos = torch.cat([start + (z - z_c)[:, None] * slope, z[:, None]], dim=-1)
