@@ -53,6 +53,48 @@ TEMGYM Advanced, against its own run at a tolerance of 10⁻¹²:
 
 Its second tracer, the parallel `euler_dz_simultaneous_rays`, is first order. It approaches the same rays as its step shrinks: 6.1, 3.1, 1.5 and 0.76 µm away at 5, 10, 20 and 40 thousand steps.
 
+## Time and work
+
+All 48 rays, float64, no gradients, one thread, on a Ryzen 7 7730U laptop CPU. "Error" is the largest distance from TEMGYM Advanced's rays at a tolerance of 10⁻¹². "Evaluations" counts the evaluations of the ray equation, and so of the field, per ray, including those of rejected steps.
+
+em-ray-tracer is timed with two sources of the same field: the 3D map, and the Biot–Savart sum evaluated directly, which is what TEMGYM Advanced does.
+
+| Error | em-ray-tracer: steps, evaluations | Time, direct field | Time, 3D map | TEMGYM: tolerance, steps accepted + rejected, evaluations | Time |
+|---|---|---|---|---|---|
+| 6·10⁻⁸ / 2·10⁻⁸ m | 70, 280 | 0.08 s | 1.2 s | 10⁻⁴, 27 + 8, 246 | 0.16 s |
+| 4·10⁻⁹ / 1·10⁻⁹ m | 140, 560 | 0.16 s | 2.1 s | 10⁻⁵, 45 + 9, 375 | 0.24 s |
+| 9·10⁻¹¹ / 5·10⁻¹¹ m | 350, 1400 | 0.39 s | 5.0 s | 10⁻⁶, 77 + 7, 589 | 0.38 s |
+| 6·10⁻¹² / 5·10⁻¹² m | 700, 2800 | 0.80 s | 9.8 s | 10⁻⁷, 135 + 6, 981 | 0.67 s |
+| 4·10⁻¹³ / 2·10⁻¹³ m | 1400, 5600 | 1.58 s | 21 s | 10⁻⁸, 239 + 3, 1695 | 1.18 s |
+
+The rows pair the nearest errors (em-ray-tracer with the direct field / TEMGYM). The errors with the map are the same down to 6·10⁻¹² m and stop at 8·10⁻¹³ m. em-ray-tracer's default step of 0.1 mm is the fourth row.
+
+- **With the same field source the two take about equally long.** em-ray-tracer is faster at low accuracy, TEMGYM at high accuracy, by at most a factor of 2.
+- **The 3D map is what costs time in em-ray-tracer:** about 12 times the direct sum. Every evaluation gathers 512 spline coefficients for each of seven channels, of which E and the potential are zero here. At 350 steps a spline of order 5 takes 4.0 s and one of order 3 takes 2.8 s, the latter with four times the error.
+- **Batching:** em-ray-tracer advances all rays together, TEMGYM's adaptive integrator one ray at a time from Python. An evaluation costs em-ray-tracer 6 µs per ray with 48 rays and 4 µs with 960; it costs TEMGYM 14 µs, of which the field is 4 µs. Compiling TEMGYM's loop would change its times, not its evaluations.
+- **Threads:** four instead of one change nothing for the direct field and save 20 % with the map, at this number of rays.
+- **Not in the times:** the spline fit (0.04 s, once per map) and the compilation of TEMGYM's field by numba.
+- TEMGYM's parallel Euler tracer takes 2.0 s on four threads for 40 000 steps and an error of 0.8 µm, so it does not reach these accuracies.
+
+## Adaptive Dormand–Prince against fixed-step RK4
+
+TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-order result and sets the step from it. em-ray-tracer's RK4 takes equal steps of `dz`. Two things differ, the order (5 against 4) and the adaptivity. Running `odedopri` with an unreachable tolerance and a step limit makes its steps equal, which separates them:
+
+| Evaluations | RK4, fixed | Dormand–Prince, fixed | Dormand–Prince, adaptive |
+|---|---|---|---|
+| ~270 | 6·10⁻⁸ m (280) | 8·10⁻⁹ m (280) | 2·10⁻⁸ m (246) |
+| ~570 | 4·10⁻⁹ m (560) | 1·10⁻¹⁰ m (560) | 5·10⁻¹¹ m (589) |
+| ~1050 | – | 4·10⁻¹² m (1120) | 5·10⁻¹² m (981) |
+| ~2000 | – | 1·10⁻¹³ m (2240) | 2·10⁻¹³ m (1695) |
+
+- **The gain comes from the order, not from the adaptivity.** For the same error, adaptive Dormand–Prince needs 2 to 3 times fewer evaluations than RK4, and more so the higher the accuracy. At equal steps it does just as well here.
+- **Why adaptivity adds little here:** the field fills most of the path and is smooth. At a tolerance of 10⁻⁶ the steps still range up to 8.6 mm, but the rejected steps cost about what the long ones save. A narrow field in a long path should favour adaptive steps more; that was not tested. For separate lenses em-ray-tracer already crosses the field-free gaps in one exact drift.
+- **Accuracy control:** a tolerance sets the step without a convergence check, while `dz` has to be checked by halving it. The tolerance is not the error of the result, though. `odedopri` applies one absolute number to the error per metre of positions and slopes alike; here the final error is 10⁻⁴ to 10⁻⁵ times that number in metres.
+- **Batches and gradients:** equal steps let all rays advance together and give the same computation for every trace, which keeps the result a smooth function of the lens parameters. Adaptive steps differ per ray, and accepting or rejecting a step makes the result jump by about the tolerance when a parameter changes.
+- `odedopri` evaluates the seventh stage again as the first of the next step. Reusing it would save about one evaluation in seven.
+
+A fixed-step fifth-order method would therefore give em-ray-tracer most of the gain here without giving up batches or smooth gradients. This rests on one system.
+
 ## How independent the two are
 
 - They share no code. Field interpolation and integrators differ.
@@ -79,7 +121,13 @@ git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python examples/other-examples/temgym_advanced_rays.py TEMGYMAdvanced rays.csv
 ```
 
-Its rays are stored in `tests/test_utilities/coil_pair_temgym_advanced.csv`. This compares em-ray-tracer with them, on a 0.5 mm grid and a 0.2 mm step:
+With `--time` in place of `rays.csv` it prints its times and evaluations. The times of em-ray-tracer (about two minutes):
+
+```bash
+uv run python examples/other-examples/coil_pair_timing.py
+```
+
+TEMGYM's rays are stored in `tests/test_utilities/coil_pair_temgym_advanced.csv`. This compares em-ray-tracer with them, on a 0.5 mm grid and a 0.2 mm step:
 
 ```bash
 uv run pytest -n 0 tests/test_temgym_advanced.py

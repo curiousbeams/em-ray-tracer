@@ -16,13 +16,17 @@ Two of its tracers are used, each with its field argument set to the coil pair:
   field is set to zero here, which leaves the laboratory frame.
 * ``euler_dz_simultaneous_rays``, its parallel ray tracer: first order, fixed step.
 Both get the relativistic potential.
+
+With ``--time`` in place of the output file it prints time and work against accuracy instead.
 """
 
 import ast
 import math
 import sys
+import time
 from pathlib import Path
 
+import numba
 import numpy as np
 import tqdm
 from numba import njit
@@ -54,7 +58,7 @@ Z0, Z1 = coil_pair.Z_START, coil_pair.Z_END
 field = njit(coil_pair.field)
 
 
-def adaptive(tol):
+def adaptive(tol, hmax=1e-3, model=complete_model):  # noqa: F821
     """Final x, x', y, y' of every ray."""
 
     def zero(z):
@@ -63,7 +67,7 @@ def adaptive(tol):
     args = (ETA, PHI_HAT, field, zero, zero, 1.0)
     out = []
     for ray in coil_pair.rays():
-        z, state = odedopri(complete_model, Z0, ray, Z1, tol, 1e-3, 1e-15, 10**6, args)  # noqa: F821
+        z, state = odedopri(model, Z0, ray, Z1, tol, hmax, 1e-15, 10**6, args)
         assert abs(z - Z1) < 1e-14
         out.append(state)
     return np.array(out)
@@ -79,6 +83,50 @@ def euler(steps):
     return np.stack([r[-1, :, 0], v[-1, :, 0], r[-1, :, 1], v[-1, :, 1]], -1)
 
 
+def timing(best):
+    """Time, evaluations and steps of the adaptive integrator against accuracy, on one thread.
+    The step may be as long as the whole path, so that the tolerance alone decides it."""
+    adaptive(1e-4)  # compiles the field
+    print(
+        "tolerance, evaluations per ray, steps accepted, rejected, smallest and largest accepted"
+    )
+    print("step [mm], median time for 48 rays [s], error [m]")
+    for tol in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-10):
+        starts = []
+
+        def counted(z, *rest):
+            starts.append(z)
+            return complete_model(z, *rest)  # noqa: F821
+
+        end = adaptive(tol, Z1 - Z0, counted)
+        n = len(coil_pair.rays())
+        # seven evaluations per attempted step, the first at its start; a rejected step repeats it
+        z = np.array(starts[::7])
+        accepted = np.diff(np.append(z, Z0))
+        accepted[accepted < 0] = Z1 - z[accepted < 0]  # the last step of each ray
+        accepted = accepted[accepted > 0]
+        runs = []
+        for _ in range(3):
+            t = time.perf_counter()
+            adaptive(tol, Z1 - Z0)
+            runs.append(time.perf_counter() - t)
+        print(
+            f"{tol:.0e}, {len(starts) / n:.0f}, {len(accepted) / n:.1f}, "
+            f"{(len(z) - len(accepted)) / n:.1f}, {accepted.min() * 1e3:.3f}, "
+            f"{accepted.max() * 1e3:.2f}, {np.median(runs):.3f}, {distance(end, best):.1e}",
+            flush=True,
+        )
+    for steps in (5_000, 40_000):
+        euler(steps)
+        t = time.perf_counter()
+        end = euler(steps)
+        took = time.perf_counter() - t
+        print(
+            f"Euler, {steps} steps, {numba.get_num_threads()} threads: {took:.3f} s, "
+            f"{distance(end, best):.1e} m"
+        )
+
+
 def distance(a, b):
     """Largest distance [m] between two sets of final positions."""
     return np.hypot(a[:, 0] - b[:, 0], a[:, 2] - b[:, 2]).max()
@@ -86,6 +134,9 @@ def distance(a, b):
 
 if __name__ == "__main__":
     best = adaptive(1e-12)
+    if sys.argv[2] == "--time":
+        timing(best)
+        sys.exit()
     for tol in (1e-6, 1e-8, 1e-10):
         print(f"odedopri, tolerance {tol:.0e}: {distance(adaptive(tol), best):.1e} m from 1e-12")
     for steps in (5_000, 10_000, 20_000, 40_000):
