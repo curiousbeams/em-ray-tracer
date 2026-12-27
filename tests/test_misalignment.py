@@ -49,6 +49,7 @@ def test_ode_solvers_see_a_misaligned_field_lens(misalignment):
     torch.testing.assert_close(nonparaxial, reference, rtol=0, atol=1e-8)
 
 
+@pytest.mark.float64  # the image to 1e-6 of the shift
 def test_shifted_lens_moves_the_image_of_the_axis_by_one_minus_m():
     """A lens shifted by s images the axial object point at (1 - M) s (complex M)."""
     shift = 10e-6

@@ -413,7 +413,10 @@ def _centroid(z: torch.Tensor, values: torch.Tensor) -> float:
 def _axis_steps(spacing, n: int) -> torch.Tensor:
     """The n - 1 steps (float64, on the CPU) of an axis of n points from its ``spacing``: one
     number for a uniform axis, or the steps themselves."""
-    steps = torch.as_tensor(spacing, dtype=torch.float64, device="cpu").detach()
+    if isinstance(spacing, torch.Tensor):
+        # to the CPU first: as_tensor(dtype=float64, device="cpu") of an MPS tensor gives zeros
+        spacing = spacing.detach().cpu()
+    steps = torch.as_tensor(spacing, dtype=torch.float64, device="cpu")
     if steps.ndim == 0:
         steps = steps.expand(n - 1)
     if steps.shape != (n - 1,):

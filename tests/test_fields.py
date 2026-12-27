@@ -110,3 +110,15 @@ def test_builtin_symmetric_fields_have_a_range():
     lens = RoundFieldLens.glaser(0.05, 4e-3, z=0.0)
     assert lens.field.z_range == pytest.approx((-0.04, 0.04))
     assert lens.field.half_extent == pytest.approx(0.04)
+
+
+class _CentredOnItsEnd(_OffCentre):
+    z_centre = 0.01
+
+
+def test_a_taper_needs_the_centre_inside_the_range():
+    lens = RoundFieldLens(_CentredOnItsEnd(), z=0.0)
+    with pytest.raises(ValueError, match="centre"):
+        lens.axial_derivative(0, 0.02)
+    untapered = RoundFieldLens(_CentredOnItsEnd(), z=0.0, taper=0.0)
+    assert float(untapered.axial_derivative(0, 0.02)["magnetic"]) == 1.0

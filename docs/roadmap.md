@@ -31,9 +31,10 @@ Fields come from analytic profiles or from external field solvers, as sampled ax
 
 ## Validation
 
-Checked against theory:
+Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 - the fitted C30 of a Glaser lens matches the third-order aberration integral to ~10⁻⁷ at expansion orders 3, 5 and 7;
-- paraxial rays through a Glaser lens match its closed-form solution;
+- paraxial rays through a Glaser lens match its closed-form solution, and its Larmor rotation the closed-form integral;
+- the third-order aberrations of off-axis object points match the fourth-order eikonal of the same lens;
 - a Rose hexapole corrector made of Glaser lenses and field hexapoles: the hexapole strength that cancels C30 is within 0.17 % of the theoretical value, and every other compared quantity is within 0.6 %. The remainder comes from the smooth edges of the field hexapoles, which make them slightly longer than the sharp-edged ones of the theory;
 - the potential that `efield_to_potential` recovers from a sampled E matches analytic potentials to about 1 %, on uniform and graded grids, also where the field does not vanish at the edges of the map;
 - a thin lens with a given Cs fits the textbook C30 at each magnification tested, and one with a given Cc moves the focus as it should.

@@ -8,7 +8,7 @@ round_lens basis is fitted there with the image rotation and inversion removed
 Left: the spot of each object point along x, with its Gaussian image point subtracted so only
 the aberrations remain, in the image frame. Right: the five third-order coefficients, their
 isotropic (real) and anisotropic (imaginary) parts divided by the size of the theory value.
-Bars: the fourth-order eikonal, chi = -|M| S4 (``tests/test_utilities/glaser_reference.py``).
+Bars: the fourth-order eikonal, chi = -|M| S4 (``em_ray_tracer.theory.round_lens_eikonal``).
 Dots: the traced fit, extrapolated over two field and aperture scales to remove the fifth-order
 terms that leak into a third-order basis. Crosses: the same lens with the field reversed, a
 mirror image, which conjugates every coefficient: the isotropic parts stay, the anisotropic
@@ -19,7 +19,6 @@ Run (about 15 s): uv run python examples/use-showcase/field_aberrations.py [outp
 
 import math
 import sys
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -36,12 +35,7 @@ from em_ray_tracer import (
     RoundFieldLens,
 )
 from em_ray_tracer.solvers.params import IntegratorParams
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the reference lives with the tests
-from tests.test_utilities.glaser_reference import (  # noqa: E402
-    round_lens_deviation,
-    round_lens_eikonal,
-)
+from em_ray_tracer.theory import round_lens_deviation, round_lens_eikonal
 
 VOLTAGE = 1e4
 B0, A, ZC = 0.05, 4e-3, 0.05
@@ -67,14 +61,11 @@ def eikonal() -> dict:
     """Third-order theory for the same tapered profile the package traces."""
     glaser = lens(B0)
 
-    def profile(n):
-        def f(z):
-            with torch.no_grad():
-                return float(glaser.axial_derivative(n, z)["magnetic"])
+    def field(n, z):
+        with torch.no_grad():
+            return float(glaser.axial_derivative(n, z)["magnetic"])
 
-        return f
-
-    return round_lens_eikonal(profile(0), profile(2), VOLTAGE, 0.0, 1.0)
+    return round_lens_eikonal(field, VOLTAGE, 0.0, 1.0)
 
 
 def symmetric_bundle(scale: float) -> Rays:

@@ -32,6 +32,7 @@ The pre-commit hook aborts a commit whenever it reformats a file. Stage the refo
 | `optimize/` | Optimizer and scheduler parameters, the `OptimizerMixin`, and the objectives |
 | `tracer.py` | `RayTracer`, which ties a system, rays and a solver together |
 | `spot.py`, `coulomb.py`, `visualization.py` | Spot sizes (RMS, FW50), the Coulomb-interaction segment simulation, and plotting |
+| `theory/` | Reference results computed without the tracer: closed forms and aberration integrals for round lenses, and a Rose-type hexapole corrector. They need scipy (`pip install "em-ray-tracer[theory]"`) |
 
 To learn the code, read it in the order the modules depend on each other: `rays.py`, `transfer_map.py`, `components/base.py`, `components/thin.py`, `system.py`, `solvers/`, `aberrations/`, `optimize/` and `tracer.py`. The scripts in `examples/use-showcase/` then show it end to end, and those in `examples/other-examples/` show single features.
 
@@ -48,7 +49,7 @@ To learn the code, read it in the order the modules depend on each other: `rays.
 ## Tests
 
 Every physics result is tested against something independent of the code path that produced it:
-- a closed form (`test_closed_forms.py`, `test_C30_matches_theory.py`);
+- a closed form or an aberration integral from `em_ray_tracer.theory` (`test_closed_forms.py`, `test_C30_matches_theory.py`, `test_field_aberrations.py`; `test_theory.py` checks the references themselves);
 - another solver (`test_overlap.py` traces the same systems with `ODESolver` and `TransferMatrixSolver`);
 - a symmetry (a scaled lens, a rotated multipole, a shifted lens against shifted rays).
 
@@ -75,7 +76,10 @@ Examples are scripts, run from the repository root (`uv run python examples/use-
 Releases go to [PyPI](https://pypi.org/project/em-ray-tracer/) from GitHub, through trusted publishing, so no API token is stored anywhere.
 
 1. Bump the version with `uv version --bump patch` (or `minor`, or `major`), which updates `pyproject.toml` and `uv.lock`, and commit it.
-2. Publish a GitHub release whose tag is the new version with a `v` in front, such as `v0.1.1`.
-3. The release workflow (`.github/workflows/release.yml`) checks that the tag matches the version, builds the sdist and the wheel, imports the wheel, and uploads both.
+2. Once that commit is on main, publish a GitHub release from main whose tag is the new version with a `v` in front, such as `v0.1.1`.
+3. The release workflow (`.github/workflows/release.yml`) checks that the tagged commit is on main and that the tag matches the version, builds the sdist and the wheel, and imports the wheel.
+4. A reviewer of the `pypi` environment approves the upload, and the workflow uploads both files.
+
+Release tags (`v*`) cannot be moved or deleted once they are pushed, except by an admin.
 
 `em_ray_tracer.__version__` reads the installed version, and `tests/test_version.py` checks that it matches `pyproject.toml`.

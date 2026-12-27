@@ -99,6 +99,11 @@ class FieldComponent(ComponentBase):
         extent. The window is S(t), with ``t`` running from 0 at the nearest end to 1 where the
         core starts, and ``slope`` = dt/dzeta; both are meaningless for ``taper = 0``."""
         (lo, hi), centre = self.field.z_range, self.field.z_centre
+        if self.taper > 0 and not lo < centre < hi:
+            raise ValueError(
+                f"{self.name}: the field's centre, {centre} m, must lie inside its range "
+                f"({lo}, {hi}) m, or the taper on one side has no width"
+            )
         width_lo, width_hi = self.taper * (centre - lo), self.taper * (hi - centre)
         at = zeta.detach()
         core = bool(((at >= lo + width_lo) & (at <= hi - width_hi)).all())
