@@ -37,7 +37,7 @@ length, but the negative C30 that cancels the round lenses' Cs comes only from t
 finite length: the thin pair leaves C30 where it was. Beyond K* the column is overcorrected and
 its total C30 is negative (``hexapole_rose_theory.py`` sweeps K up to 1.5 K*).
 
-Run (about 1 min): uv run python examples/hexapole_corrector.py [output.png] [--slices]
+Run (about 1 min): uv run python examples/other-examples/hexapole_corrector.py [output.png] [--slices]
 """
 
 import cmath

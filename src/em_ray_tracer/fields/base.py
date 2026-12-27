@@ -46,8 +46,9 @@ class AxialField(Field):
     lens, or the potential phi(0, 0, z) [V] for an electrostatic one.
 
     The paraxial ray equation needs the profile and its first two derivatives. The
-    non-paraxial expansion of order N (see ``fields.expansion``) needs derivatives up to
-    2N + 1, which is why the interface is ``derivative(n, z)`` rather than the profile alone.
+    non-paraxial expansion of order N (see ``fields.laplace_axial``) needs derivatives 
+    up to N for magnetic and N+1 for electrostatic, 
+    which is why the interface is ``derivative(n, z)`` rather than the profile alone.
     Profile parameters (B0, a, ...) are ``nn.Parameter`` so they can be optimized.
     """
 
@@ -70,10 +71,12 @@ class MultipoleField(Field):
     @abstractmethod
     def derivative(self, m: int, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the m-th angular profile at ``z`` (n = 0 is the profile).
-        For n=0 it is simply returns the on axis potential phi_e and phi_b in contrast to AxialField"""
+        For n=0 it simply returns the on axis potential phi_e and phi_b in contrast to AxialField"""
 
-    def forward(self, z: torch.Tensor) -> dict:
-        return sum([self.derivative(0, m, z) for m in range(self.highest_angular + 1)])
+    def forward(self, z: torch.Tensor) -> dict[int, dict]:
+        """The strengths at ``z`` per harmonic, ``{m: derivative(m, 0, z)}``. They are not summed:
+        each multiplies its own r^m, so they have different units."""
+        return {m: self.derivative(m, 0, z) for m in self.harmonics}
 
     @property
     @abstractmethod

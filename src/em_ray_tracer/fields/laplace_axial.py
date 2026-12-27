@@ -14,7 +14,8 @@ Truncating at N leaves exactly one unpaired term in the divergence,
 (-1)^N / (2^(2N) (N!)^2) r^(2N) F^(2N+1)(z); asserting that identity is a good test.
 
 Order 1 is the paraxial field. The exact kinematics of the ray equation already add third-order
-terms on top of it (for a strong Glaser lens most of C30, see examples/spherical_aberration.py);
+terms on top of it (for a strong Glaser lens most of C30, see
+examples/other-examples/spherical_aberration.py);
 order 3 adds the field's own third-order terms, which make C30 exact. Order N keeps the
 transverse field to r^N, the longitudinal field to r^L (L = ``longitudinal_order``, default N,
 so r^(N - 1) for odd N) and the potential to r^(N + 1), which the transverse field needs. The

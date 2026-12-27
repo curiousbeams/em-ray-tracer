@@ -466,3 +466,15 @@ def test_default_solver_treats_higher_multipoles_as_a_drift(m, kind):
     # the lens is not weak: integrated to third order, it moves the same rays
     integrated = _trace_to(lens, state.tolist())
     assert (integrated.state[:, :4] - drift).abs().max() > 1e-8
+
+
+def test_calling_a_multipole_field_gives_the_strengths_per_harmonic():
+    field = MultipoleAnalytical(
+        {0: lorentz, 2: (gauss, lorentz)}, fieldkind="magnetic", half_extent=10.0
+    )
+    z = torch.linspace(-1.0, 1.0, 5, dtype=get_default_dtype())
+    got = field(z)
+    assert set(got) == {0, 2}
+    zero = torch.zeros_like(z)
+    for m, expected in {0: (lorentz(z), zero), 2: (gauss(z), lorentz(z))}.items():
+        torch.testing.assert_close(got[m]["magnetic"], expected)
