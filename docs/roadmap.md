@@ -20,7 +20,7 @@ Fields come from analytic profiles or from external field solvers, as sampled ax
 |---|---|---|
 | Round field lenses | Glaser, Schiske and user-defined analytic profiles, and B-spline-sampled ones; paraxial and non-paraxial equations to any expansion order; superposed fields; thin components inside fields; thick-lens maps | Enge-type edge models (the C⁹ taper is the only one) |
 | Multipole field lenses | Any harmonic m, normal and skew, electrostatic and magnetic, from analytic axial profiles; thin components inside them | Superposition with other fields; sampled profiles; learnable profile parameters |
-| 3D field maps | Rectilinear grids, with uniform or variable steps along each axis, and a tensor-product B-spline; the potential from a sampled E by a least-squares solve (`efield_to_potential`), so the field need not vanish at the edges of the box | 2D (r, z) maps; independent validation |
+| 3D field maps | Rectilinear grids, with uniform or variable steps along each axis, and a tensor-product B-spline; the potential from a sampled E by a least-squares solve (`efield_to_potential`), so the field need not vanish at the edges of the box | 2D (r, z) maps; independent validation of electric maps |
 | Placement | z position, and shift and tilt of every component under every solver | General orientation (roll, pitch and yaw) |
 | Energy dependence | δ in the paraxial and non-paraxial equations; dispersion of deflectors; thin lenses with Cs and Cc | Chromatic terms in the maps of field lenses |
 | Aberration fitting | Axial and full bases to any order; the third-order round-lens (Seidel) basis; complex coefficients for anisotropic terms; chromatic terms; standard errors and significance; image-rotation removal; image-side rescaling; polar output | The round-lens basis above third order; object-side referral by the complex magnification |
@@ -39,6 +39,9 @@ Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 - the potential that `efield_to_potential` recovers from a sampled E matches analytic potentials to about 1 %, on uniform and graded grids, also where the field does not vanish at the edges of the map;
 - a thin lens with a given Cs fits the textbook C30 at each magnification tested, and one with a given Cc moves the focus as it should.
 
+Checked against another tracer:
+- rays through a 3D magnetic field map of two misaligned coils match TEMGYM Advanced to 10⁻¹² m ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
+
 Checked for internal consistency:
 - both solvers trace the same systems alike: thin elements exactly, field lenses to the accuracy of their maps;
 - overlapping fields trace like one field with the summed profile;
@@ -48,8 +51,7 @@ Checked for internal consistency:
 - the B-spline interpolation agrees with SciPy's.
 
 Not checked yet:
-- traces compared with an established tracer (GPT, EOD, or TEMGYM);
-- 3D field maps against an independent result;
+- round and multipole field lenses, and electric fields, compared with an established tracer (GPT, EOD, or TEMGYM);
 - Cc against the chromatic aberration integral;
 - fifth- and higher-order coefficients against theory.
 
@@ -62,7 +64,6 @@ In order of priority:
    - an einzel lens with an externally computed field;
    - the Rose corrector.
 
-   Check a 3D field independently, for example a tilted current loop against Biot–Savart.
 2. **Guards.**
    - Warn when rays leave the convergence radius of the off-axis expansion.
    - Offer an automatic check that halving `dz` changes nothing.
