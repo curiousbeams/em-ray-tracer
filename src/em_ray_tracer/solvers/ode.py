@@ -354,9 +354,19 @@ def _field_frame(fields) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | No
 
 
 class ODESolver(SolverBase):
-    """Integrate the ray equation through field components with a chosen integrator."""
+    """Integrate the ray equation through field components with a chosen integrator.
+
+    Only ``IntegratorParams.RK4`` is implemented; any other choice raises here, when the solver
+    is built, rather than once a ray meets a field.
+    """
 
     def __init__(self, equations: EquationsOfMotion, integrator: IntegratorParamsType):
+        if not isinstance(integrator, IntegratorParams.RK4):
+            raise NotImplementedError(
+                f"ODESolver cannot integrate with {integrator!r}: "
+                "only IntegratorParams.RK4 is implemented. Use IntegratorParams.RK4(dz=...), "
+                'or {"name": "rk4", "dz": ...} in a config.'
+            )
         self.equations = equations
         self.integrator = integrator
 
