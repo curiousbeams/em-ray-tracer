@@ -20,9 +20,8 @@ from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potenti
 from em_ray_tracer.solvers.ode import map_integrator
 from em_ray_tracer.solvers.params import IntegratorParams
 from em_ray_tracer.system import Element, FieldSpan, Gap
+from em_ray_tracer.theory import GlaserProfile, cs_integral, glaser_paraxial_ray
 from em_ray_tracer.transfer_map import deflection_map, drift_map
-from tests.test_closed_forms import glaser_exact
-from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30
 
 pytestmark = pytest.mark.float64  # identities to 1e-10, finite-difference gradients
 
@@ -161,7 +160,9 @@ def test_plane_inside_a_lens_records_the_closed_form_ray():
     rate = s * GLASER["B0"] / (1 + (z0 / GLASER["a"]) ** 2) / 2
     for i, (x0, xp0, y0, yp0) in enumerate(state.tolist()):
         w0, wp0 = complex(x0, y0), complex(xp0, yp0)
-        exact = glaser_exact(**GLASER, voltage=VOLTAGE, z0=z0, r0=w0, rp0=wp0 - 1j * rate * w0)
+        exact = glaser_paraxial_ray(
+            **GLASER, voltage=VOLTAGE, z0=z0, r0=w0, rp0=wp0 - 1j * rate * w0
+        )
         r = torch.hypot(at.x[i], at.y[i]).item()
         assert r == pytest.approx(abs(exact(zp)), rel=1e-9)
 
@@ -210,7 +211,7 @@ def test_aperture_inside_a_lens_clips_where_it_is():
 def _image_inside_lens():
     """The C30 geometry: the first image of a point object lies inside the Glaser field."""
     B0, a, zc = 1.0, 1e-3, 60e-3
-    ref = glaser_c30(GlaserLens(B0, a, zc, 0.0, 2 * zc), VOLTAGE, 0.0)
+    ref = cs_integral(GlaserProfile(B0, a, zc, 0.0, 2 * zc), VOLTAGE, 0.0, 2 * zc)
     lens = RoundFieldLens.glaser(B0=B0, a=a, z=zc, extent=60)
     rays = Rays.from_cone(semiangle=1e-3, n_azimuthal=8, n_shells=3, voltage=VOLTAGE)
     return lens, rays, ref["z_img"]

@@ -2,18 +2,16 @@
 
 Two parts:
 
-1. ``test_reference_*``: self-checks of ``glaser_reference`` (aberration integral against a
-   brute-force exact-kinematics trace). They need only numpy and scipy, and they guard the
-   reference itself so a failure in part 2 can be blamed on the tracer or fitter.
-2. ``test_fitted_c30_*``: your package. Skipped if ``em_ray_tracer`` is not importable.
-
-ADJUST the block marked CONFIG (object position, CONE, import paths, convention) to your setup.
+1. ``test_reference_*``: self-checks of :mod:`em_ray_tracer.theory` (the aberration integral
+   against a brute-force trace with exact kinematics). They guard the reference itself, so that
+   a failure in part 2 can be blamed on the tracer or the fitter.
+2. ``test_fitted_c30_*``: the tracer and the fitter.
 """
 
 import pytest
 import torch
 
-from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30, trace_cs
+from em_ray_tracer.theory import GlaserProfile, cs_by_tracing, cs_integral
 
 # ----------------------------------------------------------------------------- CONFIG
 FACTOR_A = 60
@@ -25,6 +23,7 @@ Z_OBJECT = (
     ZC - FACTOR_A * A
 )  # m, where the cone of rays starts. SET THIS to your Rays.from_cone origin.
 HALF_RANGE = FACTOR_A * A  # m, field extent on each side of the centre. Must match the component.
+Z_MAX = 1.0  # m, where the search for the Gaussian image stops
 CONE = dict(semiangle=1e-3, n_azimuthal=16, n_shells=4)
 # Keep the semi-angle small; the fit should include C50.
 CONVENTION = (
@@ -35,12 +34,12 @@ ORDERS = (3, 5, 7)  # expansion orders to test
 # ----------------------------------------------------------------------------------------
 
 
-def _lens() -> GlaserLens:
-    return GlaserLens(B0, A, ZC, ZC - HALF_RANGE, ZC + HALF_RANGE)
+def _lens() -> GlaserProfile:
+    return GlaserProfile(B0, A, ZC, ZC - HALF_RANGE, ZC + HALF_RANGE)
 
 
 def _theory() -> dict:
-    return glaser_c30(_lens(), VOLTAGE, Z_OBJECT)
+    return cs_integral(_lens(), VOLTAGE, Z_OBJECT, Z_MAX)
 
 
 # ---------------------------------------------------------------- part 1: the reference
@@ -54,9 +53,9 @@ def test_reference_integral_matches_exact_trace(z_obj_in_a):
     """Aberration integral vs ray tracing through the series field with exact kinematics."""
     lens = _lens()
     z_obj = Z_OBJECT  # ZC + z_obj_in_a * A
-    ref = glaser_c30(lens, VOLTAGE, z_obj)
-    traced = trace_cs(lens, VOLTAGE, z_obj, ref["z_img"], ref["M"])
-    # print(trace_cs(lens, VOLTAGE, z_obj, ref["z_img"], ref["M"]))
+    ref = cs_integral(lens, VOLTAGE, z_obj, Z_MAX)
+    alpha = 0.01 * A / max(abs(ZC - z_obj), A)  # rays within 1 % of a of the axis at the lens
+    traced = cs_by_tracing(lens, VOLTAGE, z_obj, ref["z_img"], ref["M"], (alpha, alpha / 2))
     assert traced == pytest.approx(ref["Cs_object"], rel=1e-6)
 
 

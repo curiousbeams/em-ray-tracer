@@ -7,7 +7,7 @@ the plane that records it sits inside the lens. The strength is k^2 = eta^2 B0^2
 
 Left: the image-side Cs (the probe's), in units of a, against k^2. The line is the aberration
 integral, -4 times the integral of the fourth-order Lagrangian over the paraxial ray, for the
-same tapered profile (``tests/test_utilities/glaser_reference.py``). The dots are fits to rays
+same tapered profile (``em_ray_tracer.theory.round_lens_eikonal``). The dots are fits to rays
 traced with the non-paraxial equations at expansion order 3; the fit gives C30 per object-side
 slope, and ``rescaled(slope_scale=1/|M|)`` refers it to the image side. Below: their relative
 difference.
@@ -22,7 +22,6 @@ Run (about 20 s): uv run python examples/other-examples/spherical_aberration.py 
 
 import math
 import sys
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -39,9 +38,7 @@ from em_ray_tracer import (
 )
 from em_ray_tracer.constants import ETA, relativistic_potential
 from em_ray_tracer.solvers.params import IntegratorParams
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the reference lives with the tests
-from tests.test_utilities.glaser_reference import round_lens_eikonal  # noqa: E402
+from em_ray_tracer.theory import round_lens_eikonal
 
 VOLTAGE = 1e4
 A, ZC = 1e-3, 60e-3
@@ -61,14 +58,11 @@ def theory(k2: float) -> dict:
     """C30 from the aberration integral, with the Gaussian image and magnification."""
     glaser = lens(k2)
 
-    def profile(n):
-        def f(z):
-            with torch.no_grad():
-                return float(glaser.axial_derivative(n, z)["magnetic"])
+    def field(n, z):
+        with torch.no_grad():
+            return float(glaser.axial_derivative(n, z)["magnetic"])
 
-        return f
-
-    eik = round_lens_eikonal(profile(0), profile(2), VOLTAGE, 0.0, 10.0)
+    eik = round_lens_eikonal(field, VOLTAGE, 0.0, 10.0)
     return {"C30": -4 * abs(eik["M"]) * eik["S"]["bb"], "z_img": eik["z_img"], "M": eik["M"]}
 
 

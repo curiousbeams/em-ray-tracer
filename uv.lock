@@ -794,6 +794,12 @@ dependencies = [
     { name = "torch" },
 ]
 
+[package.optional-dependencies]
+theory = [
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "jupyterlab" },
@@ -817,8 +823,10 @@ test = [
 requires-dist = [
     { name = "matplotlib" },
     { name = "numpy", specifier = ">=2" },
+    { name = "scipy", marker = "extra == 'theory'", specifier = ">=1.13" },
     { name = "torch", specifier = ">=2.7.0" },
 ]
+provides-extras = ["theory"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -828,13 +836,13 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.0.0" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "ruff", specifier = ">=0.11.5" },
-    { name = "scipy", specifier = ">=1.4" },
+    { name = "scipy", specifier = ">=1.13" },
 ]
 test = [
     { name = "pytest", specifier = ">=8.3.5" },
     { name = "pytest-cov", specifier = ">=7.0.0" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },
-    { name = "scipy", specifier = ">=1.4" },
+    { name = "scipy", specifier = ">=1.13" },
 ]
 
 [[package]]

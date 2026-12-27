@@ -32,6 +32,7 @@ The pre-commit hook aborts a commit whenever it reformats a file. Stage the refo
 | `optimize/` | Optimizer and scheduler parameters, the `OptimizerMixin`, and the objectives |
 | `tracer.py` | `RayTracer`, which ties a system, rays and a solver together |
 | `spot.py`, `coulomb.py`, `visualization.py` | Spot sizes (RMS, FW50), the Coulomb-interaction segment simulation, and plotting |
+| `theory/` | Reference results computed without the tracer: closed forms and aberration integrals for round lenses, and a Rose-type hexapole corrector. They need scipy (`pip install "em-ray-tracer[theory]"`) |
 
 To learn the code, read it in the order the modules depend on each other: `rays.py`, `transfer_map.py`, `components/base.py`, `components/thin.py`, `system.py`, `solvers/`, `aberrations/`, `optimize/` and `tracer.py`. The scripts in `examples/use-showcase/` then show it end to end, and those in `examples/other-examples/` show single features.
 
@@ -48,7 +49,7 @@ To learn the code, read it in the order the modules depend on each other: `rays.
 ## Tests
 
 Every physics result is tested against something independent of the code path that produced it:
-- a closed form (`test_closed_forms.py`, `test_C30_matches_theory.py`);
+- a closed form or an aberration integral from `em_ray_tracer.theory` (`test_closed_forms.py`, `test_C30_matches_theory.py`, `test_field_aberrations.py`; `test_theory.py` checks the references themselves);
 - another solver (`test_overlap.py` traces the same systems with `ODESolver` and `TransferMatrixSolver`);
 - a symmetry (a scaled lens, a rotated multipole, a shifted lens against shifted rays).
 

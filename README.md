@@ -14,6 +14,8 @@ Stochastic Coulomb interactions in a field-free beam segment can be simulated se
 pip install em-ray-tracer   # or: uv add em-ray-tracer
 ```
 
+`em_ray_tracer.theory` holds reference results to check traced systems against, such as the aberration integrals of round lenses and the closed forms of a Rose hexapole corrector. It needs scipy: `pip install "em-ray-tracer[theory]"`.
+
 For development, clone the repository and use [uv](https://docs.astral.sh/uv/):
 
 ```bash

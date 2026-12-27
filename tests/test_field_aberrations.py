@@ -5,7 +5,7 @@ Two checks of the fit, with the rotation taken from the Larmor angle and the inv
 the rays (``rotation="larmor"``):
 
 - the third-order coefficients, isotropic and anisotropic, against the fourth-order eikonal of
-  ``tests/test_utilities/glaser_reference.py``, chi = -|M| S4;
+  ``em_ray_tracer.theory.round_lens_eikonal``, chi = -|M| S4;
 - reversing the field, which mirrors the lens and conjugates every coefficient.
 """
 
@@ -25,7 +25,7 @@ from em_ray_tracer import (
     RoundFieldLens,
 )
 from em_ray_tracer.solvers.params import IntegratorParams
-from tests.test_utilities.glaser_reference import round_lens_deviation, round_lens_eikonal
+from em_ray_tracer.theory import round_lens_deviation, round_lens_eikonal
 
 pytestmark = pytest.mark.float64  # the reference eikonal integrates at rtol 1e-12
 
@@ -66,14 +66,11 @@ def eikonal() -> dict:
     """The eikonal of the same tapered profile the package traces."""
     lens = RoundFieldLens.glaser(B0=B0, a=A, z=ZC)
 
-    def profile(n):
-        def f(z):
-            with torch.no_grad():
-                return float(lens.axial_derivative(n, z)["magnetic"])
+    def field(n, z):
+        with torch.no_grad():
+            return float(lens.axial_derivative(n, z)["magnetic"])
 
-        return f
-
-    return round_lens_eikonal(profile(0), profile(2), VOLTAGE, 0.0, 1.0)
+    return round_lens_eikonal(field, VOLTAGE, 0.0, 1.0)
 
 
 @pytest.fixture(scope="module")

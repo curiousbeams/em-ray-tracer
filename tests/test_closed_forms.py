@@ -16,28 +16,12 @@ from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.ode import ODESolver
 from em_ray_tracer.solvers.transfer_matrix import TransferMatrixSolver
 from em_ray_tracer.system import OpticalSystem
+from em_ray_tracer.theory import glaser_paraxial_ray
 
 pytestmark = pytest.mark.float64  # closed-form rays and finite differences
 
 GLASER = dict(B0=0.01, a=0.0075)
 VOLTAGE = 1000.0
-
-
-def glaser_exact(B0, a, voltage, z0, r0, rp0):
-    """Closed-form paraxial ray through a Glaser field: with z = a cot(theta) and
-    r = u / sin(theta), u'' + omega^2 u = 0, omega^2 = 1 + eta^2 B0^2 a^2 / (4 phi_hat)."""
-    K = ETA**2 * B0**2 / (4 * relativistic_potential(voltage))
-    omega = math.sqrt(1 + K * a * a)
-    t0 = math.atan2(a, z0)
-    u0 = r0 * math.sin(t0)
-    du0 = -a * rp0 / math.sin(t0) + r0 * math.cos(t0)
-
-    def r(z):
-        t = math.atan2(a, z)
-        u = u0 * math.cos(omega * (t - t0)) + du0 / omega * math.sin(omega * (t - t0))
-        return u / math.sin(t)
-
-    return r
 
 
 def test_glaser_derivatives_match_finite_differences():
@@ -69,7 +53,7 @@ def test_paraxial_glaser_matches_closed_form():
     rate = s * GLASER["B0"] / (1 + ((z0 - z_offset) / GLASER["a"]) ** 2) / 2
     for i, (x0, xp0, y0, yp0) in enumerate(state):
         w0, wp0 = complex(x0, y0), complex(xp0, yp0)
-        exact = glaser_exact(
+        exact = glaser_paraxial_ray(
             **GLASER, voltage=VOLTAGE, z0=z0 - z_offset, r0=w0, rp0=wp0 - 1j * rate * w0
         )
         r = torch.hypot(out.x[i], out.y[i]).item()

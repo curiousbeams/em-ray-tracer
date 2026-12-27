@@ -4,8 +4,8 @@ Every case evaluated here (no corrector, H1 alone, the pair at each strength) fi
 least-RMS plane, rebuilds the paraxial references at that plane, fits the coefficients there and
 takes the beam height h from the paraxial trace to that plane. Nothing is tuned to the theory.
 
-Theory (ideal, derived in the package's own convention)
--------------------------------------------------------
+Theory (ideal, in the package's own convention: em_ray_tracer.theory.hexapole)
+------------------------------------------------------------------------------
 Hexapole: omega' = -k(s) conj(w)^2, hard edge k = K / L over L = 40 mm (K = integrated strength,
 the same K as the thin kick d(omega) = -K conj(w)^2). Ideal column:
   * the beam is parallel at H1 (the collimator puts the source at infinity),
@@ -19,7 +19,8 @@ To third order:
   (3) the pair:           dC30 = -(2/3) K^2 L h^4        (general profile: -2 h^4 iint k k |s-t|);
   (4) hence the K that cancels the round-lens C30 = c0:  K* = sqrt(3 c0 / (2 L h^4)).
 The K^2 L scaling, the equal-strength pair and the -1 telescopic system are Rose's; the numerical
-prefactors were derived here, not quoted from a paper, so check them against your own source.
+prefactors are derived in the package's convention, not quoted from a paper, and this example
+checks them against traced field hexapoles.
 
 Deviations deliberately NOT built into the theory (reported, for the discussion)
 -------------------------------------------------------------------------------
@@ -58,6 +59,7 @@ from hexapole_corrector import (
 
 from em_ray_tracer import OpticalSystem, Plane, Rays
 from em_ray_tracer.constants import get_default_dtype
+from em_ray_tracer.theory import hexapole_a2, rose_dc30, rose_dc30_profile, rose_strength
 
 FACTORS = (0.5, 1.0, 1.5)  # K sweep, in units of the design strength K*
 
@@ -66,17 +68,14 @@ FACTORS = (0.5, 1.0, 1.5)  # K sweep, in units of the design strength K*
 
 
 def taper_factor(length, taper, n=200_001):
-    """dC30(actual profile) / dC30(hard edge) at equal integrated K and equal L_eq, from
-    dC30 = -2 h^4 iint k k |s-t| = -4 h^4 int F (K - F) dx, F the cumulative profile.
+    """dC30(actual profile) / dC30(hard edge) at equal integrated K and equal L_eq.
     Assumes a smoothstep taper over the outer ``taper`` fraction of the half extent. Not applied
     to the theory: it is printed as the expected size of the profile deviation."""
     half = length / (2 - taper)
     x = np.linspace(-half, half, n)
     u = np.clip((half - np.abs(x)) / (taper * half), 0, 1)
-    p = u * u * (3 - 2 * u)
-    F = np.concatenate([[0], np.cumsum(0.5 * (p[1:] + p[:-1]) * np.diff(x))])
-    total = F[-1]
-    return float(2 * np.trapezoid(F * (total - F), x) / (length**3 / 3))
+    k = u * u * (3 - 2 * u) / length  # integrated strength 1 over the equivalent length
+    return rose_dc30_profile(x, k, 1.0) / rose_dc30(1.0, length, 1.0)
 
 
 def geometry(B0, probe_z, eps=1e-5):
@@ -175,7 +174,7 @@ def main(output=None):
     # --- compare: alpha per point uses that point's own plane and h ---
     ks = np.array([f * K1 for f in FACTORS])
     dc30 = np.array([float(pairs[f]["p"]["C30"]) - c0 for f in FACTORS])
-    alpha_pt_th = np.array([-(2 / 3) * LENGTH * pairs[f]["geo"]["h"] ** 4 for f in FACTORS])
+    alpha_pt_th = np.array([rose_dc30(1.0, LENGTH, pairs[f]["geo"]["h"]) for f in FACTORS])
     alpha_pt_sim = dc30 / ks**2
     print("\nper-strength alpha = dC30/K^2 [m^3]")
     for f, th, sim in zip(FACTORS, alpha_pt_th, alpha_pt_sim):
@@ -185,8 +184,8 @@ def main(output=None):
 
     alpha_th = float(alpha_pt_th[FACTORS.index(1.0)])
     a2_h1 = abs(complex(only["p"]["C23"]))
-    a2_th = K1 * only["geo"]["h"] ** 3
-    kstar_th = math.sqrt(-c0 / alpha_th)
+    a2_th = hexapole_a2(K1, only["geo"]["h"])
+    kstar_th = rose_strength(c0, LENGTH, geo["h"])
     kstar_sim = math.sqrt(-c0 / alpha_sim)
     kappa = a2_h1 / a2_th
 

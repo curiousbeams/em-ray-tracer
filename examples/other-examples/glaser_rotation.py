@@ -9,7 +9,6 @@ Run: uv run python examples/other-examples/glaser_rotation.py [output.png]
 """
 
 import sys
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -20,10 +19,8 @@ from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.params import IntegratorParams, SolverParams
 from em_ray_tracer.system import OpticalSystem
+from em_ray_tracer.theory import GlaserProfile, cs_integral, glaser_larmor_angle
 from em_ray_tracer.tracer import RayTracer
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30  # noqa: E402
 
 # ----------------------------------------------------------------------------- CONFIG
 FACTOR_A = 60
@@ -39,25 +36,19 @@ B0_NOMINAL = 1.0  # T
 B0_SWEEP = np.linspace(0.4, 1.6, 13)  # T
 # ----------------------------------------------------------------------------------------
 
-E = 1.602176634e-19  # C
-M_E = 9.1093837015e-31  # kg
-C = 299792458.0  # m/s
-
 
 def image_plane(B0: float) -> tuple[float, float]:
     """Probe position z_img and magnification M from the reference solution."""
-    lens = GlaserLens(B0, A, ZC, ZC - HALF_RANGE, ZC + HALF_RANGE)
-    ref = glaser_c30(lens, VOLTAGE, Z_OBJECT)
+    lens = GlaserProfile(B0, A, ZC, ZC - HALF_RANGE, ZC + HALF_RANGE)
+    ref = cs_integral(lens, VOLTAGE, Z_OBJECT, z_max=1.0)
     return float(ref["z_img"]), float(ref["M"])
 
 
 def theory_rotation(B0: float, z_probe: float, M: float) -> float:
-    """theta = e / (2 p) * integral of B dz (+ pi if the image is inverted)."""
-    p = np.sqrt(2 * M_E * E * VOLTAGE * (1 + E * VOLTAGE / (2 * M_E * C**2)))
+    """theta = eta / (2 sqrt(phi_hat)) * integral of B dz (+ pi if the image is inverted)."""
     z0 = max(Z_OBJECT, ZC - HALF_RANGE)
     z1 = min(z_probe, ZC + HALF_RANGE)
-    integral_B = B0 * A * (np.arctan((z1 - ZC) / A) - np.arctan((z0 - ZC) / A))
-    theta = E / (2 * p) * integral_B
+    theta = glaser_larmor_angle(B0, A, VOLTAGE, z0, z1, zc=ZC)
     return float(theta + (np.pi if M < 0 else 0.0))
 
 
