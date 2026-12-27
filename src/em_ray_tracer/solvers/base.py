@@ -177,7 +177,10 @@ class SolverBase(ABC):
             case SolverParams.NonParaxial(expansion_order=order, integrator=integrator):
                 return ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
             case SolverParams.Lorentz():
-                raise NotImplementedError("The time-domain Lorentz solver is not implemented yet")
+                raise NotImplementedError(
+                    "The time-domain Lorentz solver is not implemented yet. To trace through "
+                    "fields, including 3D field maps, use SolverParams.NonParaxial()."
+                )
             case _:
                 raise TypeError(f"Unknown solver params {params!r}")
 

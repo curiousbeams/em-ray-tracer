@@ -17,6 +17,9 @@ from em_ray_tracer.optimize.params import _parse
 class IntegratorParams:
     """Numerical integrators for the ODE solvers.
 
+    Only RK4 is implemented in ``ODESolver``. The others are placeholders: they can be written
+    down as a config, but building a solver with one raises ``NotImplementedError``.
+
     RK4 and DormandPrince45 suit the z-domain ray equations. VelocityVerlet is second-order
     and symplectic only when the force does not depend on velocity. The magnetic force does,
     and so does the damping term (phi'/2phi) r' of the electrostatic z-domain equation, so
@@ -113,7 +116,8 @@ class SolverParams:
 
     @dataclass
     class Lorentz:
-        """Time-domain Lorentz-force tracing through full 3D fields (e.g. FEM maps)."""
+        """Time-domain Lorentz-force tracing through full 3D fields (e.g. FEM maps). Not
+        implemented yet: building this solver raises ``NotImplementedError``."""
 
         integrator: IntegratorParamsType = field(default_factory=IntegratorParams.Boris)
         _name: ClassVar[str] = "lorentz"

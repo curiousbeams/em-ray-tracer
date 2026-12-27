@@ -13,6 +13,7 @@ from em_ray_tracer import (
     OptimizerParams,
     Plane,
     Rays,
+    RayTracer,
     SchedulerParams,
     SolverBase,
     SolverParams,
@@ -32,8 +33,43 @@ def test_solver_params_parse_and_build():
 
     tm = SolverBase.from_params({"name": "transfer_matrix", "order": 1})
     assert isinstance(tm, TransferMatrixSolver) and tm.order == 1
-    with pytest.raises(NotImplementedError):
+
+
+UNSUPPORTED_INTEGRATORS = [
+    IntegratorParams.DormandPrince45(),
+    IntegratorParams.VelocityVerlet(),
+    IntegratorParams.Boris(),
+]
+
+
+@pytest.mark.parametrize("integrator", UNSUPPORTED_INTEGRATORS, ids=lambda i: i._name)
+@pytest.mark.parametrize("build", [ODESolver.paraxial, ODESolver.nonparaxial])
+def test_unsupported_integrator_raises_when_the_solver_is_built(build, integrator):
+    with pytest.raises(NotImplementedError, match=rf"{type(integrator).__name__}.*RK4"):
+        build(integrator=integrator)
+
+
+@pytest.mark.parametrize("integrator", ["dopri45", "velocity_verlet", "boris"])
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+def test_unsupported_integrator_in_a_config_raises_when_the_tracer_is_built(solver, integrator):
+    """Before any ray is traced, and without a field in the system to trip over."""
+    system = OpticalSystem.from_components(ThinLens(power=1.0, z=1.0))
+    config = {"name": solver, "integrator": {"name": integrator}}
+    with pytest.raises(NotImplementedError, match="only IntegratorParams.RK4 is implemented"):
+        RayTracer.from_models(system, Rays.principal(), solver=config)
+
+
+def test_lorentz_solver_raises_and_names_the_alternatives():
+    with pytest.raises(NotImplementedError, match="Lorentz.*NonParaxial"):
         SolverBase.from_params(SolverParams.Lorentz())
+
+
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+def test_rk4_is_the_default_integrator_and_can_be_configured(solver):
+    assert SolverBase.from_params({"name": solver}).integrator == IntegratorParams.RK4()
+    config = {"name": solver, "integrator": {"name": "rk4", "dz": 1e-6, "checkpoint": True}}
+    expected = IntegratorParams.RK4(dz=1e-6, checkpoint=True)
+    assert SolverBase.from_params(config).integrator == expected
 
 
 def test_optimizer_and_scheduler_params_parse():
