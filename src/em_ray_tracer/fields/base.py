@@ -46,8 +46,8 @@ class AxialField(Field):
     lens, or the potential phi(0, 0, z) [V] for an electrostatic one.
 
     The paraxial ray equation needs the profile and its first two derivatives. The
-    non-paraxial expansion of order N (see ``fields.laplace_axial``) needs derivatives 
-    up to N for magnetic and N+1 for electrostatic, 
+    non-paraxial expansion of order N (see ``fields.laplace_axial``) needs derivatives
+    up to N for magnetic and N+1 for electrostatic,
     which is why the interface is ``derivative(n, z)`` rather than the profile alone.
     Profile parameters (B0, a, ...) are ``nn.Parameter`` so they can be optimized.
     """
