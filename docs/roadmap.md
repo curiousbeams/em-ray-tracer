@@ -40,7 +40,7 @@ Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 - a thin lens with a given Cs fits the textbook C30 at each magnification tested, and one with a given Cc moves the focus as it should.
 
 Checked against another tracer:
-- rays through a 3D magnetic field map of two misaligned coils match TEMGYM Advanced to 10⁻¹² m ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
+- rays through a 3D magnetic field map of two misaligned coils, and through a shifted magnetic round lens and multipole, match TEMGYM Advanced to a few 10⁻¹² m ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
 
 Checked for internal consistency:
 - both solvers trace the same systems alike: thin elements exactly, field lenses to the accuracy of their maps;
@@ -51,7 +51,7 @@ Checked for internal consistency:
 - the B-spline interpolation agrees with SciPy's.
 
 Not checked yet:
-- round and multipole field lenses, and electric fields, compared with an established tracer (GPT, EOD, or TEMGYM);
+- electric fields and energy deviation compared with an established tracer (GPT, EOD, or TEMGYM);
 - Cc against the chromatic aberration integral;
 - fifth- and higher-order coefficients against theory.
 
@@ -97,6 +97,7 @@ In order of priority:
 - **Image rotation.** The rotation from the Larmor integral differs from the directly fitted one by an amount that grows linearly with the excitation, because the integral runs over a finite span. The direct fit has a further, nonlinear difference that is not yet understood.
 - **B-spline ringing.** A high spline order with too few samples overshoots between them and can send rays off. Use a lower order, fewer knots than samples, the smoothing penalty, or an analytic profile. For 3D maps the only remedy is a finer grid.
 - **Linearized maps.** The maps of field segments are linearizations of a trace of principal rays at a finite height (`r_interest`). Maps of adjacent pieces of a field therefore compose to the map of the whole only up to terms in `r_interest`²; a smaller `r_interest` makes them agree more closely.
+- **Tilt.** Field lenses are tilted in a small-angle frame that neglects a term of order tilt × ray height. For a round lens tilted by 11 mrad it misplaces the rays by up to 0.26 µm, 0.05 % of what the tilt does ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
 - **Fixed steps.** `dz` must be small against the shortest length over which the field changes, and checking it is up to the user.
 - **z only.** Electrons that turn back cannot be traced.
 

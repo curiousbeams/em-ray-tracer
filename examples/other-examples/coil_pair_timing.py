@@ -1,6 +1,6 @@
 """Time and accuracy of em-ray-tracer on the coil pair of docs/comparison-temgym-advanced.md.
 
-The counterpart for TEMGYM Advanced is ``temgym_advanced_rays.py --time``. Errors are the largest
+The counterpart for TEMGYM Advanced is ``temgym_advanced_rays.py ... time``. Errors are the largest
 distance from TEMGYM Advanced's rays at a tolerance of 1e-12. Two ways to get the field: from the
 3D map (0.25 mm grid, degree-7 spline), and straight from the Biot-Savart sum, as TEMGYM Advanced
 does. Times are the median of three traces (one for the longest), in float64 on the CPU, without

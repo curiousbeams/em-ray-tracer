@@ -2,7 +2,17 @@
 
 The same rays traced through the same field with em-ray-tracer (commit `4f19789`) and [TEMGYM Advanced](https://github.com/AMCLab/TEMGYMAdvanced) (commit `7977e7b`; Landers et al., [Ultramicroscopy 250 (2023) 113738](https://doi.org/10.1016/j.ultramic.2023.113738)). No theory is involved: the two tracers are compared only with each other.
 
-**Result:** with both converged, the final positions of all 48 rays agree to 8·10⁻¹³ m and the slopes to 3·10⁻¹¹.
+**Result:** with both converged, the largest differences over 48 rays are:
+
+| System | Position | Slope |
+|---|---|---|
+| Two misaligned coils, as a 3D map | 8·10⁻¹³ m | 3·10⁻¹¹ |
+| Shifted round lens and multipole, expanded from their axes | 2·10⁻¹² m | 3·10⁻¹¹ |
+| The same, with the round lens tilted by 11 mrad | 3·10⁻⁷ m | 3·10⁻⁶ |
+
+The last difference is em-ray-tracer's small-angle treatment of a tilt, see [below](#a-tilted-lens).
+
+# Two misaligned coils
 
 ## System
 
@@ -95,18 +105,57 @@ TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-ord
 
 A fixed-step fifth-order method would therefore give em-ray-tracer most of the gain here without giving up batches or smooth gradients. This rests on one system.
 
+# A shifted round lens and a multipole
+
+## System
+
+Here each tracer builds the off-axis field itself, from the axial profiles in `tests/test_utilities/misaligned_lenses.py`. All profiles are exp(−(z/a)²) with a = 4 mm, all fields magnetic. The two axes are 0.56 mm apart.
+
+| Element | z | Shift (x, y) | Strength |
+|---|---|---|---|
+| Round lens | 0 mm | 0.2, −0.15 mm | B₀ = 60 mT |
+| Multipole: dipole, quadrupole and hexapole | 55 mm | −0.3, 0.1 mm | a₁ = 1 mT, a₂ = 0.3 T/m, a₃ = 60 T/m² |
+
+The beam is 10 kV, from z = −30 to 85 mm, with the same 48 starting positions and slopes as above. em-ray-tracer uses `RoundFieldLens` and `MultipoleFieldLens` without end taper, since the profiles vanish by themselves. TEMGYM Advanced uses its `RoundLensFieldCart` and the harmonics of its `MagPotentialCart`. Its `QuadrupoleFieldCart` was not used: it starts the transverse series one term late, which leaves out the main quadrupole field.
+
+## Convergence
+
+em-ray-tracer:
+
+| Expansion order | Step | From own finest | From TEMGYM Advanced |
+|---|---|---|---|
+| 3 | 0.05 mm | 5.9·10⁻⁷ m | 5.9·10⁻⁷ m |
+| 5 | 0.05 mm | 4.4·10⁻⁹ m | 4.4·10⁻⁹ m |
+| 7 | 0.05 mm | 2.7·10⁻¹¹ m | 2.5·10⁻¹¹ m |
+| 9 | 0.4 mm | 1.0·10⁻⁸ m | 1.0·10⁻⁸ m |
+| 9 | 0.2 mm | 6.4·10⁻¹⁰ m | 6.4·10⁻¹⁰ m |
+| 9 | 0.1 mm | 3.8·10⁻¹¹ m | 4.0·10⁻¹¹ m |
+| 9 | 0.05 mm | – | 2.5·10⁻¹² m |
+
+TEMGYM Advanced with 1, 2 and 3 correction terms is 6.0·10⁻⁷, 4.4·10⁻⁹ and 2.7·10⁻¹¹ m from its run with 4. Loosening its tolerance from 10⁻⁹ to 10⁻⁷ moves the rays by 1.8·10⁻¹² m.
+
+## A tilted lens
+
+Tilting the round lens by slopes of (10, −5) mrad moves the rays by up to 0.57 mm. The tracers then differ by up to 2.6·10⁻⁷ m, 0.05 % of that.
+
+The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − z₀), and neglects the change of the axial coordinate, of order t·x (`EquationsOfMotion.misalign`). In TEMGYM Advanced the field was rotated exactly. With em-ray-tracer's sheared frame put into TEMGYM Advanced, the two agree to 2.6·10⁻¹² m again. The error is 8.1·10⁻⁸ m at half the tilt and 3.7·10⁻⁸ m at a quarter, so for small tilts it falls in proportion to the tilt.
+
+# Limits
+
 ## How independent the two are
 
 - They share no code. Field interpolation and integrators differ.
 - Both integrate the Lorentz equation in slopes, with z as the variable. An error in that form itself would not show.
-- They were given the same field function, constants and relativistic potential. An error in any of those would not show either.
+- They were given the same constants and relativistic potential, and for the coils the same field function. An error in any of those would not show either.
+- For the lenses both use the series that Laplace's equation gives from the axial profile, in separate code: em-ray-tracer by recurrences on tabulated derivatives, TEMGYM Advanced symbolically.
 - `complete_model` works in a frame that rotates with an axial field. That field was set to zero, which leaves the laboratory frame.
 - `euler_dz_simultaneous_rays` was given its coupling constant with a minus sign, because TEMGYM Advanced traces towards −z.
 
 ## Not covered
 
-- The off-axis expansions of round and multipole field lenses: this system uses a 3D map.
-- Electric fields, energy deviation, and the shift and tilt of components (the misalignment here is in the map).
+- Electric fields and energy deviation.
+- Skew multipoles, tilted multipoles, and harmonics above the hexapole.
+- The end taper of field lenses, and overlapping field components.
 - The aberration fit.
 
 ## Reproduce
@@ -118,16 +167,16 @@ git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 ```
 
 ```bash
-uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python examples/other-examples/temgym_advanced_rays.py TEMGYMAdvanced rays.csv
+uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python examples/other-examples/temgym_advanced_rays.py TEMGYMAdvanced coils
 ```
 
-With `--time` in place of `rays.csv` it prints its times and evaluations. The times of em-ray-tracer (about two minutes):
+`lenses` in place of `coils` runs the second system, and `time` prints the times and evaluations. The times of em-ray-tracer (about two minutes):
 
 ```bash
 uv run python examples/other-examples/coil_pair_timing.py
 ```
 
-TEMGYM's rays are stored in `tests/test_utilities/coil_pair_temgym_advanced.csv`. This compares em-ray-tracer with them, on a 0.5 mm grid and a 0.2 mm step:
+TEMGYM's rays are stored in `tests/test_utilities/*_temgym_advanced.csv`. This compares em-ray-tracer with them for all three cases:
 
 ```bash
 uv run pytest -n 0 tests/test_temgym_advanced.py

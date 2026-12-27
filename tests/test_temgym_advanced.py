@@ -1,8 +1,12 @@
-"""Ray-by-ray comparison with TEMGYM Advanced in a field that has no axis and no theory.
+"""Ray-by-ray comparison with TEMGYM Advanced in systems without a common axis.
 
-The field is two overlapping, misaligned current loops (``test_utilities/coil_pair.py``). The rays
-in ``coil_pair_temgym_advanced.csv`` come from examples/other-examples/temgym_advanced_rays.py;
-docs/comparison-temgym-advanced.md shows that both tracers have converged.
+* Two overlapping, misaligned current loops (``test_utilities/coil_pair.py``), as a 3D map.
+* A shifted round lens and a multipole on another axis (``test_utilities/misaligned_lenses.py``),
+  where each tracer expands the off-axis field itself.
+
+The rays in ``test_utilities/*_temgym_advanced.csv`` come from
+examples/other-examples/temgym_advanced_rays.py; docs/comparison-temgym-advanced.md shows that
+both tracers have converged.
 """
 
 from pathlib import Path
@@ -11,15 +15,16 @@ import numpy as np
 import pytest
 import torch
 
-from em_ray_tracer import ODESolver, OpticalSystem, Rays
-from em_ray_tracer.components.field_lenses import FieldLens
+from em_ray_tracer import ODESolver, OpticalSystem, Rays, RoundFieldLens
+from em_ray_tracer.components.field_lenses import FieldLens, MultipoleFieldLens
 from em_ray_tracer.solvers.params import IntegratorParams
 from tests.test_utilities import coil_pair
+from tests.test_utilities import misaligned_lenses as lenses
 
-CSV = Path(__file__).parent / "test_utilities" / "coil_pair_temgym_advanced.csv"
+HERE = Path(__file__).parent / "test_utilities"
 
 
-def trace(step, dz):
+def trace_coils(step, dz):
     """Final x, x', y, y' of every ray: map spacing ``step`` [m], RK4 step ``dz`` [m]."""
     field, origin, spacing = coil_pair.sample(step)
     lens = FieldLens.from_3D_samples(None, torch.tensor(field), origin, spacing, z=0.0)
@@ -33,6 +38,52 @@ def trace(step, dz):
 
 @pytest.mark.float64
 def test_rays_through_misaligned_coils_match_temgym_advanced():
-    ours, theirs = trace(5e-4, 2e-4), np.loadtxt(CSV, delimiter=",")
+    ours, theirs = (
+        trace_coils(5e-4, 2e-4),
+        np.loadtxt(HERE / "coil_pair_temgym_advanced.csv", delimiter=","),
+    )
     np.testing.assert_allclose(ours[:, [0, 2]], theirs[:, [0, 2]], rtol=0, atol=5e-10)  # m
     np.testing.assert_allclose(ours[:, [1, 3]], theirs[:, [1, 3]], rtol=0, atol=2e-8)
+
+
+def bell(strength):
+    return lambda z: strength * torch.exp(-((z / lenses.WIDTH) ** 2))
+
+
+def trace_lenses(order, dz, tilt=(0.0, 0.0)):
+    """Final x, x', y, y' of every ray: expansion ``order``, RK4 step ``dz`` [m]."""
+    # the profiles vanish at the ends by themselves, so no taper
+    common = dict(fieldkind="magnetic", half_extent=lenses.EXTENT * lenses.WIDTH, taper=0.0)
+    first, second = lenses.ROUND, lenses.MULTIPOLE
+    system = OpticalSystem.from_components(
+        RoundFieldLens.from_axial_analytical(
+            bell(first["B0"]), z=first["z"], shift=first["shift"], tilt=tilt, **common
+        ),
+        MultipoleFieldLens.from_axial_analytical(
+            {m: bell(a) for m, a in second["a"].items()},
+            z=second["z"],
+            shift=second["shift"],
+            **common,
+        ),
+    )
+    start = np.pad(lenses.rays(), ((0, 0), (0, 1)))
+    rays = Rays.from_state(torch.tensor(start), z=lenses.Z_START, voltage=lenses.VOLTAGE)
+    solver = ODESolver.nonparaxial(order, IntegratorParams.RK4(dz=dz))
+    with torch.no_grad():
+        return solver.trace(system, rays, z_end=lenses.Z_END).final.state[:, :4].numpy()
+
+
+@pytest.mark.float64
+def test_rays_through_misaligned_lenses_match_temgym_advanced():
+    ours = trace_lenses(7, 2e-4)
+    theirs = np.loadtxt(HERE / "misaligned_lenses_temgym_advanced.csv", delimiter=",")
+    np.testing.assert_allclose(ours[:, [0, 2]], theirs[:, [0, 2]], rtol=0, atol=2e-9)  # m
+    np.testing.assert_allclose(ours[:, [1, 3]], theirs[:, [1, 3]], rtol=0, atol=2e-8)
+
+
+@pytest.mark.float64
+def test_tilted_lens_matches_temgym_advanced_to_the_small_angle_error():
+    ours = trace_lenses(7, 2e-4, lenses.TILT)
+    theirs = np.loadtxt(HERE / "tilted_lens_temgym_advanced.csv", delimiter=",")
+    # the tilt moves the rays by 0.6 mm; its small-angle frame is off by at most 0.26 um
+    np.testing.assert_allclose(ours[:, [0, 2]], theirs[:, [0, 2]], rtol=0, atol=3e-7)  # m
