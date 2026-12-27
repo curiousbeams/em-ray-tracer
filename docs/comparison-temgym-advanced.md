@@ -31,10 +31,10 @@ Two overlapping current loops, shifted and tilted against each other and with op
 
 The field is defined once, by a formula in `tests/test_utilities/coil_pair.py`: each loop is divided into 128 short current elements, and their Biot–Savart contributions are summed. For these smooth loops the sum is exact for practical purposes near the rays. The tracers can get the field from it in two ways:
 
-- **Direct field:** at every step the solver evaluates the formula at the exact position of each ray. There is no grid and no interpolation.
+- **Direct field:** at every step the solver evaluates the formula at the exact position of each ray. There is no grid and no interpolation (**This is not natively in EM Ray Tracer -- next in line :  would be 3D version of from_analytical**).
 - **3D map:** the formula is evaluated once, on a regular grid, and a B-spline is fitted through those values. During the trace the solver only sees the spline. This is how em-ray-tracer handles a field from a simulation or a measurement, for which there is no formula.
 
-TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map, except in the timing below, which has both. The direct field is not a ready-made lens in em-ray-tracer: `examples/other-examples/coil_pair_timing.py` adds it as a small subclass of `Field3D`, passed to `FieldLens`.
+TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map, except in the timing below, which has both. The direct field is not a ready-made lens in em-ray-tracer: `examples/other-examples/coil_pair_timing.py` adds it as a small subclass of `Field3D`, passed to `FieldLens`. TEMGYM Advanced does have a relatively simple 3D sampled interpolator but this one is linear and would not be an accurate comparison against the B-spline in EM Ray Tracer.
 
 | | em-ray-tracer | TEMGYM Advanced |
 |---|---|---|
@@ -76,7 +76,7 @@ All 48 rays, float64, no gradients, one thread, on a Ryzen 7 7730U laptop CPU. "
 
 em-ray-tracer is timed with both the [direct field and the 3D map](#direct-field-and-3d-map), TEMGYM Advanced with the direct field. The two em-ray-tracer columns differ only in where the field comes from, so their difference is the cost of the map.
 
-| Error | em-ray-tracer: steps, evaluations | Time, direct field | Time, 3D map | TEMGYM: tolerance, steps accepted + rejected, evaluations | Time |
+| Error | em-ray-tracer: steps, evaluations | Time, direct field | Time, 3D map | TEMGYM: tolerance, steps accepted + rejected, evaluations | Time (TEMGYM) |
 |---|---|---|---|---|---|
 | 6·10⁻⁸ / 2·10⁻⁸ m | 70, 280 | 0.08 s | 1.2 s | 10⁻⁴, 27 + 8, 246 | 0.16 s |
 | 4·10⁻⁹ / 1·10⁻⁹ m | 140, 560 | 0.16 s | 2.1 s | 10⁻⁵, 45 + 9, 375 | 0.24 s |
