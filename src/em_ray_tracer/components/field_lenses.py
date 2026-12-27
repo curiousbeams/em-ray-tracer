@@ -18,7 +18,7 @@ there; a sampled one lies wherever its samples put it (``field.z_range``).
 """
 
 import math
-from typing import Callable, Literal, Self
+from typing import Any, Callable, Literal, Self
 
 import torch
 
@@ -29,11 +29,11 @@ from em_ray_tracer.fields.analytic import (
     MultipoleAnalytical,
     SchiskeField,
 )
-from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind, MultipoleField
+from em_ray_tracer.fields.base import AxialField, Field, Field3D, FieldKind, MultipoleField
 from em_ray_tracer.fields.sampled import FieldMap3D, SampledAxialField
 from em_ray_tracer.fields.taper import smoothstep
 from em_ray_tracer.transfer_map import TransferMap
-from em_ray_tracer.utilities.utils import as_parameter
+from em_ray_tracer.utilities.utils import as_parameter, plain
 
 
 class FieldComponent(ComponentBase):
@@ -52,6 +52,9 @@ class FieldComponent(ComponentBase):
     derivatives stay on the scale of the tail's own: at 0.2 they inflate the fitted C70 of a
     Glaser lens fifteenfold and spread C30 across expansion orders by 2e-4, against 1e-6 here.
     """
+
+    config_fields = ("taper",)
+    _CUTS = ("z_start_rel_cut", "z_end_rel_cut")
 
     def __init__(
         self,
@@ -106,8 +109,20 @@ class FieldComponent(ComponentBase):
         t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
         return core, inside, t, slope
 
-    def config(self):
-        raise NotImplementedError("config() for field components is not implemented yet")
+    def config(self) -> dict[str, Any]:
+        """As for every component, with the field's own config (``Field.config``) under
+        ``"field"``, and the ends relative to ``z`` if ``z_start`` or ``z_end`` was set."""
+        cuts = {name: plain(getattr(self, name)) for name in self._CUTS}
+        cuts = {name: cut for name, cut in cuts.items() if cut is not None}
+        return super().config() | cuts | {"field": self.field.config()}
+
+    @classmethod
+    def _from_config(cls, config: dict[str, Any]) -> Self:
+        cuts = {name: config.pop(name) for name in cls._CUTS if name in config}
+        lens = cls(Field.from_config(config.pop("field")), **config)
+        for name, cut in cuts.items():
+            setattr(lens, name, cut)
+        return lens
 
 
 class RoundFieldLens(FieldComponent):

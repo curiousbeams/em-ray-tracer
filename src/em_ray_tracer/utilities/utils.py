@@ -1,5 +1,7 @@
 """Small helpers shared across modules."""
 
+from collections.abc import Callable
+from importlib import import_module
 from itertools import chain
 from typing import Any
 
@@ -44,3 +46,46 @@ def as_parameter(value: Any) -> nn.Parameter:
         dtype = get_default_cdtype() if np.iscomplexobj(array) else get_default_dtype()
         tensor = torch.as_tensor(array, dtype=dtype)
     return nn.Parameter(tensor.clone(), requires_grad=False)
+
+
+def plain(value: Any) -> Any:
+    """``value`` for a config: tensors and arrays, also inside a sequence, as numbers and
+    lists."""
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu().tolist()
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    return value
+
+
+def function_name(function: Callable) -> str:
+    """The name ``"module:function"`` by which a config refers to ``function``;
+    :func:`function_from_name` finds it again."""
+    name = f"{getattr(function, '__module__', None)}:{getattr(function, '__qualname__', None)}"
+    try:
+        found = function_from_name(name)
+    except ValueError:
+        found = None
+    if found is not function:
+        raise ValueError(
+            f"A config refers to a function by its name, so {function!r} must be defined with "
+            "def at the top level of a module: a lambda, or a function made inside another, "
+            "can't be found again"
+        )
+    return name
+
+
+def function_from_name(name: str) -> Callable:
+    """The function that :func:`function_name` gave ``name``. This imports its module."""
+    module, _, path = name.partition(":")
+    try:
+        found = import_module(module)
+        for part in path.split("."):
+            found = getattr(found, part)
+    except (ImportError, AttributeError, ValueError) as error:
+        raise ValueError(
+            f"The config refers to a function {name!r} that can't be found: {error}"
+        ) from error
+    return found

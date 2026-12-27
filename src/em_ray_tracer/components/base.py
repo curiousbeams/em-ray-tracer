@@ -8,7 +8,7 @@ from torch import nn
 
 from em_ray_tracer.rays import Rays
 from em_ray_tracer.transfer_map import TransferMap, translation_map
-from em_ray_tracer.utilities.utils import as_parameter
+from em_ray_tracer.utilities.utils import as_parameter, plain
 
 
 class ComponentBase(nn.Module, ABC):
@@ -170,10 +170,6 @@ class ComponentBase(nn.Module, ABC):
 
     def config(self) -> dict[str, Any]:
         """A plain-dict description that ``OpticalSystem.from_config`` can rebuild."""
-
-        def plain(value):
-            return value.detach().cpu().tolist() if isinstance(value, torch.Tensor) else value
-
         out = {"type": type(self).__name__, "name": self.name, "z": plain(self.z)}
         if self.is_misaligned:
             out |= {"shift": plain(self.shift), "tilt": plain(self.tilt)}
@@ -185,7 +181,13 @@ class ComponentBase(nn.Module, ABC):
         kind = config.pop("type")
         if kind not in ComponentBase._registry:
             raise ValueError(f"Unknown component type {kind!r}")
-        return ComponentBase._registry[kind](**config)
+        return ComponentBase._registry[kind]._from_config(config)
+
+    @classmethod
+    def _from_config(cls, config: dict[str, Any]) -> Self:
+        """Build this class from its :meth:`config` without the ``type``: by default the
+        constructor's arguments."""
+        return cls(**config)
 
     # endregion --- config ---
 

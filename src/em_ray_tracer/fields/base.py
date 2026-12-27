@@ -1,10 +1,12 @@
 """Field interfaces: axial profiles of round lenses, and full 3D fields."""
 
 from abc import ABC, abstractmethod
-from typing import Literal
+from typing import Any, ClassVar, Literal, Self
 
 import torch
 from torch import nn
+
+from em_ray_tracer.utilities.utils import plain
 
 """It was decided to use specify the actual fields by FieldKind while
 the type of field composition is defined by the ComponentFieldKind"""
@@ -16,7 +18,41 @@ class Field(nn.Module, ABC):
     the integration span and where a component's taper lies.
 
     A field defines ``z_range``. One that is symmetric about its own z = 0, as most analytic
-    profiles are, can define ``half_extent`` instead, and its range is +-``half_extent``."""
+    profiles are, can define ``half_extent`` instead, and its range is +-``half_extent``.
+
+    To be saved with the lens that holds it, a field lists its constructor's arguments in
+    ``config_fields``, or overrides :meth:`config` and :meth:`_from_config`."""
+
+    #: Names of the constructor arguments that ``config()`` records; None if it can't be saved.
+    config_fields: ClassVar[tuple[str, ...] | None] = None
+    _registry: ClassVar[dict[str, type["Field"]]] = {}
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        Field._registry[cls.__name__] = cls
+
+    def config(self) -> dict[str, Any]:
+        """A plain-dict description that :meth:`from_config` can rebuild."""
+        if self.config_fields is None:
+            raise NotImplementedError(
+                f"{type(self).__name__} can't be saved: it has no config_fields"
+            )
+        fields = {name: plain(getattr(self, name)) for name in self.config_fields}
+        return {"type": type(self).__name__} | fields
+
+    @staticmethod
+    def from_config(config: dict[str, Any]) -> "Field":
+        config = dict(config)
+        kind = config.pop("type")
+        if kind not in Field._registry:
+            raise ValueError(f"Unknown field type {kind!r}")
+        return Field._registry[kind]._from_config(config)
+
+    @classmethod
+    def _from_config(cls, config: dict[str, Any]) -> Self:
+        """Build this class from its :meth:`config` without the ``type``: by default the
+        constructor's arguments."""
+        return cls(**config)
 
     @property
     def z_range(self) -> tuple[float, float]:

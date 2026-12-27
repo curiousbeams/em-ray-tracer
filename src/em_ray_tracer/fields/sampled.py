@@ -9,7 +9,7 @@
   potential those equations need from the sampled E.
 """
 
-from typing import Self, Tuple
+from typing import Any, Self, Tuple
 
 import numpy as np
 import torch
@@ -17,7 +17,7 @@ import torch
 from em_ray_tracer.constants import get_default_dtype
 from em_ray_tracer.fields.base import AxialField, Field3D, FieldKind
 from em_ray_tracer.interpolation import b_spline
-from em_ray_tracer.utilities.utils import as_tensor
+from em_ray_tracer.utilities.utils import as_tensor, plain
 
 _TOL = 1e-3
 
@@ -45,8 +45,7 @@ class SampledAxialField(AxialField):
         z_samples = torch.as_tensor(z_samples, dtype=get_default_dtype(), device=values.device)
 
         # --- normalize kind_set to shape (FieldKind,) ---
-        if not isinstance(kind_set, tuple):
-            kind_set = (kind_set,)
+        kind_set = (kind_set,) if isinstance(kind_set, str) else tuple(kind_set)
 
         # --- format check ---
         if len(z_samples) != values.shape[-1]:
@@ -82,6 +81,16 @@ class SampledAxialField(AxialField):
         self.register_buffer("values", values)
         self.kind_set = kind_set
         self._z_centre = _centroid(z_samples, values)
+
+    def config(self) -> dict[str, Any]:
+        """The samples themselves, not the file they came from."""
+        return {
+            "type": type(self).__name__,
+            "z_samples": plain(self.z_samples),
+            "values": plain(self.values),
+            "kind_set": list(self.kind_set),
+            "grounded_check": False,  # passed, or waived, when the field was first built
+        } | {name: plain(value) for name, value in self.B_kwargs.items()}
 
     @classmethod
     def from_file(
@@ -178,6 +187,19 @@ class FieldMap3D(Field3D):
             else:
                 points = float(start) + torch.cat([steps.new_zeros(1), steps.cumsum(0)])
             self.register_buffer(name, points.to(**kw))
+
+    def config(self) -> dict[str, Any]:
+        """The map itself, not the file it came from: about 20 bytes of JSON per number. A field
+        that is zero everywhere is left out."""
+        has_E = bool(self.E.any())
+        has_B = bool(self.B.any()) or not has_E
+        return {
+            "type": type(self).__name__,
+            "E": plain(self.E) if has_E else None,
+            "B": plain(self.B) if has_B else None,
+            "origin": plain(self.origin),
+            "spacing": plain(self.spacing),
+        } | {name: plain(value) for name, value in self.B_kwargs.items()}
 
     @property
     def grid(self) -> list[torch.Tensor]:

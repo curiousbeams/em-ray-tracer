@@ -71,7 +71,6 @@ In order of priority:
    - Sampled multipole profiles, and learnable parameters for analytic ones.
    - Enge-type edges.
    - 2D (r, z) maps.
-   - Serialization of field components (`config()`), so that systems with field lenses round-trip.
 4. **Aberration analysis.**
    - The round-lens basis above third order.
    - Referral to the object side by the complex magnification.
