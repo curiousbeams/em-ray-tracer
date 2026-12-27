@@ -76,7 +76,10 @@ Examples are scripts, run from the repository root (`uv run python examples/use-
 Releases go to [PyPI](https://pypi.org/project/em-ray-tracer/) from GitHub, through trusted publishing, so no API token is stored anywhere.
 
 1. Bump the version with `uv version --bump patch` (or `minor`, or `major`), which updates `pyproject.toml` and `uv.lock`, and commit it.
-2. Publish a GitHub release whose tag is the new version with a `v` in front, such as `v0.1.1`.
-3. The release workflow (`.github/workflows/release.yml`) checks that the tag matches the version, builds the sdist and the wheel, imports the wheel, and uploads both.
+2. Once that commit is on main, publish a GitHub release from main whose tag is the new version with a `v` in front, such as `v0.1.1`.
+3. The release workflow (`.github/workflows/release.yml`) checks that the tagged commit is on main and that the tag matches the version, builds the sdist and the wheel, and imports the wheel.
+4. A reviewer of the `pypi` environment approves the upload, and the workflow uploads both files.
+
+Release tags (`v*`) cannot be moved or deleted once they are pushed, except by an admin.
 
 `em_ray_tracer.__version__` reads the installed version, and `tests/test_version.py` checks that it matches `pyproject.toml`.
