@@ -27,7 +27,7 @@ Deviations deliberately NOT built into the theory (reported, for the discussion)
   - non-ideal doublet (printed: M11, M12, M21 of H1 -> H2);
   - finite fit basis / rays and the RK4 / order-3 field expansion.
 
-Run (about 2 min): uv run python examples/hexapole_rose_theory.py [output.png]
+Run (about 2 min): uv run python examples/other-examples/hexapole_rose_theory.py [output.png]
 """
 
 import cmath

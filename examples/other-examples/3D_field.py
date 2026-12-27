@@ -30,14 +30,14 @@ shares the ray equation with the package, so it tests the 3D field representatio
 spline, FieldLens, off-axis evaluation) and the integrator, not the equation itself. The
 error in the convergence panel therefore stops falling at the interpolation error of the grid.
 
-Conventions as in the helix demo: state = [x, x', y, y'], lens-local z = lab z - lens.z,
+Conventions: state = [x, x', y, y'], lens-local z = lab z - lens.z,
 E in V/m, B in T, map origin relative to the lens centre.
 
 Trajectory sampling: the solver is asked for the end state of the lens only, so the path is
 sampled by tracing through lenses built from the first k z-slices of the same map (same
 origin, same z) for increasing k.
 
-Run:  python loop_3d_field_demo.py --outdir figures
+Run: uv run python examples/other-examples/3D_field.py [--outdir figures]
 """
 
 import argparse

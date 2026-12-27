@@ -1,5 +1,6 @@
 from em_ray_tracer.fields.base import (
     AxialField as AxialField,
+    Field as Field,
     MultipoleField as MultipoleField,
     Field3D as Field3D,
 )

@@ -16,7 +16,7 @@ Right: a hexapole field acting on a parallel beam (rings of radius up to 0.5 mm)
 plane 0.15 m behind it: each ring turns into a three-fold figure. Dots: the field lens; lines:
 the thin hexapole. They part where the deflection inside the lens itself starts to matter.
 
-Run (about 10 s): uv run python examples/multipole_lens.py [output.png]
+Run (about 10 s): uv run python examples/other-examples/multipole_lens.py [output.png]
 """
 
 import math

@@ -9,5 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
+# test env
+.vscode
+
 # macOS
 .DS_Store

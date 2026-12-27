@@ -30,7 +30,8 @@ class ComponentBase(nn.Module, ABC):
     Parameters
     ----------
     z : float
-        Axial position [m]. Extended elements are centred on it.
+        Axial position [m]. Extended elements are centred on it, except sampled fields, whose own
+        z = 0 it is. ``tilt`` pivots about it.
     name : str | None
         Unique name within the system; generated from the class name if omitted.
     shift : tuple[float, float]

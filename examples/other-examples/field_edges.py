@@ -18,7 +18,7 @@ hides it. With the cut field the rays from an axial point are skew and miss the 
 amount proportional to their angle (0.67 um at 1 mrad); with the tapered field they meet to
 within a picometre.
 
-Run (about 5 s): uv run python examples/field_edges.py [output.png]
+Run (about 5 s): uv run python examples/other-examples/field_edges.py [output.png]
 """
 
 import math

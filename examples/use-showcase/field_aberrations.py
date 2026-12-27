@@ -14,7 +14,7 @@ terms that leak into a third-order basis. Crosses: the same lens with the field 
 mirror image, which conjugates every coefficient: the isotropic parts stay, the anisotropic
 ones flip.
 
-Run (about 15 s): uv run python examples/field_aberrations.py [output.png]
+Run (about 15 s): uv run python examples/use-showcase/field_aberrations.py [output.png]
 """
 
 import math
@@ -37,7 +37,7 @@ from em_ray_tracer import (
 )
 from em_ray_tracer.solvers.params import IntegratorParams
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the reference lives with the tests
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the reference lives with the tests
 from tests.test_utilities.glaser_reference import (  # noqa: E402
     round_lens_deviation,
     round_lens_eikonal,

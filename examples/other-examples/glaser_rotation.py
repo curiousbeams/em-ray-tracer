@@ -22,7 +22,7 @@ from em_ray_tracer.solvers.params import IntegratorParams, SolverParams
 from em_ray_tracer.system import OpticalSystem
 from em_ray_tracer.tracer import RayTracer
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tests.test_utilities.glaser_reference import GlaserLens, glaser_c30  # noqa: E402
 
 # ----------------------------------------------------------------------------- CONFIG

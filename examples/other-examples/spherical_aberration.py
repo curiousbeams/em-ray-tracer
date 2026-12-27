@@ -17,7 +17,7 @@ the third-order terms come from the exact kinematics of the ray equation alone; 
 already 97% of C30. From order 3 on the field's own third-order terms are in and the
 coefficient stops changing.
 
-Run (about 20 s): uv run python examples/spherical_aberration.py [output.png]
+Run (about 20 s): uv run python examples/other-examples/spherical_aberration.py [output.png]
 """
 
 import math
@@ -40,7 +40,7 @@ from em_ray_tracer import (
 from em_ray_tracer.constants import ETA, relativistic_potential
 from em_ray_tracer.solvers.params import IntegratorParams
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the reference lives with the tests
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the reference lives with the tests
 from tests.test_utilities.glaser_reference import round_lens_eikonal  # noqa: E402
 
 VOLTAGE = 1e4

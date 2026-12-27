@@ -236,7 +236,7 @@ def test_bad_steps_raise(bad):
 
 @pytest.mark.float64
 def test_from_csv_with_graded_axes(tmp_path):
-    """The rows land on the right points when the steps vary; z is centred on its extent."""
+    """The rows land on the right points when the steps vary, at the file's own z."""
     xs, ys = np.array([-1.0, -0.2, 0.0, 0.3, 1.0]), np.linspace(-1, 1, 5)  # mm
     zs = np.array([40.0, 43.0, 43.5, 44.0, 45.0, 48.0])
 
@@ -246,7 +246,7 @@ def test_from_csv_with_graded_axes(tmp_path):
     path = tmp_path / "map.csv"
     write_csv(path, "x_mm,y_mm,z_mm,Bx_mT,By_mT,Bz_mT", xs, ys, zs, bz)
     field = FieldMap3D.from_csv(str(path))
-    for got, want in zip(field.grid, (xs, ys, zs - 44)):
+    for got, want in zip(field.grid, (xs, ys, zs)):
         np.testing.assert_allclose(got.cpu().numpy(), want * 1e-3, rtol=0, atol=1e-11)
     expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
     np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12, atol=1e-15)
@@ -272,7 +272,7 @@ def write_csv(path, header, xs, ys, zs, bz):
         ),
     ],
 )
-def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns):
+def test_from_csv_converts_units_and_centres_x_and_y(tmp_path, header, columns):
     """Rows in any order fill the grid; the unit suffixes apply to renamed columns too."""
     xs, ys, zs = np.linspace(9, 11, 5), np.linspace(-1, 1, 5), np.linspace(40, 48, 17)  # mm
 
@@ -284,7 +284,7 @@ def test_from_csv_converts_units_and_centres_the_grid(tmp_path, header, columns)
     field = FieldMap3D.from_csv(str(path), columns=columns, centerxy=(10e-3, 0.0))
 
     np.testing.assert_allclose(field.spacing, (0.5e-3, 0.5e-3, 0.5e-3), rtol=1e-9)
-    np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, -4e-3), rtol=1e-9, atol=1e-15)
+    np.testing.assert_allclose(field.origin, (-1e-3, -1e-3, 40e-3), rtol=1e-9, atol=1e-15)
     expected = bz(*np.meshgrid(xs, ys, zs, indexing="ij")) * 1e-3  # T
     np.testing.assert_allclose(field.B[..., 2].cpu().numpy(), expected, rtol=1e-12)
     assert field.B[..., :2].abs().max() == 0
@@ -468,6 +468,53 @@ def test_cropped_einzel_map_deflects_like_the_analytic_lens(axes_of):
     mapped = deflection(make_lens((E, None, origin, spacing), z=z_lens))
     analytic = deflection(RoundFieldLens.schiske(K, A, VOLTAGE, z=z_lens))
     assert mapped == pytest.approx(analytic, rel=0.03)
+
+
+@pytest.mark.parametrize("start", [0.0, -0.5, -1.0], ids=["starts_at_0", "centred", "ends_at_0"])
+def test_map_covers_its_own_z_range(start):
+    """The lens spans the map's grid, also where the grid starts or ends at exactly 0, and the
+    same field at the same place gives the same rays wherever its own z = 0 lies."""
+    length, n = 0.03125, 33  # a power of 2, so that the end lands on exactly 0
+    half = 5e-3
+    x, y = (torch.linspace(-half, half, 11, dtype=get_default_dtype()) for _ in range(2))
+    step = length / (n - 1)
+    u = step * torch.arange(n, dtype=get_default_dtype()) - length / 2  # from the map's middle
+    X, Y, U = torch.meshgrid(x, y, u, indexing="ij")
+    a = 5e-3
+    Bz = 0.05 * torch.exp(-((U / a) ** 2))
+    B = torch.stack([X * U / a**2 * Bz, Y * U / a**2 * Bz, Bz], -1)
+
+    def trace(start):
+        spacing = (2 * half / 10, 2 * half / 10, step)
+        lens = make_lens(
+            (None, B, (-half, -half, start * length), spacing), z=0.05 - start * length
+        )
+        rays = Rays.from_state([[0.0, 1e-3, 0.0, 0.0]], z=0.0, voltage=VOLTAGE)
+        system = OpticalSystem.from_components(lens, Plane(z=0.15, name="out"))
+        with torch.no_grad():
+            return lens, solver(5e-4).trace(system, rays).planes["out"].state
+
+    lens, state = trace(start)
+    assert float(lens.z_start) == pytest.approx(0.05, abs=1e-8)
+    assert float(lens.z_end) == pytest.approx(0.05 + length, abs=1e-8)
+    torch.testing.assert_close(state, trace(-0.5)[1], rtol=0.0, atol=1e-8)
+
+
+def test_off_centre_map_keeps_its_range_when_moved_and_can_be_cut():
+    B = torch.zeros(9, 9, 9, 3, dtype=get_default_dtype())
+    lens = make_lens((None, B, (-4e-3, -4e-3, 0.02), (1e-3,) * 3), z=0.05)
+    lens = lens.to(torch.float32)
+    assert float(lens.z_start) == pytest.approx(0.07, abs=1e-7)
+    assert float(lens.z_end) == pytest.approx(0.078, abs=1e-7)
+    lens.z_end = 0.075
+    assert float(lens.z_start) == pytest.approx(0.07, abs=1e-7)
+    assert float(lens.z_end) == pytest.approx(0.075, abs=1e-7)
+
+
+def test_field_can_be_cut_at_its_centre():
+    lens = RoundFieldLens.glaser(0.05, 4e-3, z=0.05)
+    lens.z_start_rel_cut = 0.0
+    assert float(lens.z_start) == float(lens.z)
 
 
 def test_system_trace_routes_3D_lens():
