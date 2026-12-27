@@ -26,7 +26,7 @@ from em_ray_tracer.interpolation import b_spline
 
 VOLTAGE = 1e4
 GLASER = dict(B0=1.0, a=1e-3, z=60e-3, extent=60)  # the C30 geometry
-Z_IMG = 0.0602114  # its Gaussian image, from tests/test_utilities/glaser_reference
+Z_IMG = 0.0602114  # its Gaussian image, from em_ray_tracer.theory.cs_integral
 
 
 def glaser_system():
@@ -118,7 +118,7 @@ def test_order_7_fit_survives_flushed_subnormals(float32):
 # --- building on the CPU, then moving ---
 
 
-MOVE_TOL32 = dict(rtol=1e-4, atol=1e-9)
+MOVE_TOL32 = dict(rtol=1e-3, atol=1e-9)  # float32 RK4 rounds differently on each device
 
 
 def _on_cpu(build):

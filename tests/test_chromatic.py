@@ -14,7 +14,7 @@ from em_ray_tracer import (
     ThinLens,
     TransferMatrixSolver,
 )
-from em_ray_tracer.constants import get_default_dtype
+from em_ray_tracer.constants import get_default_cdtype, get_default_dtype
 from em_ray_tracer.solvers.params import IntegratorParams
 
 MM, V = 1e-3, 10e3
@@ -77,11 +77,12 @@ def test_chromatic_basis_needs_the_energies():
     basis = AberrationBasis.round_lens(3, chromatic=2)
     assert "C10_d1" in basis.names and "C10_d2" in basis.names
     assert basis["C30_d1"].order == 4 and basis["distortion"].order == 3
-    omega = torch.zeros(3, dtype=torch.complex128)
+    omega = torch.zeros(3, dtype=get_default_cdtype())
     with pytest.raises(ValueError, match="delta"):
         basis.design_matrix(omega, omega)
 
 
+@pytest.mark.float64  # C30 to 1e-6 of itself
 @pytest.mark.parametrize("magnification", [-1.0, -2.0])
 @pytest.mark.parametrize("ode", [False, True], ids=["transfer-matrix", "ode"])
 def test_thin_lens_cs_gives_the_textbook_c30(magnification, ode):
@@ -110,6 +111,7 @@ def test_thin_lens_cc_moves_the_focus_downstream():
     assert abs(float(-x / xp) / delta - cc) < 1e-3 * cc
 
 
+@pytest.mark.float64  # map and action agree to 1e-12
 def test_thin_lens_map_agrees_with_its_action():
     lens = ThinLens(80.0, z=0.0, rotation=0.3, cs=2e-3, cc=1e-3)
     state = torch.tensor(
