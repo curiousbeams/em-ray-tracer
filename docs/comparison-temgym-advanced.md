@@ -27,11 +27,18 @@ Two overlapping current loops, shifted and tilted against each other and with op
 - Rays: 24 from each of two points, (0, 0) and (0.2, −0.1) mm, at slopes of 5, 10 and 20 mrad.
 - What the field does: it deflects the beam by about 3.4 mm, to slopes of up to 0.17, and focuses it to a spot about 0.05 mm wide.
 
-The field is defined once, as a Biot–Savart sum, in `tests/test_utilities/coil_pair.py`.
+### Direct field and 3D map
+
+The field is defined once, by a formula in `tests/test_utilities/coil_pair.py`: each loop is divided into 128 short current elements, and their Biot–Savart contributions are summed. For these smooth loops the sum is exact for practical purposes near the rays. The tracers can get the field from it in two ways:
+
+- **Direct field:** at every step the solver evaluates the formula at the exact position of each ray. There is no grid and no interpolation.
+- **3D map:** the formula is evaluated once, on a regular grid, and a B-spline is fitted through those values. During the trace the solver only sees the spline. This is how em-ray-tracer handles a field from a simulation or a measurement, for which there is no formula.
+
+TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map, except in the timing below, which has both. The direct field is not a ready-made lens in em-ray-tracer: `examples/other-examples/coil_pair_timing.py` adds it as a small subclass of `Field3D`, passed to `FieldLens`.
 
 | | em-ray-tracer | TEMGYM Advanced |
 |---|---|---|
-| Field | `FieldLens`: 3D map on a grid, degree-7 B-spline | evaluated directly at every point |
+| Field | `FieldLens`: 3D map on a grid, degree-7 B-spline | direct field |
 | Ray equation | `ODESolver.nonparaxial` | `complete_model` |
 | Integrator | RK4, fixed step | `odedopri`, adaptive Dormand–Prince 5(4) |
 
@@ -67,7 +74,7 @@ Its second tracer, the parallel `euler_dz_simultaneous_rays`, is first order. It
 
 All 48 rays, float64, no gradients, one thread, on a Ryzen 7 7730U laptop CPU. "Error" is the largest distance from TEMGYM Advanced's rays at a tolerance of 10⁻¹². "Evaluations" counts the evaluations of the ray equation, and so of the field, per ray, including those of rejected steps.
 
-em-ray-tracer is timed with two sources of the same field: the 3D map, and the Biot–Savart sum evaluated directly, which is what TEMGYM Advanced does.
+em-ray-tracer is timed with both the [direct field and the 3D map](#direct-field-and-3d-map), TEMGYM Advanced with the direct field. The two em-ray-tracer columns differ only in where the field comes from, so their difference is the cost of the map.
 
 | Error | em-ray-tracer: steps, evaluations | Time, direct field | Time, 3D map | TEMGYM: tolerance, steps accepted + rejected, evaluations | Time |
 |---|---|---|---|---|---|
