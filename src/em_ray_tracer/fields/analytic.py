@@ -35,13 +35,18 @@ The tests check it against nested autograd instead (tests/test_fields.py).
 import inspect
 import math
 from collections.abc import Callable
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import torch
 from torch import nn
 
 from em_ray_tracer.fields.base import AxialField, MultipoleField
-from em_ray_tracer.utilities.utils import as_parameter
+from em_ray_tracer.utilities.utils import (
+    as_parameter,
+    function_from_name,
+    function_name,
+    plain,
+)
 
 
 def pole_derivative(n: int, z: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
@@ -75,6 +80,8 @@ class GlaserField(AxialField):
         Integration half-span in units of ``a``; the field is 1% of its peak at 10a.
     """
 
+    config_fields = ("B0", "a", "extent")
+
     def __init__(self, B0: float, a: float, extent: float = 10.0):
         super().__init__()
         self.B0 = as_parameter(B0)
@@ -107,6 +114,8 @@ class SchiskeField(AxialField):
     extent : float
         Integration half-span in units of ``a``.
     """
+
+    config_fields = ("k", "a", "voltage", "extent")
 
     def __init__(self, k: float, a: float, voltage: float, extent: float = 10.0):
         super().__init__()
@@ -154,6 +163,10 @@ class AxialAnalytical(AxialField):
 
     ``half_extent`` is a length [m] or a function of the parameters, called with all of them as
     keywords (e.g. ``lambda a, **_: 10 * a``).
+
+    A config refers to ``axial`` (and a callable ``half_extent``) by name, ``"module:function"``,
+    so only functions defined at the top level of a module can be saved. Loading the config
+    imports that module: load only configs you trust.
     """
 
     def __init__(
@@ -193,6 +206,25 @@ class AxialAnalytical(AxialField):
         # the derivative chain nests jacrev over the bound function, which reads the parameters
         # at call time
         self._dlist = [self._bound]
+
+    def config(self) -> dict[str, Any]:
+        h = self._half_extent
+        return {
+            "type": type(self).__name__,
+            "axial": function_name(self.axial),
+            "fieldkind": list(self.fieldkind),
+            "half_extent": function_name(h) if callable(h) else plain(h),
+            "params": {name: plain(value) for name, value in self.params.items()},
+        }
+
+    @classmethod
+    def _from_config(cls, config: dict[str, Any]) -> Self:
+        h = config["half_extent"]
+        functions = {
+            "axial": function_from_name(config["axial"]),
+            "half_extent": function_from_name(h) if isinstance(h, str) else h,
+        }
+        return cls(**config | functions)
 
     def _bound(self, z: torch.Tensor) -> torch.Tensor:
         return self.axial(z, **dict(self.params.items()))
@@ -246,6 +278,8 @@ class MultipoleAnalytical(MultipoleField):
     Each strength is that of the scalar potential: the coefficient of r^m cos(m theta) (a_m) or
     r^m sin(m theta) (b_m) near the axis, and for m = 0 the axial potential itself (phi_e, or
     phi_b with B_z = phi_b'). E = -grad(phi_e) and B = +grad(phi_b), as in ``MultipoleField``.
+
+    A config refers to the callables by name, as for :class:`AxialAnalytical`.
     """
 
     def __init__(
@@ -265,6 +299,26 @@ class MultipoleAnalytical(MultipoleField):
             if b is not None:
                 self.dlist[(m, 1)] = [b]
         self._harmonics = tuple(sorted({m for m, _ in self.dlist}))
+
+    def config(self) -> dict[str, Any]:
+        profiles: dict[int, list[str]] = {}
+        for m, comp in sorted(self.dlist):  # the normal one first
+            profiles.setdefault(m, []).append(function_name(self.dlist[(m, comp)][0]))
+        return {
+            "type": type(self).__name__,
+            "multipole": profiles,
+            "fieldkind": list(self.fieldkind),
+            "half_extent": plain(self._half_extent),
+        }
+
+    @classmethod
+    def _from_config(cls, config: dict[str, Any]) -> Self:
+        multipole = {}
+        for m, names in config["multipole"].items():
+            profiles = [function_from_name(name) for name in names]
+            # JSON turns the harmonics into strings
+            multipole[int(m)] = profiles[0] if len(profiles) == 1 else tuple(profiles)
+        return cls(**config | {"multipole": multipole})
 
     def _deriv_fn(self, m: int, comp: int, n: int):
         chain = self.dlist[(m, comp)]
