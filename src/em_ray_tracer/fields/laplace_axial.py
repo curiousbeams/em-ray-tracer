@@ -41,6 +41,8 @@ with coefficients ``const_k * d^(m_k)/dz^(m_k)`` of the axial profile, so they a
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from math import factorial
 from typing import NamedTuple
 
@@ -207,7 +209,8 @@ class LaplaceExpansion(Field3D):
         self.coeff_grid = coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
-        self._grid_a = tuple(row.unbind(0) for row in coef.unbind(0))
+        self.coeff_rows = coef.unbind(0)  # (K, S, 1) per grid point, for a compiled step
+        self._grid_a = tuple(row.unbind(0) for row in self.coeff_rows)
         self.z0, self.z_step, self.z_grid = float(z0.detach()), float(half.detach()), z_space
         self._G = len(z_space)
         # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
@@ -236,9 +239,21 @@ class LaplaceExpansion(Field3D):
         voltage: float | None = None,
         k: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        p = self._plan()
+        return self._fields(self._plan().names, self._coeffs(z, k), x, y, voltage)
+
+    def pure_fields(self) -> tuple[tuple, Callable]:
+        """A key, and ``fields(a, x, y, voltage)``: ``evaluate`` from the coefficients ``a`` of
+        one grid point (a row of ``coeff_rows``), with nothing else read from the expansion, so
+        that ``torch.compile`` can fuse it into a step. Equal keys give equal functions."""
+        names = self._plan().names
+        return ("laplace", names), partial(LaplaceExpansion._fields, names)
+
+    @staticmethod
+    def _fields(names: tuple, a, x, y, voltage=None):
+        """E, B and, given a voltage, the potential at (x, y), from coefficients ``a``: K
+        tensors (S, 1), or one (K, S, 1), whose rows are the series ``names``."""
         u = torch.addcmul(x * x, y, y)
-        s = dict(zip(p.names, self._horner(self._coeffs(z, k), u).unbind(0)))
+        s = dict(zip(names, LaplaceExpansion._horner(a, u).unbind(0)))
         n = len(x)
         if "phiz" in s:  # the series are grad(phi); the physical field is E = -grad(phi)
             E = -torch.stack((x * s["phit"], y * s["phit"], s["phiz"]), dim=-1)

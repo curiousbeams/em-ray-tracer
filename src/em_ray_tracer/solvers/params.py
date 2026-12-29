@@ -36,10 +36,17 @@ class IntegratorParams:
         of GB. With it only the state every ``checkpoint`` steps is kept (``True``: about the
         square root of the step count) and the steps between are recomputed during backward,
         for 1.4 to 1.7 times the time. It has no effect without gradients.
+
+        ``compile`` fuses each step through a round or multipole field lens, and each paraxial
+        step, into one kernel with ``torch.compile`` (``solvers.compiled``). That pays off for
+        many traces, as in an optimization: the first trace of each kind of field compiles
+        for a few seconds, and later ones step several times faster for up to a few thousand
+        rays. 3D maps, and fields too short for a step, step as they do without it.
         """
 
         dz: float = 1e-4
         checkpoint: bool | int = False
+        compile: bool = False
         _name: ClassVar[str] = "rk4"
 
     @dataclass

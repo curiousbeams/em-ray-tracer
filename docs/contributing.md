@@ -57,6 +57,7 @@ Every physics result is tested against something independent of the code path th
 Some practicalities:
 - Mark tests whose tolerances only float64 meets with `@pytest.mark.float64`. They are skipped when the suite runs in float32.
 - Tests build their tensors on torch's default device, so `--device` moves the whole suite. Don't pass `device="cpu"` in a test.
+- Compiled steps (`RK4(compile=True)`) are compared with eager ones in `test_compile.py`, where a step that falls back to eager fails the test. New equations of motion compile once they return a `Kernel` from `kernel()`: a pure right-hand side that reads only its arguments, as `ParaxialEquations` and `NonParaxialEquations` do. A new field profile needs nothing, since its expansion is what is compiled.
 - To check gradients, treat the system as a pure function of its parameters with `torch.func.functional_call(system, {"components.L1.power": p}, (rays,))` and run `torch.autograd.gradcheck`, as `test_optimize.py` does. Parameters are named `components.<component name>.<parameter>`.
 - Tolerances should follow from the numerics: an RK4 error falls as dz⁴, and a linearization by principal rays as `r_interest`². Say in a comment why a tolerance is what it is.
 - Keep tests fast: most take well under a second, and the whole suite runs in about 20 s on a laptop. Use the coarsest step that still passes at twice its value. A test that compares two traces with the same discretization, or autograd against finite differences of the same trace, does not need a fine step at all.
