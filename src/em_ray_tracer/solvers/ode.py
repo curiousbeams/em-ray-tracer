@@ -771,6 +771,11 @@ LAST_TOLERANCES = (1e-3, 1e-3)
 MAX_SHORTEST_STEPS = 1000
 
 
+def _components(fields: FieldSpan | FieldPiece) -> Sequence[FieldComponent]:
+    """The field components that ``fields`` is made of."""
+    return fields.components if isinstance(fields, FieldSpan) else [fields.component]
+
+
 def _sizes(state: torch.Tensor) -> torch.Tensor:
     """The distance from the axis [m] and the slope of each ray, (..., N, 2)."""
     return torch.hypot(state[..., X:Y], state[..., Y:DELTA])  # (x, x') with (y, y')
@@ -821,8 +826,10 @@ def _find_steps(
         steps.lose(~finite)
         state = steps.stand_in(0, state)
 
-    # a system may be coarser than the rays that cross it
-    eps = max(torch.finfo(t.dtype).eps for t in (state, steps.z0, steps.z1))
+    # A system may be coarser than the rays that cross it: a field is evaluated at a z of the
+    # dtype of its component's own z.
+    positions = [c.z for c in _components(f.field_component)]
+    eps = max(torch.finfo(t.dtype).eps for t in (state, steps.z0, steps.z1, *positions))
     rtol, atol = max(100 * eps, params.rtol), max(0.0, params.atol)
     # step lengths are fractions of the span from here on; a span without length is one step
     length = abs(z1 - z0)
@@ -1048,8 +1055,7 @@ class ODESolver(SolverBase):
         the trace is repeated on them in checkpointed segments, from one table."""
         params, longest = self.integrator, self.integrator.dz_max
         if longest is None:  # short enough to see every field, also from a piece of it
-            fields = f.field_component
-            components = getattr(fields, "components", None) or [fields.component]
+            components = _components(f.field_component)
             longest = min(float((c.z_end - c.z_start).detach()) for c in components) / 50
 
         steps, reach = _FoundSteps(z0, z1), _Reach.of(f, z0, rays)

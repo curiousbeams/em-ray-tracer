@@ -73,8 +73,8 @@ class IntegratorParams:
           ``dz_max`` have no effect.
         - ``rtol`` (dimensionless): the error allowed in one adaptive step, as a fraction of the
           largest distance from the axis, and for slopes of the largest slope, that the ray has
-          reached in the span. A value below 100 times the machine epsilon of the dtype is
-          raised to that.
+          reached in the span. A value below 100 times the machine epsilon is raised to that,
+          for the coarsest dtype among those of the rays and the fields.
         - ``atol`` [m for positions, dimensionless for slopes]: the error allowed on top of that,
           which matters for rays that stay close to the axis.
         - ``dz_max`` [m]: the longest adaptive step, so that no step jumps over a narrow field.

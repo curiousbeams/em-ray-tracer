@@ -303,7 +303,7 @@ def test_the_tolerance_follows_the_largest_size_a_ray_has_had():
         lambda z: 1.0 + 0.0 * z, "magnetic", z=0.0, half_extent=6 * turn, taper=0.0
     )
     rays = Rays.from_state([[0.0, 1e-2, 0.0, 0.0]], z=0.0, voltage=1e4)
-    integrator = IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-8, dz_max=1.0)
+    integrator = IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-6, dz_max=1.0)
     trace = ODESolver.paraxial(integrator).trace(
         OpticalSystem.from_components(lens), rays, z_end=5 * turn, record=True
     )
@@ -312,7 +312,7 @@ def test_the_tolerance_follows_the_largest_size_a_ray_has_had():
     settled = z > turn  # its largest height is known by then
     assert float(distance[settled].min()) < 0.2 * float(distance.max())
     steps = z.diff()[settled[:-1]][:-2]  # the last two may be cut to fit the end
-    assert float(steps.max() / steps.min()) < 1.5
+    assert float(steps.max() / steps.min()) < 1.1
 
 
 @pytest.mark.float64
@@ -326,6 +326,22 @@ def test_the_dtypes_of_rays_and_system_may_differ():
         for i in (integrator, IntegratorParams.DormandPrince45())
     ]
     torch.testing.assert_close(finals[0].state, finals[1].state, rtol=1e-4, atol=0)
+
+
+@pytest.mark.float64
+def test_no_tolerance_is_finer_than_the_field():
+    """A lens evaluates its field at a z of its own dtype. In float32 the field of a lens far
+    from z = 0 has steps in z, and to follow them to 1e-10 would take thousands of steps."""
+    lens = RoundFieldLens.glaser(B0=0.05, a=WIDE, z=0.3)
+    system = OpticalSystem.from_components(lens).to(torch.float32)
+    rays = parallel([PASSES], 0.3 - 5 * WIDE)  # the rays set both ends of the span
+    fine, coarse = (
+        ODESolver.nonparaxial(3, IntegratorParams.DormandPrince45(adaptive=True, rtol=rtol))
+        .trace(system, rays, z_end=0.3 + 2.5 * WIDE, record=True)
+        .trajectory.z
+        for rtol in (1e-10, 1e-6)
+    )
+    torch.testing.assert_close(fine, coarse, rtol=0, atol=0)
 
 
 def test_an_empty_bundle_passes():
