@@ -1,18 +1,18 @@
 """Trace the two systems of docs/comparison-temgym-advanced.md with TEMGYM Advanced.
 
-* the coil pair of tests/test_utilities/coil_pair.py, a field given to both tracers;
-* the misaligned lenses of tests/test_utilities/misaligned_lenses.py, whose off-axis field each
-  tracer expands itself from the axial profiles.
+* the coil pair of ``coil_pair.py``, a field given to both tracers;
+* the misaligned lenses of ``misaligned_lenses.py``, whose off-axis field each tracer expands
+  itself from the axial profiles.
 
-Writes the rays that tests/test_temgym_advanced.py compares with em-ray-tracer. It does not
-import em_ray_tracer.
+Writes the rays that ``test_temgym_advanced.py`` compares with em-ray-tracer, all in this folder.
+It does not import em_ray_tracer.
 
 TEMGYM Advanced (Landers et al., Ultramicroscopy 250 (2023) 113738, GPL-3.0) is a set of
 scripts, not a package, so its functions are imported from a clone; nothing of it is copied here:
 
 git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy \
-    python examples/other-examples/temgym_advanced_rays.py TEMGYMAdvanced coils
+    python tests/temgym_advanced/temgym_advanced_rays.py TEMGYMAdvanced coils
 
 The last argument is ``coils``, ``lenses`` (each writes its CSV next to the system's module and
 prints the convergence) or ``time`` (time and work against accuracy, for the coils).
@@ -32,16 +32,13 @@ import sys
 import time
 from pathlib import Path
 
+import coil_pair
+import misaligned_lenses as lenses
 import numba
 import numpy as np
 import sympy as sp
 import tqdm
 from numba import njit
-
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests" / "test_utilities"))
-import coil_pair  # noqa: E402
-import misaligned_lenses as lenses  # noqa: E402
 
 source = Path(sys.argv[1]).resolve() / "Lens Aberrations & Parallelisation"
 sys.path.insert(0, str(source))

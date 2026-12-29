@@ -1,6 +1,6 @@
 # Comparison with TEMGYM Advanced
 
-The same rays traced through the same field with em-ray-tracer (commit `4f19789`) and [TEMGYM Advanced](https://github.com/AMCLab/TEMGYMAdvanced) (commit `7977e7b`; Landers et al., [Ultramicroscopy 250 (2023) 113738](https://doi.org/10.1016/j.ultramic.2023.113738)). No theory is involved: the two tracers are compared only with each other.
+The same rays traced through the same field with em-ray-tracer (commit `4f19789`; the [tests](#reproduce) keep checking later versions) and [TEMGYM Advanced](https://github.com/AMCLab/TEMGYMAdvanced) (commit `7977e7b`; Landers et al., [Ultramicroscopy 250 (2023) 113738](https://doi.org/10.1016/j.ultramic.2023.113738)). No theory is involved: the two tracers are compared only with each other.
 
 **Result:** with both converged, the largest differences over 48 rays are:
 
@@ -12,9 +12,9 @@ The same rays traced through the same field with em-ray-tracer (commit `4f19789`
 
 The last difference is em-ray-tracer's small-angle treatment of a tilt, see [below](#a-tilted-lens).
 
-# Two misaligned coils
+## Two misaligned coils
 
-## System
+### System
 
 Two overlapping current loops, shifted and tilted against each other and with opposite currents. They have no common axis, so there is no paraxial or aberration theory to compare with.
 
@@ -27,14 +27,14 @@ Two overlapping current loops, shifted and tilted against each other and with op
 - Rays: 24 from each of two points, (0, 0) and (0.2, −0.1) mm, at slopes of 5, 10 and 20 mrad.
 - What the field does: it deflects the beam by about 3.4 mm, to slopes of up to 0.17, and focuses it to a spot about 0.05 mm wide.
 
-### Direct field and 3D map
+#### Direct field and 3D map
 
-The field is defined once, by a formula in `tests/test_utilities/coil_pair.py`: each loop is divided into 128 short current elements, and their Biot–Savart contributions are summed. For these smooth loops the sum is exact for practical purposes near the rays. The tracers can get the field from it in two ways:
+The field is defined once, by a formula in `tests/temgym_advanced/coil_pair.py`: each loop is divided into 128 short current elements, and their Biot–Savart contributions are summed. For these smooth loops the sum is exact for practical purposes near the rays. The tracers can get the field from it in two ways:
 
-- **Direct field:** at every step the solver evaluates the formula at the exact position of each ray. There is no grid and no interpolation (**This is not natively in EM Ray Tracer -- next in line :  would be 3D version of from_analytical**).
+- **Direct field:** at every step the solver evaluates the formula at the exact position of each ray. There is no grid and no interpolation.
 - **3D map:** the formula is evaluated once, on a regular grid, and a B-spline is fitted through those values. During the trace the solver only sees the spline. This is how em-ray-tracer handles a field from a simulation or a measurement, for which there is no formula.
 
-TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map, except in the timing below, which has both. The direct field is not a ready-made lens in em-ray-tracer: `examples/other-examples/coil_pair_timing.py` adds it as a small subclass of `Field3D`, passed to `FieldLens`. TEMGYM Advanced does have a relatively simple 3D sampled interpolator but this one is linear and would not be an accurate comparison against the B-spline in EM Ray Tracer.
+TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map, except in the timing below, which has both. em-ray-tracer has no ready-made lens for a field given as a formula in x, y and z (it is on the [roadmap](roadmap.md)), so `tests/temgym_advanced/coil_pair_timing.py` adds the direct field as a small subclass of `Field3D`, passed to `FieldLens`. TEMGYM Advanced also has a sampled 3D field, but only its Euler tracer uses it, and it interpolates trilinearly, which is far less accurate than a B-spline on the same grid.
 
 | | em-ray-tracer | TEMGYM Advanced |
 |---|---|---|
@@ -42,7 +42,7 @@ TEMGYM Advanced always uses the direct field here. em-ray-tracer uses the 3D map
 | Ray equation | `ODESolver.nonparaxial` | `complete_model` |
 | Integrator | RK4, fixed step | `odedopri`, adaptive Dormand–Prince 5(4) |
 
-## Convergence
+### Convergence
 
 The numbers are the largest distance between final positions over all rays.
 
@@ -70,7 +70,7 @@ TEMGYM Advanced, against its own run at a tolerance of 10⁻¹²:
 
 Its second tracer, the parallel `euler_dz_simultaneous_rays`, is first order. It approaches the same rays as its step shrinks: 6.1, 3.1, 1.5 and 0.76 µm away at 5, 10, 20 and 40 thousand steps.
 
-## Time and work
+### Time and work
 
 All 48 rays, float64, no gradients, one thread, on a Ryzen 7 7730U laptop CPU. "Error" is the largest distance from TEMGYM Advanced's rays at a tolerance of 10⁻¹². "Evaluations" counts the evaluations of the ray equation, and so of the field, per ray, including those of rejected steps.
 
@@ -87,13 +87,13 @@ em-ray-tracer is timed with both the [direct field and the 3D map](#direct-field
 The rows pair the nearest errors (em-ray-tracer with the direct field / TEMGYM). The errors with the map are the same down to 6·10⁻¹² m and stop at 8·10⁻¹³ m. em-ray-tracer's default step of 0.1 mm is the fourth row.
 
 - **With the same field source the two take about equally long.** em-ray-tracer is faster at low accuracy, TEMGYM at high accuracy, by at most a factor of 2.
-- **The 3D map is what costs time in em-ray-tracer:** about 12 times the direct sum. Every evaluation gathers 512 spline coefficients for each of seven channels, of which E and the potential are zero here. At 350 steps a spline of order 5 takes 4.0 s and one of order 3 takes 2.8 s, the latter with four times the error.
+- **The 3D map is what costs time in em-ray-tracer:** 12 to 15 times the direct sum on this laptop, and 8 to 9 times on an Apple M4 Pro. Every evaluation gathers 512 spline coefficients for each of seven channels, of which E and the potential are zero here. At 350 steps a spline of order 5 takes 4.0 s and one of order 3 takes 2.8 s, the latter with four times the error.
 - **Batching:** em-ray-tracer advances all rays together, TEMGYM's adaptive integrator one ray at a time from Python. An evaluation costs em-ray-tracer 6 µs per ray with 48 rays and 4 µs with 960; it costs TEMGYM 14 µs, of which the field is 4 µs. Compiling TEMGYM's loop would change its times, not its evaluations.
 - **Threads:** four instead of one change nothing for the direct field and save 20 % with the map, at this number of rays.
 - **Not in the times:** the spline fit (0.04 s, once per map) and the compilation of TEMGYM's field by numba.
 - TEMGYM's parallel Euler tracer takes 2.0 s on four threads for 40 000 steps and an error of 0.8 µm, so it does not reach these accuracies.
 
-## Adaptive Dormand–Prince against fixed-step RK4
+### Adaptive Dormand–Prince against fixed-step RK4
 
 TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-order result and sets the step from it. em-ray-tracer's RK4 takes equal steps of `dz`. Two things differ, the order (5 against 4) and the adaptivity. Running `odedopri` with an unreachable tolerance and a step limit makes its steps equal, which separates them:
 
@@ -112,11 +112,11 @@ TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-ord
 
 A fixed-step fifth-order method would therefore give em-ray-tracer most of the gain here without giving up batches or smooth gradients. This rests on one system.
 
-# A shifted round lens and a multipole
+## A shifted round lens and a multipole
 
-## System
+### System
 
-Here each tracer builds the off-axis field itself, from the axial profiles in `tests/test_utilities/misaligned_lenses.py`. All profiles are exp(−(z/a)²) with a = 4 mm, all fields magnetic. The two axes are 0.56 mm apart.
+Here each tracer builds the off-axis field itself, from the axial profiles in `tests/temgym_advanced/misaligned_lenses.py`. All profiles are exp(−(z/a)²) with a = 4 mm, all fields magnetic. The two axes are 0.56 mm apart.
 
 | Element | z | Shift (x, y) | Strength |
 |---|---|---|---|
@@ -125,7 +125,7 @@ Here each tracer builds the off-axis field itself, from the axial profiles in `t
 
 The beam is 10 kV, from z = −30 to 85 mm, with the same 48 starting positions and slopes as above. em-ray-tracer uses `RoundFieldLens` and `MultipoleFieldLens` without end taper, since the profiles vanish by themselves. TEMGYM Advanced uses its `RoundLensFieldCart` and the harmonics of its `MagPotentialCart`. Its `QuadrupoleFieldCart` was not used: it starts the transverse series one term late, which leaves out the main quadrupole field.
 
-## Convergence
+### Convergence
 
 em-ray-tracer:
 
@@ -141,15 +141,15 @@ em-ray-tracer:
 
 TEMGYM Advanced with 1, 2 and 3 correction terms is 6.0·10⁻⁷, 4.4·10⁻⁹ and 2.7·10⁻¹¹ m from its run with 4. Loosening its tolerance from 10⁻⁹ to 10⁻⁷ moves the rays by 1.8·10⁻¹² m.
 
-## A tilted lens
+### A tilted lens
 
 Tilting the round lens by slopes of (10, −5) mrad moves the rays by up to 0.57 mm. The tracers then differ by up to 2.6·10⁻⁷ m, 0.05 % of that.
 
-The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − z₀), and neglects the change of the axial coordinate, of order t·x (`EquationsOfMotion.misalign`). In TEMGYM Advanced the field was rotated exactly. With em-ray-tracer's sheared frame put into TEMGYM Advanced, the two agree to 2.6·10⁻¹² m again. The error is 8.1·10⁻⁸ m at half the tilt and 3.7·10⁻⁸ m at a quarter, so for small tilts it falls in proportion to the tilt.
+The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − z₀), and neglects the change of the axial coordinate, of order t·x (`EquationsOfMotion.misalign`). In TEMGYM Advanced the field was rotated exactly. With em-ray-tracer's sheared frame put into TEMGYM Advanced, the two agree to 2.6·10⁻¹² m again. The error is 8.1·10⁻⁸ m at half the tilt and 3.7·10⁻⁸ m at a quarter. Halving the tilt thus divides it by 3.2 and halving it again by 2.2: at 11 mrad a part quadratic in the tilt dominates, and only at smaller tilts does the error fall in proportion to the tilt.
 
-# Limits
+## Limits
 
-## How independent the two are
+### How independent the two are
 
 - They share no code. Field interpolation and integrators differ.
 - Both integrate the Lorentz equation in slopes, with z as the variable. An error in that form itself would not show.
@@ -158,14 +158,14 @@ The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − 
 - `complete_model` works in a frame that rotates with an axial field. That field was set to zero, which leaves the laboratory frame.
 - `euler_dz_simultaneous_rays` was given its coupling constant with a minus sign, because TEMGYM Advanced traces towards −z.
 
-## Not covered
+### Not covered
 
 - Electric fields and energy deviation.
-- Skew multipoles, tilted multipoles, and harmonics above the hexapole.
+- Skew multipoles, tilted multipoles, and harmonics above the hexapole. For m ≥ 6, TEMGYM Advanced's `MagPotentialCart` would need a fix first: it writes (2ᵏ)! for the (2k)! of the binomial coefficients in rᵐ cos mθ, which differ from k = 3 on.
 - The end taper of field lenses, and overlapping field components.
 - The aberration fit.
 
-## Reproduce
+### Reproduce
 
 TEMGYM Advanced is a set of scripts under GPL-3.0. It is not copied here and runs in its own environment, from a clone:
 
@@ -174,17 +174,17 @@ git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 ```
 
 ```bash
-uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python examples/other-examples/temgym_advanced_rays.py TEMGYMAdvanced coils
+uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python tests/temgym_advanced/temgym_advanced_rays.py TEMGYMAdvanced coils
 ```
 
-`lenses` in place of `coils` runs the second system, and `time` prints the times and evaluations. The times of em-ray-tracer (about two minutes):
+`lenses` in place of `coils` runs the second system, and `time` prints the times and evaluations. The times of em-ray-tracer (half a minute to two minutes):
 
 ```bash
-uv run python examples/other-examples/coil_pair_timing.py
+uv run python tests/temgym_advanced/coil_pair_timing.py
 ```
 
-TEMGYM's rays are stored in `tests/test_utilities/*_temgym_advanced.csv`. This compares em-ray-tracer with them for all three cases:
+TEMGYM's rays are stored in `tests/temgym_advanced/*_temgym_advanced.csv`, next to the systems and the scripts. This compares em-ray-tracer with them for all three cases, and runs with the rest of the test suite:
 
 ```bash
-uv run pytest -n 0 tests/test_temgym_advanced.py
+uv run pytest -n 0 tests/temgym_advanced
 ```

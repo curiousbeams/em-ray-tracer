@@ -6,22 +6,18 @@ distance from TEMGYM Advanced's rays at a tolerance of 1e-12. Two ways to get th
 does. Times are the median of three traces (one for the longest), in float64 on the CPU, without
 gradients.
 
-uv run python examples/other-examples/coil_pair_timing.py
+uv run python tests/temgym_advanced/coil_pair_timing.py
 """
 
-import sys
 import time
 from pathlib import Path
 
+import coil_pair
 import numpy as np
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from em_ray_tracer import ODESolver, OpticalSystem, Rays  # noqa: E402
-from em_ray_tracer.components.field_lenses import FieldLens  # noqa: E402
-from em_ray_tracer.fields.base import Field3D  # noqa: E402
-from em_ray_tracer.solvers.params import IntegratorParams  # noqa: E402
-from tests.test_utilities import coil_pair  # noqa: E402
+from em_ray_tracer import FieldLens, IntegratorParams, ODESolver, OpticalSystem, Rays
+from em_ray_tracer.fields import Field3D
 
 CSV = Path(coil_pair.__file__).with_name("coil_pair_temgym_advanced.csv")
 
@@ -36,7 +32,7 @@ class DirectField(Field3D):
         self.p = torch.tensor(np.stack([coil_pair.PX, coil_pair.PY, coil_pair.PZ]))
         self.l = torch.tensor(np.stack([coil_pair.LX, coil_pair.LY, coil_pair.LZ]))
 
-    def evaluate(self, x, y, z, *, voltage=0.0, n=0):
+    def evaluate(self, x, y, z, *, voltage=0.0):
         x, y, z = torch.broadcast_tensors(x, y, z)
         dx, dy, dz = x[..., None] - self.p[0], y[..., None] - self.p[1], z[..., None] - self.p[2]
         r2 = dx * dx + dy * dy + dz * dz

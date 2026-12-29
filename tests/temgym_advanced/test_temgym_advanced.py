@@ -1,12 +1,11 @@
 """Ray-by-ray comparison with TEMGYM Advanced in systems without a common axis.
 
-* Two overlapping, misaligned current loops (``test_utilities/coil_pair.py``), as a 3D map.
-* A shifted round lens and a multipole on another axis (``test_utilities/misaligned_lenses.py``),
-  where each tracer expands the off-axis field itself.
+* Two overlapping, misaligned current loops (``coil_pair.py``), as a 3D map.
+* A shifted round lens and a multipole on another axis (``misaligned_lenses.py``), where each
+  tracer expands the off-axis field itself.
 
-The rays in ``test_utilities/*_temgym_advanced.csv`` come from
-examples/other-examples/temgym_advanced_rays.py; docs/comparison-temgym-advanced.md shows that
-both tracers have converged.
+The rays in ``*_temgym_advanced.csv`` come from ``temgym_advanced_rays.py``, all in this folder;
+docs/comparison-temgym-advanced.md shows that both tracers have converged.
 """
 
 from pathlib import Path
@@ -15,13 +14,19 @@ import numpy as np
 import pytest
 import torch
 
-from em_ray_tracer import ODESolver, OpticalSystem, Rays, RoundFieldLens
-from em_ray_tracer.components.field_lenses import FieldLens, MultipoleFieldLens
-from em_ray_tracer.solvers.params import IntegratorParams
-from tests.test_utilities import coil_pair
-from tests.test_utilities import misaligned_lenses as lenses
+from em_ray_tracer import (
+    FieldLens,
+    IntegratorParams,
+    MultipoleFieldLens,
+    ODESolver,
+    OpticalSystem,
+    Rays,
+    RoundFieldLens,
+)
+from tests.temgym_advanced import coil_pair
+from tests.temgym_advanced import misaligned_lenses as lenses
 
-HERE = Path(__file__).parent / "test_utilities"
+HERE = Path(__file__).parent
 
 
 def trace_coils(step, dz):
