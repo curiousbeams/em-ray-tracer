@@ -59,6 +59,7 @@ tracer.optimize(ImagePlane(target=1.2), num_iters=10)
 - [`examples/`](https://github.com/curiousbeams/em-ray-tracer/tree/main/examples): runnable scripts. `use-showcase/` has end-to-end examples, and `other-examples/` shorter ones on single features.
 - [docs/architecture.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/architecture.md): how the package is built, and the conventions used throughout.
 - [docs/roadmap.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/roadmap.md): what works, how it has been validated, and what is planned.
+- [docs/comparison-temgym-advanced.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/comparison-temgym-advanced.md): the same rays traced with em-ray-tracer and TEMGYM Advanced, their convergence, and the time each takes.
 - [docs/aberration-names.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/aberration-names.md): the fitted aberrations in the notations of wave-optics codes, corrector work, and aberration codes.
 - [docs/contributing.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/contributing.md): setup, tests, and how to add components, fields, solvers and objectives.
 

@@ -20,7 +20,7 @@ Fields come from analytic profiles or from external field solvers, as sampled ax
 |---|---|---|
 | Round field lenses | Glaser, Schiske and user-defined analytic profiles, sums over rings of charge (the output of a ring-charge boundary-element solve), and B-spline-sampled ones; paraxial and non-paraxial equations to any expansion order; superposed fields; thin components inside fields; thick-lens maps | Enge-type edge models (the C⁹ taper is the only one) |
 | Multipole field lenses | Any harmonic m, normal and skew, electrostatic and magnetic, from analytic axial profiles or sums over rings; thin components inside them | Superposition with other fields; sampled profiles; learnable profile parameters |
-| 3D field maps | Rectilinear grids, with uniform or variable steps along each axis, and a tensor-product B-spline; the potential from a sampled E by a least-squares solve (`efield_to_potential`), so the field need not vanish at the edges of the box | 2D (r, z) maps; independent validation |
+| 3D field maps | Rectilinear grids, with uniform or variable steps along each axis, and a tensor-product B-spline; the potential from a sampled E by a least-squares solve (`efield_to_potential`), so the field need not vanish at the edges of the box | Ready-made fields from a formula in x, y and z; 2D (r, z) maps; independent validation of electric maps |
 | Placement | z position, and shift and tilt of every component under every solver | General orientation (roll, pitch and yaw) |
 | Energy dependence | δ in the paraxial and non-paraxial equations; dispersion of deflectors; thin lenses with Cs and Cc | Chromatic terms in the maps of field lenses |
 | Aberration fitting | Axial and full bases to any order; the third-order round-lens (Seidel) basis; complex coefficients for anisotropic terms; chromatic terms; standard errors and significance; image-rotation removal; image-side rescaling; polar output; the names in other conventions ([aberration-names.md](aberration-names.md)) | The round-lens basis above third order; object-side referral by the complex magnification |
@@ -40,6 +40,9 @@ Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 - the potential that `efield_to_potential` recovers from a sampled E matches analytic potentials to about 1 %, on uniform and graded grids, also where the field does not vanish at the edges of the map;
 - a thin lens with a given Cs fits the textbook C30 at each magnification tested, and one with a given Cc moves the focus as it should.
 
+Checked against another tracer:
+- rays through a 3D magnetic field map of two misaligned coils, and through a shifted magnetic round lens and multipole, match TEMGYM Advanced to a few 10⁻¹² m ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
+
 Checked for internal consistency:
 - both solvers trace the same systems alike: thin elements exactly, field lenses to the accuracy of their maps;
 - overlapping fields trace like one field with the summed profile;
@@ -50,8 +53,7 @@ Checked for internal consistency:
 - the B-spline interpolation agrees with SciPy's.
 
 Not checked yet:
-- traces compared with an established tracer (GPT, EOD, or TEMGYM);
-- 3D field maps against an independent result;
+- electric fields and energy deviation compared with an established tracer (GPT, EOD, or TEMGYM);
 - fifth- and higher-order coefficients against theory.
 
 ## Planned work
@@ -62,13 +64,12 @@ In order of priority:
    - a Glaser lens (focal length, C30 and Cc);
    - an einzel lens with an externally computed field;
    - the Rose corrector.
-
-   Check a 3D field independently, for example a tilted current loop against Biot–Savart.
 2. **Guards.**
    - Offer an automatic check that halving `dz` changes nothing.
    - Convergence radii for more profiles: only the Glaser, Schiske and ring fields give theirs now.
 3. **Fields.**
    - Superposition for multipole and 3D fields.
+   - A ready-made 3D field from a formula in x, y and z, as `from_axial_analytical` is for axial profiles (the TEMGYM Advanced comparison adds one by hand).
    - Sampled multipole profiles, and learnable parameters for analytic ones.
    - Enge-type edges.
    - 2D (r, z) maps.
@@ -95,6 +96,7 @@ In order of priority:
 - **Image rotation.** The rotation from the Larmor integral differs from the directly fitted one by an amount that grows linearly with the excitation, because the integral runs over a finite span. The direct fit has a further, nonlinear difference that is not yet understood. For rays from one point, `rotation="standard"` reads the rotation from how the positions follow the slopes, which near a focus is the phase of the leading aberration. A skew term turns it by any angle: a Glaser lens cut hard at 40a, with the probe inside its field, gave an angle 86° off and a C30 fifteen times too small. `fit_aberrations` warns when the angle is more than 3° from the Larmor angle; `rotation="larmor"` avoids it.
 - **B-spline ringing.** A high spline order with too few samples overshoots between them and can send rays off. Use a lower order, fewer knots than samples, the smoothing penalty, or an analytic profile. For 3D maps the only remedy is a finer grid.
 - **Linearized maps.** The maps of field segments are linearizations of a trace of principal rays at a finite height (`r_interest`). Maps of adjacent pieces of a field therefore compose to the map of the whole only up to terms in `r_interest`²; a smaller `r_interest` makes them agree more closely.
+- **Tilt.** Field lenses are tilted in a small-angle frame that neglects a term of order tilt × ray height. For a round lens tilted by 11 mrad it misplaces the rays by up to 0.26 µm, 0.05 % of what the tilt does ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
 - **Fixed steps.** `dz` must be small against the shortest length over which the field changes, and checking it is up to the user.
 - **Optimizer step size.** LBFGS's first step is about `lr` long in each parameter's own units, so the default `lr = 1` suits parameters of order one, such as lens powers in 1/m. A parameter of micrometres needs an `lr` of about a tenth of its size. A step that makes the loss or a parameter non-finite is undone, with an error that suggests an `lr`.
 - **z only.** Electrons that turn back cannot be traced.
