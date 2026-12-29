@@ -15,3 +15,4 @@ from em_ray_tracer.fields.rings import (
     RingAxialField as RingAxialField,
     RingMultipoleField as RingMultipoleField,
 )
+from em_ray_tracer.fields.bem import RoundBEM as RoundBEM
