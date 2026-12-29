@@ -1,13 +1,13 @@
 # The BEM fields in em-ray-tracer 0.2.0
 
-This note explains the boundary-element (BEM) work added in release 0.2.0 (pull request 7): what it fixes, the theory it uses, and how it differs from the other analytical imports. It assumes you know `from_axial_analytical` for round and multipole lenses, and the off-axis expansion they feed.
+This page explains the boundary-element (BEM) work added in release 0.2.0 (pull request 7): what it fixes, the theory it uses, and how it differs from the other analytical imports. It assumes familiarity with `from_axial_analytical` for round and multipole lenses, and the off-axis expansion they feed.
 
 ## Summary
 
-- **The package itself has no BEM solver.** It gained a new kind of field, a sum over rings of charge, which is the form a BEM solution takes. The solver is about 40 lines of numpy in the example `examples/use-showcase/bem_einzel_lens.py`. The roadmap still lists "our own field solver" as out of scope.
+- **The package itself has no BEM solver.** It gained a new kind of field, a sum over rings of charge, which is the form a BEM solution takes. The solver is about 40 lines of numpy in the example `examples/use-showcase/bem_einzel_lens.py`. The [roadmap](roadmap.md) still lists "our own field solver" as out of scope.
 - **It fixes the cost of derivatives.** A BEM profile is a sum over thousands of rings. `from_axial_analytical` can trace it, but nested autograd then takes gigabytes. The new fields get every derivative from a recursion, with almost no extra memory.
-- **The rest of the tracer is unchanged.** Ring fields return `derivative(n, z)` like every other axial field, and go through the same off-axis expansion, taper and RK4 as your fields.
-- **The link to what you know:** the Glaser field is the same formula with one ring and a different power (see [below](#glaser-is-a-special-case)).
+- **The rest of the tracer is unchanged.** Ring fields return `derivative(n, z)` like every other axial field, and go through the same off-axis expansion, taper and RK4 as the `from_axial_analytical` fields.
+- **The link to the closed forms:** the Glaser field is the same formula with one ring and a different power (see [below](#glaser-is-a-special-case)).
 
 | Where | What |
 |---|---|
@@ -61,15 +61,15 @@ The whole route, and who does each step:
 
 | Step | Input | Output | Where |
 |---|---|---|---|
-| Mesh | electrode shapes | panels on the electrode surfaces | your BEM solver, or the example |
-| Solve | panels, electrode voltages | one surface charge σ_j per panel | your BEM solver, or the example |
-| Rings | panels, σ_j | radius, position and weight of each ring | your BEM solver, or the example |
+| Mesh | electrode shapes | panels on the electrode surfaces | an external BEM solver, or the example |
+| Solve | panels, electrode voltages | one surface charge σ_j per panel | an external BEM solver, or the example |
+| Rings | panels, σ_j | radius, position and weight of each ring | an external BEM solver, or the example |
 | Axial profile | rings | φ(0, z) and its z-derivatives, exactly | `Rings` in em-ray-tracer |
 | Off-axis field | axial derivatives | the field at each ray, to a chosen order | `LaplaceExpansion` or `MultipoleExpansion` |
 
 No field is needed as input. If you already have one, you don't need BEM.
 
-### 1. From Maxwell to a surface charge
+### From Maxwell to a surface charge
 
 For a static electric field Maxwell's equations are ∇·E = ρ/ε₀ and ∇×E = 0. The second gives E = −∇φ, and the first then becomes
 
@@ -83,11 +83,11 @@ $$
 \phi(\mathbf r) = \frac{1}{4\pi\varepsilon_0}\oint \frac{\sigma(\mathbf r')}{|\mathbf r-\mathbf r'|}\,dA' .
 $$
 
-Here σ is the surface charge density [C/m²]. Any σ gives a potential that satisfies Laplace's equation between the electrodes and vanishes at infinity. So only one thing is left to impose: φ must equal the known voltage on each electrode. BEM solves for the σ that does this. Only the surfaces are discretised, not the space between them.
+Here σ is the surface charge density [C/m²]. Any σ gives a potential that satisfies Laplace's equation between the electrodes and vanishes at infinity. So only one thing is left to impose: φ must equal the known voltage on each electrode. BEM solves for the σ that does this. Only the surfaces are discretized, not the space between them.
 
-### 2. The electrode as a curve
+### The electrode as a curve
 
-A round electrode is a surface of revolution, so its shape is one curve in the (z, r) half-plane. Let **s** be the arc length along that curve [m], measured from one end, and S its total length:
+A round electrode is a surface of revolution, so its shape is one curve in the (z, r) half-plane. Let s be the arc length along that curve [m], measured from one end, and S its total length:
 
 $$
 \big(z(s),\,r(s)\big),\quad 0\le s\le S,\qquad ds=\sqrt{dz^2+dr^2},\qquad dA=r(s)\,d\theta'\,ds .
@@ -115,7 +115,7 @@ $$
 
 K is the complete elliptic integral of the first kind, and κ is its parameter (`m` in the example). With several electrodes, add one such integral for each.
 
-### 3. Panels and the solve
+### Panels and the solve
 
 Choose edges 0 = s₀ < s₁ < … < s_N = S. **Panel j** is the piece s_(j−1) ≤ s ≤ s_j of the surface, all the way around the axis, on which σ is one constant σ_j. It has
 
@@ -156,11 +156,11 @@ The number of panels sets the accuracy. Largest errors relative to the peak, for
 
 | Panels | φ(0, z) | 4th derivative |
 |---|---|---|
-| 130 | 3 × 10⁻⁴ | 5 × 10⁻³ |
-| 260 (the example) | 6 × 10⁻⁵ | 1 × 10⁻³ |
-| 520 | 1 × 10⁻⁵ | 3 × 10⁻⁴ |
+| 130 | 3·10⁻⁴ | 5·10⁻³ |
+| 260 (the example) | 6·10⁻⁵ | 1·10⁻³ |
+| 520 | 1·10⁻⁵ | 3·10⁻⁴ |
 
-### 4. From panels to rings
+### From panels to rings
 
 σ is constant on a panel, but the distance to a given point is not, so the integral over a panel is still needed. It is replaced by a sum over 8 thin rings at Gauss-Legendre points. With x_k and ω_k the fixed nodes and weights on [−1, 1], ring k of panel j has
 
@@ -185,14 +185,14 @@ The extra rings add no unknowns, only accuracy. Rerunning the example with other
 
 | Rings per panel | φ(0, z) | 4th derivative |
 |---|---|---|
-| 1 | 1 × 10⁻³ | 4 × 10⁻³ |
-| 2 | 3 × 10⁻⁵ | 1 × 10⁻⁴ |
-| 4 | 9 × 10⁻⁸ | 1 × 10⁻⁶ |
-| 8 | 3 × 10⁻¹¹ | 7 × 10⁻¹⁰ |
+| 1 | 1·10⁻³ | 4·10⁻³ |
+| 2 | 3·10⁻⁵ | 1·10⁻⁴ |
+| 4 | 9·10⁻⁸ | 1·10⁻⁶ |
+| 8 | 3·10⁻¹¹ | 7·10⁻¹⁰ |
 
-With 260 panels the constant-σ approximation already costs 6 × 10⁻⁵, so 4 rings per panel would do.
+With 260 panels the constant-σ approximation already costs 6·10⁻⁵, so 4 rings per panel would do.
 
-### 5. The axial profile
+### The axial profile
 
 On the axis r = 0, so κ = 0 and K = π/2, and the elliptic integral disappears. Every point of a ring is at the same distance from the axis point. Numbering all rings with one index i:
 
@@ -206,7 +206,7 @@ $$
 | position z_i | z(s_jk) | m |
 | weight w_i | σ_j a_i Δs_jk / (2ε₀), which equals q_i / (4πε₀) | V m |
 
-This is what `Rings(radius, z, weight)` holds, and it is all that em-ray-tracer sees of the solve. The positions are free: any radius, any z, any order, no grid. The rings must be centred on the lens axis, because otherwise R_i is not the same for the whole ring.
+This is what `Rings(radius, z, weight)` holds, and it is all that em-ray-tracer sees of the solve. The positions are free: any radius, any z, any order, no grid. The rings must be centered on the lens axis, because otherwise R_i is not the same for the whole ring.
 
 ![Left: a ring and a point on the axis, all at distance R_i. Right: contributions of the middle and outer tubes to the axial potential, and their sum](images/bem/rings-to-axis.png)
 
@@ -214,7 +214,7 @@ This is what `Rings(radius, z, weight)` holds, and it is all that em-ray-tracer 
 
 R_i is never smaller than a_i, so the sum is smooth on the axis, and small-scale errors in σ die out before they reach it.
 
-### 6. Exact derivatives from a recursion
+### Exact derivatives from a recursion
 
 The derivative of the sum is the sum of the derivatives, so one ring is enough. Take g = 1/R with u = z − z_i, so that R² = a² + u². Its first derivative is −u/R³, which can be written as R² g′ = −u g. Differentiating that once more gives
 
@@ -228,7 +228,7 @@ $$
 R^2 g^{(n+1)} = -\left[(2n+p)\,u\,g^{(n)} + n(n+p-1)\,g^{(n-1)}\right].
 $$
 
-So each derivative follows from the previous two. Nothing older is kept, which is why the memory does not grow with n. No torch gradients are used for the z-derivatives. Autograd is still used for optimisation, with respect to `field.scale` or the lens position. In the second case it records the recursion for every z.
+So each derivative follows from the previous two. Nothing older is kept, which is why the memory does not grow with n. No torch gradients are used for the z-derivatives. Autograd is still used for optimization, with respect to `field.scale` or the lens position. In the second case it records the recursion for every z.
 
 The recursion is that of the Gegenbauer polynomials,
 
@@ -236,15 +236,15 @@ $$
 g^{(n)} = (-1)^n\,n!\;\frac{C_n^{(p/2)}(u/R)}{R^{\,p+n}},
 $$
 
-which for p = 1 are the Legendre polynomials P_n(u/R). Because |u/R| < 1, the forward recursion is stable. Against 60-digit arithmetic it stayed within 3 × 10⁻¹⁶ of the peak, up to n = 12. The code works in units of the mean ring radius, so that R^(−p−n) does not overflow in float32, and it evaluates a block of z points at a time.
+which for p = 1 are the Legendre polynomials P_n(u/R). Because |u/R| < 1, the forward recursion is stable. Against 60-digit arithmetic it stayed within 3·10⁻¹⁶ of the peak, up to n = 12. The code works in units of the mean ring radius, so that R^(−p−n) does not overflow in float32, and it evaluates a block of z points at a time.
 
 #### Glaser is a special case
 
 Take one ring with p = 2 and w = B₀a². The sum becomes B₀a²/(a² + z²), the Glaser field. For p = 2 the Gegenbauer polynomials are the Chebyshev polynomials U_n, with U_n(cos ψ) = sin((n+1)ψ)/sin ψ, and the general formula reduces to `pole_derivative` in `fields/analytic.py`. Numerically, `Rings([a], [0], [B0*a**2], power=2)` and `GlaserField(B0, a)` agree to 10⁻¹⁵ up to n = 8.
 
-So the ring field extends the closed form you already use from one pole pair to a sum of many terms. Physical rings have odd p.
+So the ring field extends this closed form from one pole pair to a sum of many terms. Physical rings have odd p.
 
-### 7. Multipoles and shifted electrodes
+### Multipoles and shifted electrodes
 
 The rings are round, but the charge may vary around them. Let σ(θ′) = σ_m cos(mθ′), or sin(mθ′) for the skew part, with σ_m the amplitude [C/m²]. On the axis the positive and negative sides cancel. For m = 1, slightly off the axis at (r, θ), the distance to a point of the ring gives
 
@@ -271,7 +271,7 @@ $$
 | m = 2, quadrupole | 3 σ₂ a³ Δs / (16ε₀) | 5 |
 | m = 3, hexapole | 5 σ₃ a⁴ Δs / (32ε₀) | 7 |
 
-They were derived for this note and checked against direct integration around the ring for m = 1, 2 and 3 (agreement to 5 × 10⁻⁶).
+They were derived for this page and checked against direct integration around the ring for m = 1, 2 and 3 (agreement to 5·10⁻⁶).
 
 **A shifted lens.** A round lens shifted by dx along x gains a dipole to first order. It follows from the r² term of the expansion:
 
@@ -283,9 +283,9 @@ In code this is the same set of rings with `derivative=2` and the weights times 
 
 **One shifted electrode.** That dipole is then not enough, because the other electrodes must stay at their voltages. The charge everywhere gains a cos θ′ part, which has to be solved for and added with `power=3`. The field class accepts it, but the repository has no solver for m ≥ 1.
 
-**Not round at all.** Rods, or a large shift, do not fit on rings centred on the axis. Use a 3D field map for those.
+**Not round at all.** Rods, or a large shift, do not fit on rings centered on the axis. Use a 3D field map for those.
 
-### 8. Magnetic lenses
+### Magnetic lenses
 
 In a bore without current Maxwell gives ∇×B = 0 and ∇·B = 0, so B = −μ₀∇ψ with ∇²ψ = 0: the same equation as before. With ideal iron (infinite permeability) the pole pieces are equipotentials of ψ, and NI ampere-turns set the difference between them. The rings then carry a fictitious magnetic charge on the iron, and the axial field is B = −μ₀ψ′:
 
@@ -294,9 +294,9 @@ In a bore without current Maxwell gives ∇×B = 0 and ∇·B = 0, so B = −μ�
 
 Saturation is not included. The pull request benchmarks an iron lens, but the repository has no example of one.
 
-### 9. Off the axis, and how far it holds
+### Off the axis, and how far it holds
 
-em-ray-tracer never evaluates the exact ring potential off the axis. As with your imports, it uses the expansion that Laplace's equation fixes from the axial profile:
+em-ray-tracer never evaluates the exact ring potential off the axis. As for `from_axial_analytical`, it uses the expansion that Laplace's equation fixes from the axial profile:
 
 $$
 \phi(r,z)=\phi(0,z)-\frac{r^2}{4}\,\phi''(0,z)+\frac{r^4}{64}\,\phi''''(0,z)-\dots
@@ -308,11 +308,11 @@ The exact potential of the rings is known through K(κ), so the expansion can be
 
 | r / bore radius | order 3 | order 5 |
 |---|---|---|
-| 0.10 | 7 × 10⁻⁹ V | 2 × 10⁻¹¹ V |
-| 0.25 | 2 × 10⁻⁶ V | 4 × 10⁻⁸ V |
-| 0.50 | 1 × 10⁻⁴ V | 1 × 10⁻⁵ V |
-| 0.75 | 1 × 10⁻³ V | 3 × 10⁻⁴ V |
-| 0.90 | 2.5 × 10⁻³ V | 1 × 10⁻³ V |
+| 0.10 | 7·10⁻⁹ V | 2·10⁻¹¹ V |
+| 0.25 | 2·10⁻⁶ V | 4·10⁻⁸ V |
+| 0.50 | 1·10⁻⁴ V | 1·10⁻⁵ V |
+| 0.75 | 1·10⁻³ V | 3·10⁻⁴ V |
+| 0.90 | 2.5·10⁻³ V | 1·10⁻³ V |
 
 Ring fields report this radius through `convergence_radius`, and the non-paraxial solver warns when a ray goes beyond it.
 
@@ -329,7 +329,7 @@ Ring fields report this radius through `convergence_radius`, and the non-paraxia
 | Saved as | parameters | the function's name, top-level functions only | the rings | the samples |
 | Warns beyond the convergence radius | yes | no | yes | no |
 
-**Against `from_axial_analytical`.** Both are exact, and the tests show that they trace alike. The difference is in what each one knows. Your import treats the profile as a black box, so it works for any formula, and autograd has to do the work: each extra derivative differentiates the whole record of the previous one. The ring field knows that every term is R^(−p), so it can use the recursion, but it can represent only such sums. For a short formula your import is still the right tool, and it can learn shape parameters, which the ring field cannot.
+**Against `from_axial_analytical`.** Both are exact, and the tests show that they trace alike. The difference is in what each one knows. `from_axial_analytical` treats the profile as a black box, so it works for any formula, and autograd has to do the work: each extra derivative differentiates the whole record of the previous one. The ring field knows that every term is R^(−p), so it can use the recursion, but it can represent only such sums. For a short formula `from_axial_analytical` is still the right tool, and it can learn shape parameters, which the ring field cannot.
 
 **Against the multipole import.** The conventions are the same: normal and skew strengths a_m and b_m of the scalar potential, given as a `(normal, skew)` pair. The ring version takes one `scale` for all harmonics together.
 
@@ -337,8 +337,8 @@ Ring fields report this radius through `convergence_radius`, and the non-paraxia
 
 | Largest error, relative to the peak | n = 0 | n = 2 | n = 4 | n = 6 |
 |---|---|---|---|---|
-| default fit (degree 5, 10 samples per span) | 2 × 10⁻⁴ | 2 × 10⁻² | 0.3 | 1 |
-| `interpolate=True` | 10⁻¹⁰ | 10⁻⁶ | 4 × 10⁻³ | 1 |
+| default fit (degree 5, 10 samples per span) | 2·10⁻⁴ | 2·10⁻² | 0.3 | 1 |
+| `interpolate=True` | 10⁻¹⁰ | 10⁻⁶ | 4·10⁻³ | 1 |
 
 Order 3 for an electrostatic lens uses n = 4, and order 5 uses n = 6, which a degree-5 spline does not have. Finer samples or a higher degree help, but the ring sum avoids the question.
 
@@ -357,9 +357,9 @@ lens = RoundFieldLens(field, z=0.0)
 
 On one thread the full example took about 80 s here and peaked at 1.2 GB. It gives f = 30.94 mm at −5 kV on a 10 kV beam, and learns −5057.95 V for f = 30 mm.
 
-## Limits to keep in mind
+## Limits
 
-- **The geometry is not learnable.** Radii, positions and weights are fixed buffers, and the numpy solve is outside the autograd graph. You can optimise voltages, but not a bore or a gap.
+- **The geometry is not learnable.** Radii, positions and weights are fixed buffers, and the numpy solve is outside the autograd graph. You can optimize voltages, but not a bore or a gap.
 - **Learning `field.scale` frees every electrode,** including the grounded ones. To learn one voltage, build the field from that electrode's column alone, as the example does.
 - **The potential must reach zero at both ends.** The taper multiplies the potential by a window, so an end that is not at 0 V gets a false lens there. An einzel lens with grounded outer tubes is fine. A lens with different voltages at its two ends is not. `from_axial_samples` checks this and raises an error; the ring fields and `from_axial_analytical` do not.
 - **You need the ring charges.** A solver that only exports the potential or field at sample points cannot feed the ring fields. Use `from_axial_samples` for a round lens, or a 3D field map otherwise.
@@ -369,4 +369,4 @@ On one thread the full example took about 80 s here and peaked at 1.2 GB. It giv
 ## Sources
 
 - Code and docstrings at v0.2.0 (commit 020918f), and the description of [pull request 7](https://github.com/curiousbeams/em-ray-tracer/pull/7). The full-size timings are from that description and were not repeated.
-- All other numbers come from small single-threaded runs made for this note. `tests/test_rings.py` passes (95 tests); the full test suite was not run.
+- All other numbers come from small single-threaded runs made for this page. `tests/test_rings.py` passes (95 tests); the full test suite was not run.
