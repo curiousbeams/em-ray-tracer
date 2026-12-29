@@ -17,6 +17,7 @@ A system of thin elements traces identically under either solver.
 
 import copy
 import math
+import warnings
 from abc import ABC, abstractmethod
 from typing import Self
 
@@ -315,6 +316,70 @@ class NonParaxialEquations(EquationsOfMotion):
             self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
 
 
+class _Reach:
+    """How far the rays get from the axis of a field, as a fraction of the radius within which
+    its off-axis expansion converges (``Field.convergence_radius``), tracked over a crossing
+    without reading anything back until ``warn``."""
+
+    def __init__(self, fields, frame, rho: torch.Tensor, z0, h, alive: torch.Tensor):
+        self.fields, self.frame, self.rho = fields, frame, rho
+        self.z0, self.h, self.alive = z0, h, alive
+        self.worst = torch.zeros((), dtype=rho.dtype, device=rho.device)
+
+    @classmethod
+    def of(cls, f: "EquationsOfMotion", z0, h, n: int, rays: Rays) -> "_Reach | None":
+        """For the non-paraxial equations of an expanded field whose radius is known, else
+        None: a 3D map is not expanded, and the paraxial equations are linear in r."""
+        if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "pre_calc"):
+            return None
+        fields = f.field_component
+        target = fields.component if isinstance(fields, FieldPiece) else fields
+        radius = getattr(target, "convergence_radius", None) or getattr(
+            fields, "convergence_radius", None
+        )
+        if radius is None:
+            return None
+        with torch.no_grad():
+            ends = z0.detach() + h.detach() * torch.arange(
+                1, n + 1, dtype=rays.state.dtype, device=rays.state.device
+            )
+            rho = radius(ends)
+        if rho is None:
+            return None
+        return cls(fields, getattr(f, "frame", None), rho, z0, h, rays.alive)
+
+    @torch.no_grad()
+    def record(self, i: int, state: torch.Tensor) -> None:
+        x, y = state[..., X].detach(), state[..., Y].detach()
+        if self.frame is not None:  # from the field's own axis
+            shift, tilt, pivot = (t.detach() for t in self.frame)
+            rel = self.z0.detach() + (i + 1) * self.h.detach() - pivot
+            x = x - shift[..., 0] - tilt[..., 0] * rel
+            y = y - shift[..., 1] - tilt[..., 1] * rel
+        ratio = torch.hypot(x, y) / self.rho[i]
+        ratio = torch.where(self.alive & ratio.isfinite(), ratio, torch.zeros_like(ratio))
+        self.worst = torch.maximum(self.worst, ratio.max())
+
+    def warn(self) -> None:
+        worst = float(self.worst)  # the one host read, after the crossing
+        if worst <= 1:
+            return
+        components = (
+            [self.fields.component]
+            if isinstance(self.fields, FieldPiece)
+            else list(getattr(self.fields, "components", [self.fields]))
+        )
+        names = ", ".join(repr(getattr(c, "name", type(c).__name__)) for c in components)
+        warnings.warn(
+            f"Rays reach {worst:.2g} times the radius within which the off-axis expansion of "
+            f"{names} converges: the distance from the axis point to the nearest singularity of "
+            "the axial profile, which is a at the centre of a Glaser or Schiske lens of "
+            "half-width a. Beyond it the series diverges, and a higher expansion order makes the "
+            "field there worse, not better. Keep the rays closer to the axis, or use a 3D field.",
+            stacklevel=4,
+        )
+
+
 def _has_delta(rays: Rays) -> bool:
     """Whether any ray has an energy deviation (one host read per span, like the step count)."""
     delta = rays.state[..., DELTA]
@@ -438,6 +503,7 @@ class ODESolver(SolverBase):
         frame = None if aligned else _field_frame(fields)
         if frame is not None:
             f.misalign(*frame)
+        f.frame = frame
         return f
 
     def _integrate(
@@ -464,6 +530,7 @@ class ODESolver(SolverBase):
                 raise NotImplementedError(f"{type(self.integrator).__name__} integration")
 
         keep = snapshots is not None
+        reach = _Reach.of(f, z0, h, n, rays)
 
         def steps(i0: int, i1: int, state: torch.Tensor) -> list[torch.Tensor]:
             """Steps i0 .. i1 - 1: every state if snapshots are wanted, else only the last
@@ -471,6 +538,8 @@ class ODESolver(SolverBase):
             out = []
             for i in range(i0, i1):
                 state = rk4_step(f, z0 + i * h, state, h, 2 * i if tabulated else None)
+                if reach is not None:
+                    reach.record(i, state)
                 if keep:
                     out.append(state)
             return out if keep else [state]
@@ -493,6 +562,8 @@ class ODESolver(SolverBase):
                     for j, s in enumerate(out)
                 )
             state = out[-1]
+        if reach is not None:
+            reach.warn()
         return state
 
     def integrate(

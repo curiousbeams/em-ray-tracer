@@ -86,4 +86,20 @@ def _phase(ref, w_out, weight):
     return _wrap_pi(torch.atan2(z.imag, z.real))
 
 
+def from_one_point(rays_in: Rays, rays_out: Rays) -> bool:
+    """Whether ``fit_rotation`` reads the rotation from the slopes alone: the rays leave one
+    point (no spread in position), so the angle is the phase of how the positions at the plane
+    follow the input slopes. Bundles in batches are left out."""
+    if rays_out.w.dim() != 1:
+        return False
+    weight = rays_out.weight * (rays_in.alive & rays_out.alive)
+    _, spread_w, spread_omega = _joint_conditioning(rays_in.w, rays_in.slope, weight)
+    return bool(spread_w <= 1e-10 and spread_omega > 1e-10)
+
+
+def rotation_mismatch(theta: torch.Tensor, larmor: torch.Tensor) -> float:
+    """|theta - larmor| modulo pi [rad]: the fitted rotation is only defined modulo pi."""
+    return float(_wrap_pi(torch.as_tensor(theta) - larmor).abs())
+
+
 # endregion --- direct fit ---

@@ -67,6 +67,13 @@ class Field(nn.Module, ABC):
         lo, hi = self.z_range
         return (lo + hi) / 2
 
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
+        """How far from the axis, at ``z`` in the field's own frame, the off-axis (Laplace)
+        expansion of its axial profiles converges [m]: the distance from z to the profile's
+        nearest singularity in the complex z plane. None where it is not known, which is the
+        default; the solvers warn when rays go beyond a known one."""
+        return None
+
     @property
     def half_extent(self) -> float:
         """Half-width [m] of a field that is symmetric about its own z = 0. Only a way to give

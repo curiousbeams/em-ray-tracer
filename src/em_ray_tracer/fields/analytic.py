@@ -96,6 +96,11 @@ class GlaserField(AxialField):
         """The n-th derivative of B(z): B0 a^2 f^(n)(z)."""
         return {"magnetic": self.B0 * self.a**2 * pole_derivative(n, z, self.a)}
 
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """|z - ia|: the poles of 1 / (a^2 + z^2) are at z = +-ia."""
+        a = self.a.detach()
+        return torch.hypot(torch.as_tensor(z, dtype=a.dtype, device=a.device), a)
+
 
 class SchiskeField(AxialField):
     """Schiske's model of an einzel lens, phi(z) = phi0 (1 - k^2 / (1 + (z/a)^2)).
@@ -137,6 +142,11 @@ class SchiskeField(AxialField):
         """The n-th derivative of phi(z) / phi0: (n == 0) - k^2 a^2 f^(n)(z)."""
         dip = -(self.k**2) * self.a**2 * pole_derivative(n, z, self.a)
         return {"electrostatic": self.voltage * dip}
+
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """|z - ia|: the poles of 1 / (a^2 + z^2) are at z = +-ia."""
+        a = self.a.detach()
+        return torch.hypot(torch.as_tensor(z, dtype=a.dtype, device=a.device), a)
 
 
 # endregion --- standard ---
