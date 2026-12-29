@@ -6,8 +6,12 @@ steps, so they are compared at the same accuracy, for the three fields and the r
 ``integrator_efficiency.py``. Each integrator gets the coarsest step or tolerance, on a fine
 scale, that keeps the largest position error below each of the ``TARGETS``. The gradient is that
 of the mean square radius of the spot at the end plane, to the strength of the lens or, for the 3D
-map, to its shift. None of the integrators uses ``checkpoint``, which trades this memory for time,
-or ``compile``, which only RK4 has.
+map, to its shift. None of the integrators uses ``checkpoint``, which trades this memory for time.
+
+A compiled RK4 step is one node of the graph, where an uncompiled one is hundreds. The results
+agree to rounding, so compiled steps are run at the step found for RK4. Compiling is timed apart,
+with nothing on disk from earlier runs: a process compiles once for each kind of field, number of
+rays and number of steps.
 
 An adaptive trace builds its graph as it finds its steps. The steps it rejects cost time, but they
 are dropped from the graph and take no memory. No step is longer than ``dz_max``, by default 1/50
@@ -19,7 +23,7 @@ Middle: how much the process grows over the forward and the backward pass. The d
 tensors saved for backward, which grow in proportion to the rays. The light part is the rest,
 mostly the nodes themselves at about 1 kB each: with few rays it is the larger one.
 Bottom: the time of the trace with its graph (dark) and of the backward pass (light), on one
-thread. The black line is the same trace without a graph.
+thread, the second time they run. The black line is the same trace without a graph.
 
 Nodes, memory and time all grow in proportion to the steps in the graph. A graph that would take
 more than ``LARGEST_GRAPH`` is not built: its bars are hatched, and scaled by the evaluations of
@@ -27,11 +31,16 @@ the ray equation from the gradient at the looser target.
 
 Every gradient runs in a process of its own, one after the other, because a process reuses memory
 that it freed before. Each fails above ``MEMORY_LIMIT`` rather than fill the computer's memory.
+Compiling takes memory as well, which is left out: that is possible on Linux only.
 Raise the number of rays or ``LARGEST_GRAPH`` with care.
 
-Run (two to three minutes): uv run python examples/other-examples/integrator_memory.py [output.png]
+Run (about four minutes): uv run python examples/other-examples/integrator_memory.py [output.png]
 """
 
+import ctypes
+import gc
+import math
+import os
 import sys
 import time
 import warnings
@@ -40,10 +49,12 @@ from dataclasses import astuple, dataclass
 from functools import cache
 from multiprocessing import get_context
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib.pyplot as plt
 import torch
 from integrator_efficiency import (
+    COMPILED,
     INK,
     METHODS,
     RTOL,
@@ -71,12 +82,14 @@ class Cost:
     plain: float  # s, the trace without a graph
     forward: float  # s, the trace with its graph
     backward: float  # s
+    compiling: float  # s, on top of those in the first gradient
 
     def scaled(self, factor: float) -> "Cost":
         """The cost of a graph with ``factor`` times as many steps."""
-        return Cost(*(factor * value for value in astuple(self)))
+        return Cost(*(factor * value for value in astuple(self)[:-1]), self.compiling)
 
 
+@cache
 @torch.no_grad()
 def coarsest(
     scenario: Scenario, method: str, exact: torch.Tensor, target: float
@@ -145,23 +158,45 @@ def peak_memory() -> int:
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # bytes on macOS
 
 
+def forget_peak() -> None:
+    """Give freed memory back, and let ``peak_memory`` start again from what is in use."""
+    reset = Path("/proc/self/clear_refs")
+    if reset.exists():  # Linux
+        gc.collect()
+        ctypes.CDLL(None).malloc_trim(0)
+        reset.write_text("5")
+
+
 def gradient(name: str, method: str, setting: float) -> Cost:
     """Trace one scenario without a graph, with one, and backward. Runs in its own process."""
     torch.set_num_threads(1)
     scenario, integrator = SCENARIOS[name](), METHODS[method].integrator(setting)
-    with torch.no_grad():
-        trace(scenario, integrator)  # fits the spline of a map and loads what torch needs
-        plain = trace(scenario, integrator)[2]
+    plain = math.nan  # compiled steps would have to compile for it once more
+    if method != COMPILED:
+        with torch.no_grad():
+            trace(scenario, integrator)  # fits the spline of a map and loads what torch needs
+            plain = trace(scenario, integrator)[2]
     scenario.lens.learn(scenario.learn)
+
+    def run() -> tuple[float, float]:
+        start = time.perf_counter()
+        out = loss(scenario, integrator)
+        middle = time.perf_counter()
+        out.backward()
+        return middle - start, time.perf_counter() - middle
+
     before = peak_memory()
-    start = time.perf_counter()
-    out = loss(scenario, integrator)
-    middle = time.perf_counter()
-    out.backward()
-    end = time.perf_counter()
+    with TemporaryDirectory() as folder:
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = folder  # without what earlier runs compiled
+        first = run()
+    if method == COMPILED:
+        forget_peak()
+        before = peak_memory()
+    second = run()
     memory = peak_memory() - before
-    del out  # the graph is counted on a second one, since the hooks take time and memory
-    return Cost(*graph_size(scenario, integrator), memory, plain, middle - start, end - middle)
+    compiling = sum(first) - sum(second) if method == COMPILED else 0.0
+    # the graph is counted on one more, since the hooks take time and memory
+    return Cost(*graph_size(scenario, integrator), memory, plain, *second, compiling)
 
 
 def in_own_process(*args) -> Cost:
@@ -183,22 +218,28 @@ def figure(costs: dict, output) -> None:
     """``costs[scenario][target][method]`` is a cost, and whether its graph was built."""
     style()
     fig, axes = plt.subplots(
-        3, len(costs), figsize=(12, 10), sharey=True, facecolor=SURFACE, squeeze=False
+        3, len(costs), figsize=(12, 12), sharey=True, facecolor=SURFACE, squeeze=False
     )
     fig.subplots_adjust(hspace=0.45, wspace=0.12, top=0.93)
     fig.suptitle("One gradient, at equal position error (hatched: scaled, not run)", fontsize=11)
     group = len(METHODS) + 1  # the bars of one target, with a gap above for its label
-    rows = [group * t + m for t in range(len(TARGETS)) for m in range(len(METHODS))]
+    rows = {(t, m): group * i + j for i, t in enumerate(TARGETS) for j, m in enumerate(METHODS)}
     for (name, by_target), (top, middle, bottom) in zip(costs.items(), axes.T):
-        runs = [(m, *run) for by_method in by_target.values() for m, run in by_method.items()]
-        for y, (method, cost, built) in zip(rows, runs):
+        for (target, method), y in rows.items():
+            if method not in by_target[target]:
+                for ax in (top, middle, bottom):
+                    where = {"transform": ax.get_yaxis_transform(), "va": "center"}
+                    ax.text(0.02, y, "does not compile", fontsize=8, color=INK, **where)
+                continue
+            cost, built = by_target[target][method]
             colour, thousands = METHODS[method].colour, cost.nodes / 1e3
-            bars(top, y, colour, thousands, thousands, "{:.0f}", built)
+            bars(top, y, colour, thousands, thousands, "{:.3g}", built)
             grown = cost.memory / 1e6
             saved = min(cost.saved / 1e6, grown)
             bars(middle, y, colour, saved, grown, "{:.0f} MB", built)
             total = cost.forward + cost.backward
-            bars(bottom, y, colour, cost.forward, total, "{:.2f} s", built)
+            once = f", after {cost.compiling:.0f} s to compile" if cost.compiling else ""
+            bars(bottom, y, colour, cost.forward, total, "{:.2f} s" + once, built)
             bottom.plot([cost.plain] * 2, [y - 0.35, y + 0.35], color=INK, lw=1.4)
         top.set_title(name, fontsize=10)
         top.set_xlabel("nodes of the graph [thousands]")
@@ -210,8 +251,8 @@ def figure(costs: dict, output) -> None:
             for t, target in enumerate(TARGETS):
                 where = (0.02, group * t - 0.75)
                 ax.text(*where, f"error below {target:.0e} m", transform=ax.get_yaxis_transform())
-    axes[0, 0].set_yticks(rows, list(METHODS) * len(TARGETS))
-    axes[0, 0].set_ylim(rows[-1] + 0.5, -1.1)
+    axes[0, 0].set_yticks(list(rows.values()), list(METHODS) * len(TARGETS))
+    axes[0, 0].set_ylim(max(rows.values()) + 0.5, -1.1)
 
     if output:
         fig.savefig(output, dpi=150, bbox_inches="tight", facecolor=SURFACE)
@@ -229,22 +270,26 @@ def main(output=None):
         exact = reference(scenario)
         costs[name] = {target: {} for target in TARGETS}
         print(f"\n{name}, {len(exact)} rays")
-        for method in METHODS:
+        for method in scenario.methods:
             cost, before = None, 0
+            same = "RK4" if method == COMPILED else method
             for target in TARGETS:
-                setting, error, evaluations = coarsest(scenario, method, exact, target)
+                setting, error, evaluations = coarsest(scenario, same, exact, target)
                 scaled = cost and cost.scaled(evaluations / before)
-                built = scaled is None or scaled.memory < LARGEST_GRAPH
+                built = scaled is None or not scaled.memory > LARGEST_GRAPH
                 cost = in_own_process(name, method, setting) if built else scaled
                 before = evaluations
                 costs[name][target][method] = cost, built
+                plain = f"trace {cost.plain:.2f} s"
+                if method == COMPILED:
+                    plain = f"compiled in {cost.compiling:.1f} s"
                 print(
                     f"  below {target:.0e} m, {method:28s} {METHODS[method].knob:>4s} = "
                     f"{setting:.1e}: error {error:.1e} m, {evaluations:5d} evaluations, "
                     f"{cost.nodes:7.0f} nodes, {cost.memory / 1e6:4.0f} MB, of which "
                     f"{cost.saved / 1e6:4.0f} MB saved tensors "
                     f"({cost.saved / len(exact) / 1e3:.0f} MB per 1000 rays); "
-                    f"trace {cost.plain:.2f} s, with graph {cost.forward:.2f} s, "
+                    f"{plain}, with graph {cost.forward:.2f} s, "
                     f"backward {cost.backward:.2f} s{'' if built else ' (scaled, not run)'}",
                     flush=True,
                 )
