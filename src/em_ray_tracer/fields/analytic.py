@@ -177,6 +177,10 @@ class AxialAnalytical(AxialField):
     A config refers to ``axial`` (and a callable ``half_extent``) by name, ``"module:function"``,
     so only functions defined at the top level of a module can be saved. Loading the config
     imports that module: load only configs you trust.
+
+    The derivatives nest autograd, which holds every intermediate of the profile at every z of a
+    trace at once. For a profile that sums many terms, such as the axial potential of a
+    ring-charge boundary-element solution, use ``fields.rings``, whose derivatives are closed-form.
     """
 
     def __init__(

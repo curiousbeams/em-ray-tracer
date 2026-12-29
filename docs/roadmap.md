@@ -18,8 +18,8 @@ Fields come from analytic profiles or from external field solvers, as sampled ax
 
 | Area | What works | What is missing |
 |---|---|---|
-| Round field lenses | Glaser, Schiske and user-defined analytic profiles, and B-spline-sampled ones; paraxial and non-paraxial equations to any expansion order; superposed fields; thin components inside fields; thick-lens maps | Enge-type edge models (the C⁹ taper is the only one) |
-| Multipole field lenses | Any harmonic m, normal and skew, electrostatic and magnetic, from analytic axial profiles; thin components inside them | Superposition with other fields; sampled profiles; learnable profile parameters |
+| Round field lenses | Glaser, Schiske and user-defined analytic profiles, sums over rings of charge (the output of a ring-charge boundary-element solve), and B-spline-sampled ones; paraxial and non-paraxial equations to any expansion order; superposed fields; thin components inside fields; thick-lens maps | Enge-type edge models (the C⁹ taper is the only one) |
+| Multipole field lenses | Any harmonic m, normal and skew, electrostatic and magnetic, from analytic axial profiles or sums over rings; thin components inside them | Superposition with other fields; sampled profiles; learnable profile parameters |
 | 3D field maps | Rectilinear grids, with uniform or variable steps along each axis, and a tensor-product B-spline; the potential from a sampled E by a least-squares solve (`efield_to_potential`), so the field need not vanish at the edges of the box | 2D (r, z) maps; independent validation |
 | Placement | z position, and shift and tilt of every component under every solver | General orientation (roll, pitch and yaw) |
 | Energy dependence | δ in the paraxial and non-paraxial equations; dispersion of deflectors; thin lenses with Cs and Cc | Chromatic terms in the maps of field lenses |
@@ -43,6 +43,7 @@ Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 Checked for internal consistency:
 - both solvers trace the same systems alike: thin elements exactly, field lenses to the accuracy of their maps;
 - overlapping fields trace like one field with the summed profile;
+- the closed-form derivatives of ring sums (`fields.rings`) match nested autograd to 10⁻¹¹ up to the eighth derivative, and a ring lens traces like the same sum given as an analytic profile;
 - a field crossed in pieces traces like the same field crossed whole;
 - a lens scaled in size, with its field scaled to match, scales its image and focal length;
 - the fitted chromatic defocus matches the change of focus with the beam voltage;
@@ -87,7 +88,7 @@ In order of priority:
 
 ## Known limitations
 
-- **Series convergence.** The off-axis expansion of a field converges only within the distance to the nearest complex singularity of its axial profile. For a Glaser or Schiske lens of half-width a, the poles at z = ±ia limit it to r < a at the lens center. Sampled profiles add small jumps at the knots that grow as rⁿ in the n-th term. The non-paraxial solver warns when rays go beyond the radius of a field that gives one (`Field.convergence_radius`; the Glaser and Schiske fields do), measured from the field's own axis. For other profiles nothing checks it.
+- **Series convergence.** The off-axis expansion of a field converges only within the distance to the nearest complex singularity of its axial profile. For a Glaser or Schiske lens of half-width a, the poles at z = ±ia limit it to r < a at the lens center, and for a sum over rings the ring nearest the axis does the same: r < a_i near z_i. Sampled profiles add small jumps at the knots that grow as rⁿ in the n-th term. The non-paraxial solver warns when rays go beyond the radius of a field that gives one (`Field.convergence_radius`; the Glaser and Schiske fields do), measured from the field's own axis. For other profiles nothing checks it.
 - **Order 1 is not paraxial.** The non-paraxial equations truncate the fields but not the kinematics, so at expansion order 1 they still differ from the paraxial equations. The C30 of a Glaser lens is ~4 % off at order 1, against ~10⁻⁷ from order 3 up.
 - **Edge windows.** Every profile is tapered to zero at its extent, so that a cut-off field gives no spurious rotation. A narrow taper inflates high-order coefficients: at 0.2 of the half-extent the fitted C70 of a Glaser lens is fifteen times too large. The default, 0.4, is safe for the analytic profiles; check any new profile the same way.
 - **Discontinuous fields** have to be smoothed, which leaves small differences from theories built on sharp-edged fields, such as the hexapole corrector above.
