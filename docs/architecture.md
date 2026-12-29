@@ -247,6 +247,25 @@ With adaptive steps:
 
 A velocity-Verlet step exists but is not wired into the solver, because it is second order and symplectic only for velocity-independent forces, and both the magnetic force and the electrostatic damping term (φ'/2φ) r' depend on velocity. A Boris pusher for time-domain tracing is planned ([roadmap.md](roadmap.md)). Building a solver with either raises `NotImplementedError`.
 
+### Accuracy of the off-axis field
+
+The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. After each crossing of round lenses the solver checks that series at the ray farthest from the axis:
+
+- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, 1% by default, and names the lens, r and z:
+
+  ```python
+  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # the default
+  ODESolver.nonparaxial(expansion_order=3, field_tolerance=None)  # no estimate
+  ```
+
+  - It is an error of the field, not of where the rays land.
+  - It can be too low or too high. Where the true error is 1%, at order 3, it is within about a factor of 2 for bell-shaped profiles and 3.5 for a flat top with steep edges (`test_field_error.py`).
+  - For a Glaser lens at order 3, 1% is reached at r = 0.4a at its centre, a being the half-width.
+  - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
+- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
+
+Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring and analytical axial fields do. Sampled ones don't, because the high derivatives of a spline are not reliable. The estimate needs two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
+
 ## Aberrations
 
 A basis is a list of terms of the aberration function, `chi = Re[c · norm · omega^a conj(omega)^b w^c conj(w)^d]`:
@@ -286,6 +305,6 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
 - Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
 - The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
-- A trace warns about rays beyond the radius within which the Laplace series converges only where that radius is known: for Glaser, Schiske and ring fields. Nothing checks that equal steps of `dz` resolve the field.
+- Nothing checks the off-axis expansion of sampled axial profiles and of analytical multipoles. Nothing checks that equal steps of `dz` resolve the field.
 
 [roadmap.md](roadmap.md) lists these and the rest of the open work.
