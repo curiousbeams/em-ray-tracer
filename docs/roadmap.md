@@ -66,7 +66,7 @@ In order of priority:
    Check a 3D field independently, for example a tilted current loop against Biot–Savart.
 2. **Guards.**
    - Offer an automatic check that halving `dz` changes nothing.
-   - Convergence radii for more profiles: only the Glaser and Schiske fields give theirs now.
+   - Convergence radii for more profiles: only the Glaser, Schiske and ring fields give theirs now.
 3. **Fields.**
    - Superposition for multipole and 3D fields.
    - Sampled multipole profiles, and learnable parameters for analytic ones.
@@ -88,7 +88,7 @@ In order of priority:
 
 ## Known limitations
 
-- **Series convergence.** The off-axis expansion of a field converges only within the distance to the nearest complex singularity of its axial profile. For a Glaser or Schiske lens of half-width a, the poles at z = ±ia limit it to r < a at the lens center, and for a sum over rings the ring nearest the axis does the same: r < a_i near z_i. Sampled profiles add small jumps at the knots that grow as rⁿ in the n-th term. The non-paraxial solver warns when rays go beyond the radius of a field that gives one (`Field.convergence_radius`; the Glaser and Schiske fields do), measured from the field's own axis. For other profiles nothing checks it.
+- **Series convergence.** The off-axis expansion of a field converges only within the distance to the nearest complex singularity of its axial profile. For a Glaser or Schiske lens of half-width a, the poles at z = ±ia limit it to r < a at the lens center, and for a sum over rings the ring nearest the axis does the same: r < a_i near z_i. Sampled profiles add small jumps at the knots that grow as rⁿ in the n-th term. The non-paraxial solver warns when rays go beyond the radius of a field that gives one (`Field.convergence_radius`; the Glaser, Schiske and ring fields do), measured from the field's own axis. For other profiles nothing checks it.
 - **Order 1 is not paraxial.** The non-paraxial equations truncate the fields but not the kinematics, so at expansion order 1 they still differ from the paraxial equations. The C30 of a Glaser lens is ~4 % off at order 1, against ~10⁻⁷ from order 3 up.
 - **Edge windows.** Every profile is tapered to zero at its extent, so that a cut-off field gives no spurious rotation. A narrow taper inflates high-order coefficients: at 0.2 of the half-extent the fitted C70 of a Glaser lens is fifteen times too large. The default, 0.4, is safe for the analytic profiles; check any new profile the same way.
 - **Discontinuous fields** have to be smoothed, which leaves small differences from theories built on sharp-edged fields, such as the hexapole corrector above.
