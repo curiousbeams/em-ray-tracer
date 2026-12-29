@@ -29,8 +29,8 @@ does not grow with the number of z points. A gradient with respect to z, as for 
 position, goes through the recursion, and then holds it for every z; a gradient with respect to
 the scale (the excitation) holds only the sums.
 
-``examples/use-showcase/bem_einzel_lens.py`` solves an einzel lens with ring-charge boundary
-elements and traces it with these fields.
+``fields.bem.RoundBEM`` solves round electrodes for their rings, and
+``examples/use-showcase/bem_einzel_lens.py`` traces an einzel lens with them.
 """
 
 from collections.abc import Sequence
