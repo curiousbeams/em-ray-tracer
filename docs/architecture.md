@@ -233,6 +233,8 @@ IntegratorParams.DormandPrince45(dz=1e-4)                    # equal steps
 IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-10)  # steps set by an error estimate
 ```
 
+The docstring of `IntegratorParams` says which one suits which case, compiled RK4 included.
+
 - **Equal steps** are for optimization: the steps don't depend on the strength of a field, so the result is a smooth function of it. Choose `dz` small against the shortest length over which the field changes, and check by halving it: the error should fall about 16× with RK4 and 32× with Dormand–Prince.
 - **Adaptive steps** are for reaching an accuracy without that check, or for a narrow field in a long span. Where a field filled most of the path they gained little over equal steps of the same method ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)), and the result can jump by about the tolerance when a parameter changes.
 

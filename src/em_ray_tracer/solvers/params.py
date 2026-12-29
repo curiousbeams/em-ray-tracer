@@ -21,6 +21,26 @@ class IntegratorParams:
     z-domain ray equations. The others are placeholders: they can be written down as a config,
     but building a solver with one raises ``NotImplementedError``.
 
+    Which one to use with ``ODESolver``:
+
+    - An error of a few 1e-6 m or more is fine: ``RK4()``, the default. Dormand-Prince with equal
+      steps takes about as long there or longer, and with adaptive steps mostly longer.
+    - An optimization with round lenses, or another long series of traces with the same number of
+      rays and steps: ``RK4(compile=True)``. Its gradients were the fastest in a round lens, but
+      it compiles first, for about 20 s with gradients, which pays off after some 100 of them.
+    - Smaller errors in fewer traces, or in a 3D map, whose steps do not compile:
+      ``DormandPrince45()``, with equal steps. At errors of 1e-8 and 1e-10 m its gradients took
+      less time and memory than those of RK4 without ``compile`` in every field compared.
+    - A field much narrower than its extent, or an accuracy to reach without checking ``dz``:
+      ``DormandPrince45(adaptive=True)``. For a 1 mm lens in an 80 mm field its gradients took 5
+      to 8 times less time than with equal steps, and at 1e-10 m less than compiled RK4 too. In an
+      optimization, keep ``rtol`` at 1e-6 or below: the gradient leaves out how the steps change.
+
+    With equal steps, check ``dz`` by halving it. All this was measured with non-paraxial traces
+    of 10 to 200 rays through a round lens, a narrow one and a 3D map, on one CPU thread. A GPU
+    may differ. ``integrator_efficiency.py`` and ``integrator_memory.py`` in
+    ``examples/other-examples`` measure it at the smaller errors.
+
     VelocityVerlet is second-order and symplectic only when the force does not depend on
     velocity. The magnetic force does, and so does the damping term (phi'/2phi) r' of the
     electrostatic z-domain equation, so Verlet is not recommended for either. For time-domain
@@ -30,7 +50,9 @@ class IntegratorParams:
 
     @dataclass
     class RK4:
-        """Classical fixed-step Runge-Kutta, step ``dz`` [m].
+        """Classical fixed-step Runge-Kutta, step ``dz`` [m]. Suits errors of a few 1e-6 m and
+        more and, with ``compile``, a long optimization with round lenses; ``IntegratorParams``
+        compares it with DormandPrince45.
 
         ``checkpoint`` bounds the memory of a backward pass. Without it every step keeps its
         intermediates until backward, which for 1e5 rays over a few hundred steps runs to tens
@@ -53,7 +75,9 @@ class IntegratorParams:
     @dataclass
     class DormandPrince45:
         """Dormand-Prince 5(4): fifth-order Runge-Kutta steps with an error estimate. The steps
-        are equal, or with ``adaptive`` they follow the estimate.
+        are equal, or with ``adaptive`` they follow the estimate. Suits errors below 1e-6 m: equal
+        steps for 3D maps and shorter series of traces, adaptive ones for a field much narrower
+        than its extent; ``IntegratorParams`` compares it with RK4.
 
         A step evaluates the ray equation 6 times, against 4 for RK4, but the error of a trace
         falls as dz^5 instead of dz^4 (``test_equal_steps_converge_at_fifth_order``), so a high
