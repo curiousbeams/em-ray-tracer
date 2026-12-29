@@ -178,10 +178,16 @@ def test_compile_round_trips_through_a_config():
     assert params == IntegratorParams.RK4(dz=1e-4, compile=True)
 
 
-def test_a_failed_compile_warns_once_and_steps_eagerly(monkeypatch):
+@pytest.mark.parametrize("when", ["compiling", "wrapping"])
+def test_a_failed_compile_warns_once_and_steps_eagerly(monkeypatch, when):
+    """``compiling``: the first call fails, as without a C++ compiler. ``wrapping``:
+    torch.compile itself refuses, as on a Python its dynamo does not support yet."""
     from torch._dynamo.exc import InternalTorchDynamoError
 
     def broken(fn, **kwargs):
+        if when == "wrapping":
+            raise RuntimeError("no compiler here")
+
         def call(*args):
             raise InternalTorchDynamoError("no compiler here")
 

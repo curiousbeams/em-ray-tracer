@@ -108,7 +108,10 @@ def compiled_step(key: tuple, rhs: Callable, framed: bool, tracked: bool, state:
     )
     if full not in _STEPS:
         step = _own_code(_fused(rhs, framed, tracked), len(_STEPS))
-        _STEPS[full] = torch.compile(step, fullgraph=True, dynamic=False)
+        try:
+            _STEPS[full] = torch.compile(step, fullgraph=True, dynamic=False)
+        except RuntimeError as error:  # torch.compile refuses at once, e.g. on a new Python
+            give_up(full, error)
     return _STEPS[full], full
 
 
