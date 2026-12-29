@@ -426,6 +426,16 @@ def test_only_the_half_step_grid_is_looked_up_by_z(kind):
     assert table.misses == 0
 
 
+def test_a_table_at_a_parameter_can_be_replaced():
+    """The positions may be a parameter being optimized; it must not become one of the field."""
+    exp = make(TABULATED, "magnetic")
+    names = [name for name, _ in exp.named_parameters()]
+    exp.tabulate(torch.nn.Parameter(uneven_z()))
+    assert [name for name, _ in exp.named_parameters()] == names
+    exp.tabulate(uneven_z())
+    exp.pre_calc(-0.5, 0.5, 2)
+
+
 def test_a_changed_order_drops_the_table():
     exp, z = make(TABULATED, "magnetic", order=3), uneven_z()
     exp.tabulate(z)

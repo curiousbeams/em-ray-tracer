@@ -135,6 +135,10 @@ def test_dopri45_tableau_meets_the_order_conditions():
         torch.testing.assert_close(b @ vector, torch.full_like(b[0], value), **tol)
     for vector, value in up_to_four:
         torch.testing.assert_close(b_embedded @ vector, torch.full_like(b[0], value), **tol)
+    # Any multiple of the error weights meets these conditions, so pin the published ones: their
+    # scale and sign are what a tolerance is measured against.
+    published = [5179 / 57600, 0, 7571 / 16695, 393 / 640, -92097 / 339200, 187 / 2100, 1 / 40]
+    torch.testing.assert_close(b_embedded, torch.tensor(published, dtype=torch.float64), **tol)
 
 
 def test_dopri45_last_stage_is_the_first_of_the_next_step():

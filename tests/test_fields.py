@@ -218,6 +218,17 @@ def test_only_the_half_step_grid_is_looked_up_by_z(name):
     assert table.misses == 0
 
 
+def test_a_table_at_a_parameter_can_be_replaced():
+    """The positions may be a parameter being optimized; it must not become one of the field."""
+    expansion = LaplaceExpansion(GlaserField(B0=B0, a=A))
+    names = [name for name, _ in expansion.named_parameters()]
+    z = torch.nn.Parameter(uneven_z())
+    expansion.tabulate(z)
+    assert [name for name, _ in expansion.named_parameters()] == names
+    expansion.tabulate(uneven_z())
+    expansion.pre_calc(-A, A, 2)
+
+
 def test_a_changed_order_drops_the_table():
     field, z = GlaserField(B0=B0, a=A), uneven_z()
     table = LaplaceExpansion(field, order=3)

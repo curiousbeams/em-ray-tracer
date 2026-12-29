@@ -205,7 +205,8 @@ class LaplaceExpansion(Field3D):
         """
         z = as_tensor(z, dtype=get_default_dtype())
         coef = self._coefficients(z)  # (G, K, S, 1), part of the graph
-        self.z_grid, self.coeff_grid = z, coef
+        # a view, because the module would register a Parameter as one of its own
+        self.z_grid, self.coeff_grid = z.view_as(z), coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
         self.coeff_rows = coef.unbind(0)  # (K, S, 1) per grid point, for a compiled step
