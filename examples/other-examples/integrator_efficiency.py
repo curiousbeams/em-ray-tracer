@@ -25,6 +25,9 @@ That count does not depend on the computer; where the two rows differ, the integ
 or its access to the field matters. Adaptive steps are never longer than ``dz_max``, by default
 1/50 of the field, so loose tolerances give nearly the same trace.
 
+No step here is compiled. ``RK4(compile=True)`` makes RK4 several times faster through round
+lenses, once it has compiled; 3D maps and Dormand-Prince steps are not compiled.
+
 ``integrator_memory.py`` compares the graphs that the same traces build for gradients. This script
 builds none, and makes itself fail above ``MEMORY_LIMIT`` rather than fill the computer's memory.
 
