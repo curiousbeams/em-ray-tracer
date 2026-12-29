@@ -758,14 +758,17 @@ SMALLEST_STEP = 1e-8
 
 #: The tolerances (rtol, atol) of the shortest step. It is taken even if it misses those of the
 #: user, because at a jump in the field, such as a hard edge, the error falls only as the length
-#: of the step, so that no step may be short enough. A ray that misses these as well is given up:
-#: towards a singularity a ray changes by a large part of itself in every step, however short.
-LAST_TOLERANCES = (1e-3, 1e-8)
+#: of the step, so that no step may be short enough. A ray that misses these as well is given up.
+#: Where a ray diverges or turns back its slope grows without bound, and in the last steps it
+#: changes by a large part of itself, so its error passes both. At a hard edge the error is the
+#: slope gained in the shortest step or less: some 1e-6 in float32, in a dipole of 0.1 T.
+LAST_TOLERANCES = (1e-3, 1e-3)
 
 #: How many of the shortest steps in a row may miss the tolerances of the user. A jump takes one
-#: or two, and the last bit of the way to a singularity some tens. A ray that needs more is given
-#: up as well, or the rest of the span could take 1 / SMALLEST_STEP of them.
-MAX_SHORTEST_STEPS = 100
+#: or two. The last bit of the way to a singularity takes up to some hundreds, and so does the
+#: first bit into a field that starts from zero, for a ray on the axis and ``atol = 0``. A ray
+#: that needs more is given up as well, or the span could take 1 / SMALLEST_STEP of them.
+MAX_SHORTEST_STEPS = 1000
 
 
 def _sizes(state: torch.Tensor) -> torch.Tensor:
@@ -818,7 +821,8 @@ def _find_steps(
         steps.lose(~finite)
         state = steps.stand_in(0, state)
 
-    eps = torch.finfo(state.dtype).eps
+    # a system may be coarser than the rays that cross it
+    eps = max(torch.finfo(t.dtype).eps for t in (state, steps.z0, steps.z1))
     rtol, atol = max(100 * eps, params.rtol), max(0.0, params.atol)
     # step lengths are fractions of the span from here on; a span without length is one step
     length = abs(z1 - z0)

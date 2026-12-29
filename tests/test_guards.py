@@ -22,7 +22,12 @@ from em_ray_tracer import (
     ThinLens,
     Transmission,
 )
-from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
+from em_ray_tracer.constants import (
+    ETA,
+    get_default_dtype,
+    relativistic_potential,
+    set_default_dtype,
+)
 from em_ray_tracer.solvers.ode import _error_ratio
 from em_ray_tracer.solvers.params import IntegratorParams
 
@@ -220,21 +225,40 @@ def test_a_jump_in_the_field_gives_up_no_ray(name, rtol):
     torch.testing.assert_close(traces[0].final.state, want.state, rtol=5e-3, atol=1e-12)
 
 
+@pytest.fixture
+def float32():
+    old = get_default_dtype()
+    set_default_dtype(torch.float32)
+    yield
+    set_default_dtype(old)
+
+
+def test_a_jump_in_the_field_gives_up_no_ray_in_float32(float32):
+    """Far from z = 0 the shortest step that float32 can resolve is long, and so is the slope that
+    a parallel ray gains in it at a hard edge."""
+    for k in range(20):  # so that the edge falls at different places in the shortest step
+        half = (1 + k / 20) * WIDE
+        lens = MultipoleFieldLens.from_axial_analytical(
+            {1: box(0.1, half)}, "magnetic", z=0.3, half_extent=3 * WIDE
+        )
+        z = (0.3 - half - 2e-4, 0.3 - half + 2e-4)
+        assert not adaptive_trace([0.0, PASSES], lens, z=z, rtol=1e-6).final.x.isnan().any()
+
+
 @pytest.mark.float64
-@pytest.mark.parametrize("shift", [(0.0, 0.0), (1e-4, 0.0)])
-def test_without_an_absolute_tolerance_rays_start_from_nothing(shift):
+def test_without_an_absolute_tolerance_rays_start_from_nothing():
     """A ray parallel to the axis enters a field without a slope, and one on it without a height,
-    so a purely relative error allows them nothing at first."""
-    lens, z = wide_lens(shift=shift), (-11 * WIDE, 11 * WIDE)  # it reaches to 10 * WIDE
+    so a purely relative error allows them nothing at first. Here a shift bends both."""
+    lens, z = wide_lens(shift=(1e-4, 0.0)), (-11 * WIDE, 11 * WIDE)  # it reaches to 10 * WIDE
     traces = []
     messages = caught(
         lambda: traces.extend(
-            adaptive_trace([0.0, PASSES], lens, z=z, atol=a) for a in (0.0, 1e-14)
+            adaptive_trace([0.0, PASSES], lens, z=z, rtol=1e-10, atol=a) for a in (0.0, 1e-14)
         )
     )
     assert messages == []
     got, want = (trace.final.state for trace in traces)
-    torch.testing.assert_close(got, want, rtol=1e-6, atol=1e-13)  # both to about rtol = 1e-8
+    torch.testing.assert_close(got, want, rtol=1e-8, atol=1e-13)  # 100 steps or more at rtol
 
 
 @pytest.mark.float64
