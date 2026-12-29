@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "em-ray-tracer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Differentiable (torch) electron ray tracing: transfer matrices, field solvers, and aberration fitting."
 keywords = ["EM", "TEM", "STEM", "SEM", "electron optics", "ray tracing", "aberrations"]
 readme = "README.md"
