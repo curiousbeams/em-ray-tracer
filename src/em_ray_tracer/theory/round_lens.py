@@ -1,12 +1,16 @@
-"""Third-order aberrations of a round magnetic lens, and closed forms for the Glaser field.
+"""Third-order and chromatic aberrations of round lenses, and closed forms for the Glaser field.
 
-A field here is a function ``field(n, z)`` that returns the n-th z-derivative of the axial flux
-density, B^(n)(z) [T/m^n], at z [m], and zero where there is no field. ``GlaserProfile`` is one.
-To check a lens of the package, wrap the tapered profile it traces::
+A magnetic field here is a function ``field(n, z)`` that returns the n-th z-derivative of the
+axial flux density, B^(n)(z) [T/m^n], at z [m], and zero where there is no field.
+``GlaserProfile`` is one. An electrostatic field is a function ``potential(n, z)`` that returns
+the n-th z-derivative of the lens's axial potential [V/m^n], zero far from the lens, so that an
+electron of the beam ``voltage`` has the kinetic potential voltage + potential(0, z), as in the
+package. ``SchiskeProfile`` is one. To check a lens of the package, wrap the tapered profile it
+traces::
 
     def field(n, z):
         with torch.no_grad():
-            return float(lens.axial_derivative(n, z)["magnetic"])
+            return lens.axial_derivative(n, torch.as_tensor(z))["magnetic"].numpy()
 
 Lengths are in metres, B in tesla and voltages in volts. The object point is on the axis at
 ``z_obj`` (off it for the eikonal), and its rays leave with slope alpha.
@@ -31,6 +35,50 @@ displacement at the Gaussian image plane, delta = M Cs alpha^3 with the object-s
 
 where g is the paraxial ray with g(z_obj) = 0, g'(z_obj) = 1, and M the magnification. The
 image-side coefficient (angles measured on the image side) is M^4 Cs.
+
+Electrostatic and mixed lenses, and chromatic aberration
+--------------------------------------------------------
+With an electrostatic field the potential varies along the ray. For meridional rays from an
+axial point, in the frame rotating with the Larmor angle, the same elimination of the angular
+motion gives the reduced Lagrangian (over sqrt(2 m e))
+
+    L = sqrt(1 + r'^2) * sqrt(F),   F = phi_hat(r, z) - eta^2 A^2 = F0 + F2 r^2 + F4 r^4 + ...
+
+with phi the kinetic potential on the axis, phi_hat = phi (1 + eps phi), eps = e / 2 m c^2,
+gamma = 1 + 2 eps phi, and
+
+    F0 = phi_hat,   F2 = -(gamma phi'' + eta^2 B^2) / 4,
+    F4 = gamma phi'''' / 64 + eps phi''^2 / 16 + eta^2 B B'' / 16.
+
+Order 2 is the paraxial equation phi_hat r'' + (gamma phi' / 2) r' + ((gamma phi'' + eta^2 B^2)
+/ 4) r = 0. Order 4 is
+
+    L4 = sqrt(phi_hat) [-r'^4/8 + F2 r^2 r'^2 / (4 phi_hat)
+                        + (F4 / (2 phi_hat) - F2^2 / (8 phi_hat^2)) r^4].
+
+The Wronskian of two paraxial rays is now sqrt(phi_hat) times the plain one, so the argument
+above gives delta = M Cs alpha^3 with
+
+    Cs = -4 / sqrt(phi_hat_o) * integral of L4(g, g') dz,
+
+which for a magnetic lens is the integral above. A change D of the kinetic potential everywhere,
+which is a change of the electron's energy, adds D dL2/dphi to the paraxial Lagrangian, and the
+same argument gives the chromatic deviation at the image, delta = -M Cc alpha d, with
+d = gamma_o D / phi_hat_o the relative change of phi_hat at the object and
+
+    Cc = 2 sqrt(phi_hat_o) / gamma_o * integral of dL2/dphi (g, g') dz,
+    dL2/dphi = gamma r'^2 / (4 sqrt(phi_hat))
+               + (r^2 / 2) [gamma (gamma phi'' + eta^2 B^2) / (8 phi_hat^(3/2))
+                            - eps phi'' / (2 sqrt(phi_hat))].
+
+For a magnetic lens this is Cc = eta^2 / (4 phi_hat) * integral of B^2 g^2 dz. The package's
+energy deviation is relative to the kinetic energy of the beam voltage V, delta_E = D / V, so
+d = kappa delta_E with kappa = gamma_o V / phi_hat_o (``kappa`` in the results), which differs
+from gamma_o phi_o / phi_hat_o when the object sits inside an electrostatic field. Neither
+integral is integrated by parts, so the object and the image may lie inside the field.
+Image-side values refer the slope to the image side, alpha_i = alpha sqrt(phi_hat_o / phi_hat_i)
+/ M, so Cs_i = M^4 (phi_hat_i / phi_hat_o)^(3/2) Cs and Cc_i = M^2 (phi_hat_i / phi_hat_o)^(1/2)
+Cc, for the same d.
 
 Off-axis object points
 ----------------------
@@ -65,24 +113,36 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from em_ray_tracer.constants import ETA, relativistic_potential
+from em_ray_tracer.constants import ETA, REST_ENERGY_EV, relativistic_potential
 
 FieldProfile = Callable[[int, float], float]
 """``field(n, z)``: the n-th z-derivative of the axial flux density at z [T/m^n]."""
+
+PotentialProfile = Callable[[int, float], float]
+"""``potential(n, z)``: the n-th z-derivative of the lens's axial potential at z [V/m^n], zero
+far from the lens; the kinetic potential is the beam voltage plus potential(0, z)."""
+
+EPS = 1 / (2 * REST_ENERGY_EV)
+"""e / 2 m c^2 [1/V]: phi_hat = phi (1 + EPS phi)."""
 
 EIKONAL_TERMS = ("bb", "bc", "bd", "cc", "ab", "cd", "ac", "ad", "dd")
 """The monomials of S4 in (a, b, c, d), as ``round_lens_eikonal`` returns them. a^2 is left out:
 it does not depend on omega."""
 
 
-def _solve_ivp():
+def _integrate():
+    """scipy.integrate, which the integrals need."""
     try:
-        from scipy.integrate import solve_ivp
+        from scipy import integrate
     except ImportError as error:
         raise ImportError(
             'em_ray_tracer.theory integrates with scipy: pip install "em-ray-tracer[theory]"'
         ) from error
-    return solve_ivp
+    return integrate
+
+
+def _solve_ivp():
+    return _integrate().solve_ivp
 
 
 @dataclass(frozen=True)
@@ -138,31 +198,128 @@ def glaser_larmor_angle(
     return ETA / (2 * math.sqrt(relativistic_potential(voltage))) * integral
 
 
-def cs_integral(
-    field: FieldProfile, voltage: float, z_obj: float, z_max: float, *, rtol: float = 1e-12
-) -> dict:
-    """Spherical aberration of a round magnetic lens from the aberration integral, for a point
-    object on the axis at ``z_obj`` and its first Gaussian image before ``z_max``.
+@dataclass(frozen=True)
+class SchiskeProfile:
+    """Schiske's model of an einzel lens, phi(z) = -k^2 voltage / (1 + ((z - zc) / a)^2) [V]: the
+    lens's axial potential, which lowers the kinetic potential of a beam of ``voltage`` to
+    voltage (1 - k^2) at the centre, zero outside [``z_start``, ``z_end``]. Call it as
+    ``profile(n, z)`` for phi^(n)(z), like ``SchiskeField`` of the package."""
 
-    Returns ``{"Cs_object", "Cs_image", "M", "z_img"}``: the object-side Cs [m]
-    (delta = M Cs alpha^3), the image-side M^4 Cs [m], the magnification and the image plane.
+    k: float
+    a: float
+    voltage: float
+    zc: float = 0.0
+    z_start: float = -math.inf
+    z_end: float = math.inf
+
+    def __call__(self, n: int, z) -> np.ndarray:
+        bell = GlaserProfile(1.0, self.a, self.zc, self.z_start, self.z_end)
+        return -(self.k**2) * self.voltage * bell(n, z)
+
+
+def _evaluate(profile, n: int, z: np.ndarray) -> np.ndarray:
+    """profile(n, z) at every z: one call if it takes arrays, else one call per point."""
+    if profile is None:
+        return np.zeros_like(z)
+    try:
+        values = np.asarray(profile(n, z), dtype=float)
+        if values.shape == z.shape:
+            return values
+    except (TypeError, ValueError):
+        pass
+    return np.array([float(profile(n, float(zi))) for zi in z.ravel()]).reshape(z.shape)
+
+
+def _axial(z, voltage, field, potential) -> dict:
+    """The kinetic potential and the derivatives the integrals need, at z (a float or an array)."""
+    z = np.asarray(z, dtype=float)
+    return {
+        "phi": voltage + _evaluate(potential, 0, z),
+        "phi1": _evaluate(potential, 1, z),
+        "phi2": _evaluate(potential, 2, z),
+        "phi4": _evaluate(potential, 4, z),
+        "B": _evaluate(field, 0, z),
+        "B2": _evaluate(field, 2, z),
+    }
+
+
+def _integrands(axial: dict, g, gp, g2=None, gp2=None):
+    """The integrands of Cs and Cc along the axial ray (module docstring): -4 L4 and dL2/dphi.
+    ``g2`` and ``gp2`` (g^2 and g'^2) default to the squares of g and g'."""
+    phi = axial["phi"]
+    phi_hat = phi * (1 + EPS * phi)
+    gamma = 1 + 2 * EPS * phi
+    root = np.sqrt(phi_hat)
+    eta2b2 = ETA**2 * axial["B"] ** 2
+    f2 = -(gamma * axial["phi2"] + eta2b2) / 4
+    f4 = (
+        gamma * axial["phi4"] / 64
+        + EPS * axial["phi2"] ** 2 / 16
+        + ETA**2 * axial["B"] * axial["B2"] / 16
+    )
+    g2 = g * g if g2 is None else g2
+    gp2 = gp * gp if gp2 is None else gp2
+    cs = root * (
+        gp2**2 / 2
+        - f2 / phi_hat * g2 * gp2
+        - (2 * f4 / phi_hat - f2**2 / (2 * phi_hat**2)) * g2**2
+    )
+    cc = gamma * gp2 / (4 * root) + g2 / 2 * (
+        gamma * (gamma * axial["phi2"] + eta2b2) / (8 * phi_hat * root)
+        - EPS * axial["phi2"] / (2 * root)
+    )
+    return cs, cc
+
+
+def _coefficients(cs_integral, cc_integral, voltage, phi_o, phi_i, magnification, z_img) -> dict:
+    hat_o, hat_i = relativistic_potential(phi_o), relativistic_potential(phi_i)
+    gamma_o = 1 + 2 * EPS * phi_o
+    cs = cs_integral / math.sqrt(hat_o)
+    cc = 2 * math.sqrt(hat_o) / gamma_o * cc_integral
+    ratio = hat_i / hat_o
+    return {
+        "Cs_object": float(cs),
+        "Cs_image": float(magnification**4 * ratio**1.5 * cs),
+        "Cc_object": float(cc),
+        "Cc_image": float(magnification**2 * math.sqrt(ratio) * cc),
+        "kappa": float(gamma_o * voltage / hat_o),
+        "M": float(magnification),
+        "z_img": float(z_img),
+    }
+
+
+def round_lens_integrals(
+    voltage: float,
+    z_obj: float,
+    z_max: float,
+    *,
+    field: FieldProfile | None = None,
+    potential: PotentialProfile | None = None,
+    rtol: float = 1e-12,
+) -> dict:
+    """Cs and Cc of a round lens, magnetic (``field``), electrostatic (``potential``) or both,
+    from the aberration integrals of the module docstring, relativistic, for a point object on
+    the axis at ``z_obj`` and its first Gaussian image before ``z_max``. The paraxial rays are
+    integrated here, with scipy, independently of the tracer.
+
+    Returns ``{"Cs_object", "Cs_image", "Cc_object", "Cc_image", "kappa", "M", "z_img"}``: at
+    the image, delta = M Cs alpha^3 - M Cc alpha d, with alpha the object-side slope and d the
+    relative change of phi_hat at the object; ``kappa`` turns the package's energy deviation, which
+    is relative to the beam ``voltage``, into d = kappa delta_E. Image-side values refer to the
+    image-side slope, and M is the magnification in the Larmor frame.
     """
-    q = ETA**2 / relativistic_potential(voltage)
+    if field is None and potential is None:
+        raise ValueError("give the magnetic field, the electrostatic potential, or both")
 
     def rhs(z, y):
-        g, gp, c, cp, _ = y
-        B, B2 = float(field(0, z)), float(field(2, z))
-        qb2 = q * B * B
-        return [
-            gp,
-            -0.25 * qb2 * g,
-            cp,
-            -0.25 * qb2 * c,
-            0.5 * gp**4
-            + 0.25 * qb2 * g**2 * gp**2
-            - 0.125 * q * B * B2 * g**4
-            + (q * q / 32.0) * B**4 * g**4,
-        ]
+        g, gp, c, cp = y[:4]
+        axial = _axial(z, voltage, field, potential)
+        phi = float(axial["phi"])
+        phi_hat, gamma = relativistic_potential(phi), 1 + 2 * EPS * phi
+        damping = gamma * float(axial["phi1"]) / (2 * phi_hat)
+        k = (gamma * float(axial["phi2"]) + ETA**2 * float(axial["B"]) ** 2) / (4 * phi_hat)
+        cs, cc = _integrands(axial, g, gp)
+        return [gp, -damping * gp - k * g, cp, -damping * cp - k * c, float(cs), float(cc)]
 
     def image(z, y):  # the axial ray crosses the axis; it starts on it
         return y[0] if z > z_obj else 1.0
@@ -173,7 +330,7 @@ def cs_integral(
     sol = _solve_ivp()(
         rhs,
         (z_obj, z_max),
-        [0.0, 1.0, 1.0, 0.0, 0.0],
+        [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
         method="DOP853",
         rtol=rtol,
         atol=1e-20,
@@ -181,13 +338,126 @@ def cs_integral(
     )
     if not sol.t_events[0].size:
         raise ValueError("no real image before z_max: the axial ray never crosses the axis")
-    _, _, magnification, _, cs = sol.y_events[0][0]
-    return {
-        "Cs_object": float(cs),
-        "Cs_image": float(magnification**4 * cs),
-        "M": float(magnification),
-        "z_img": float(sol.t_events[0][0]),
+    z_img = float(sol.t_events[0][0])
+    _, _, magnification, _, cs, cc = sol.y_events[0][0]
+    phi_o = float(_axial(z_obj, voltage, field, potential)["phi"])
+    phi_i = float(_axial(z_img, voltage, field, potential)["phi"])
+    return _coefficients(cs, cc, voltage, phi_o, phi_i, magnification, z_img)
+
+
+def _crossing(z, g, gp) -> tuple[float, float]:
+    """Where the cubic through (g, g') at z[0] and z[1] is zero, and its slope there."""
+    h = z[1] - z[0]
+
+    def cubic(t):  # Hermite basis on t in [0, 1]
+        t2, t3 = t * t, t * t * t
+        value = (2 * t3 - 3 * t2 + 1) * g[0] + (t3 - 2 * t2 + t) * h * gp[0]
+        value += (-2 * t3 + 3 * t2) * g[1] + (t3 - t2) * h * gp[1]
+        slope = (6 * t2 - 6 * t) * g[0] + (3 * t2 - 4 * t + 1) * h * gp[0]
+        slope += (-6 * t2 + 6 * t) * g[1] + (3 * t2 - 2 * t) * h * gp[1]
+        return value, slope / h
+
+    t = g[0] / (g[0] - g[1])  # the straight line's zero, then Newton on the cubic
+    for _ in range(20):
+        value, slope = cubic(t)
+        t = min(max(t - value / (slope * h), 0.0), 1.0)
+    return z[0] + t * h, cubic(t)[1]
+
+
+def aberration_integrals(
+    z,
+    ray,
+    slope,
+    voltage: float,
+    *,
+    field: FieldProfile | None = None,
+    potential: PotentialProfile | None = None,
+) -> dict:
+    """Cs and Cc from the aberration integrals along an axial fundamental ray that you traced,
+    for instance with the package's paraxial solver (``trace(record=True)``).
+
+    ``z``, ``ray`` and ``slope`` sample the ray from the axial object point, where ``ray`` is 0,
+    to its Gaussian image or beyond, increasing in z; repeated z are dropped. The integrals stop
+    at the first crossing of the axis, found between samples on the cubic through the ray and its
+    slope. The ray is either real, in the frame rotating with the Larmor angle, or complex,
+    x + iy and x' + iy' in the laboratory, which this turns into the rotating frame. Its starting
+    slope sets the scale. The integrals are evaluated with Simpson's rule on the samples, so
+    their accuracy is that of the sampling. Returns the same as :func:`round_lens_integrals`.
+    """
+    integrate = _integrate()
+
+    if field is None and potential is None:
+        raise ValueError("give the magnetic field, the electrostatic potential, or both")
+    z = np.asarray(z, dtype=float)
+    ray, slope = np.asarray(ray), np.asarray(slope)
+    if np.any(np.diff(z) < 0):
+        raise ValueError("z must increase along the ray")
+    keep = np.concatenate([[True], np.diff(z) > 0])
+    z, ray, slope = z[keep], ray[keep], slope[keep]
+    axial = _axial(z, voltage, field, potential)
+
+    if np.iscomplexobj(ray) or np.iscomplexobj(slope):
+        # the Larmor frame: u = w exp(-i theta), theta' = eta B / (2 sqrt(phi_hat)), so
+        # u' = (w' - i theta' w) exp(-i theta); a meridional ray keeps one direction there
+        turn = ETA * axial["B"] / (2 * np.sqrt(relativistic_potential(axial["phi"])))
+        theta = integrate.cumulative_simpson(turn, x=z, initial=0.0)
+        u = ray * np.exp(-1j * theta)
+        up = (slope - 1j * turn * ray) * np.exp(-1j * theta)
+    else:
+        u, up = ray.astype(complex), slope.astype(complex)
+    start = abs(up[0])
+    if start == 0:
+        raise ValueError("the ray must leave the object with a nonzero slope")
+    if abs(u[0]) > 1e-9 * np.abs(u).max():
+        raise ValueError(f"the ray must start on the axis; it starts {abs(u[0]):.2e} m off it")
+    direction = np.conj(up[0]) / start
+    g, gp = (u * direction).real / start, (up * direction).real / start  # signed, unit slope
+
+    leaving = np.nonzero(g > 1e-3 * g.max())[0]
+    after = leaving[0] if leaving.size else len(g)
+    crossings = np.nonzero((g[after:-1] > 0) & (g[after + 1 :] <= 0))[0]
+    if not crossings.size:
+        raise ValueError("the ray does not cross the axis again: it does not reach an image")
+    i = after + crossings[0]
+    z_img, gp_img = _crossing(z[i : i + 2], g[i : i + 2], gp[i : i + 2])
+    z = np.append(z[: i + 1], z_img)
+    g2 = np.append(np.abs(u[: i + 1] / start) ** 2, 0.0)
+    gp2 = np.append(np.abs(up[: i + 1] / start) ** 2, gp_img**2)
+    axial = {
+        key: np.append(value[: i + 1], _axial(z_img, voltage, field, potential)[key])
+        for key, value in axial.items()
     }
+
+    cs, cc = _integrands(axial, None, None, g2=g2, gp2=gp2)
+    hat_o, hat_i = (
+        relativistic_potential(axial["phi"][0]),
+        relativistic_potential(axial["phi"][-1]),
+    )
+    magnification = math.sqrt(hat_o / hat_i) / gp_img  # the Wronskian, with g' = 1 at the object
+    phi_o, phi_i = axial["phi"][0], axial["phi"][-1]
+    return _coefficients(
+        integrate.simpson(cs, x=z),
+        integrate.simpson(cc, x=z),
+        voltage,
+        phi_o,
+        phi_i,
+        magnification,
+        z_img,
+    )
+
+
+def cs_integral(
+    field: FieldProfile, voltage: float, z_obj: float, z_max: float, *, rtol: float = 1e-12
+) -> dict:
+    """Spherical aberration of a round magnetic lens from the aberration integral, for a point
+    object on the axis at ``z_obj`` and its first Gaussian image before ``z_max``.
+
+    Returns ``{"Cs_object", "Cs_image", "M", "z_img"}``: the object-side Cs [m]
+    (delta = M Cs alpha^3), the image-side M^4 Cs [m], the magnification and the image plane.
+    :func:`round_lens_integrals` gives Cc too, and takes electrostatic lenses.
+    """
+    out = round_lens_integrals(voltage, z_obj, z_max, field=field, rtol=rtol)
+    return {key: out[key] for key in ("Cs_object", "Cs_image", "M", "z_img")}
 
 
 def _series_field(field: FieldProfile, x: float, y: float, z: float, nmax: int):

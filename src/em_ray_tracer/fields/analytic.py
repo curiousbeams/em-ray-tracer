@@ -96,6 +96,11 @@ class GlaserField(AxialField):
         """The n-th derivative of B(z): B0 a^2 f^(n)(z)."""
         return {"magnetic": self.B0 * self.a**2 * pole_derivative(n, z, self.a)}
 
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """|z - ia|: the poles of 1 / (a^2 + z^2) are at z = +-ia."""
+        a = self.a.detach()
+        return torch.hypot(torch.as_tensor(z, dtype=a.dtype, device=a.device), a)
+
 
 class SchiskeField(AxialField):
     """Schiske's model of an einzel lens, phi(z) = phi0 (1 - k^2 / (1 + (z/a)^2)).
@@ -138,6 +143,11 @@ class SchiskeField(AxialField):
         dip = -(self.k**2) * self.a**2 * pole_derivative(n, z, self.a)
         return {"electrostatic": self.voltage * dip}
 
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """|z - ia|: the poles of 1 / (a^2 + z^2) are at z = +-ia."""
+        a = self.a.detach()
+        return torch.hypot(torch.as_tensor(z, dtype=a.dtype, device=a.device), a)
+
 
 # endregion --- standard ---
 # region --- arbitrary ---
@@ -167,6 +177,10 @@ class AxialAnalytical(AxialField):
     A config refers to ``axial`` (and a callable ``half_extent``) by name, ``"module:function"``,
     so only functions defined at the top level of a module can be saved. Loading the config
     imports that module: load only configs you trust.
+
+    The derivatives nest autograd, which holds every intermediate of the profile at every z of a
+    trace at once. For a profile that sums many terms, such as the axial potential of a
+    ring-charge boundary-element solution, use ``fields.rings``, whose derivatives are closed-form.
     """
 
     def __init__(

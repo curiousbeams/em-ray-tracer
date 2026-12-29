@@ -10,3 +10,8 @@ from em_ray_tracer.fields.sampled import (
     FieldMap3D as FieldMap3D,
     SampledAxialField as SampledAxialField,
 )
+from em_ray_tracer.fields.rings import (
+    Rings as Rings,
+    RingAxialField as RingAxialField,
+    RingMultipoleField as RingMultipoleField,
+)

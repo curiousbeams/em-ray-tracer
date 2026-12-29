@@ -33,6 +33,17 @@ class Element:
     component: ComponentBase
 
 
+def _smallest(radii) -> torch.Tensor | None:
+    """The elementwise minimum of the radii that are known (not None), or None."""
+    known = [r for r in radii if r is not None]
+    if not known:
+        return None
+    out = known[0]
+    for r in known[1:]:
+        out = torch.minimum(out, r)
+    return out
+
+
 @dataclass(frozen=True, eq=False)
 class FieldSpan:
     """``z0`` to ``z1``, crossed by integrating the superposition of ``components``.
@@ -71,6 +82,12 @@ class FieldSpan:
 
     # the AxialField interface, in lab z, so a LaplaceExpansion can expand the summed profiles
     derivative = axial_derivative
+
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
+        """The smallest known convergence radius of the components' expansions at the lab
+        position ``z`` (``Field.convergence_radius``): if one series diverges, so does the sum.
+        None if no component knows its own."""
+        return _smallest(c.convergence_radius(z) for c in self.components)
 
     @cached_property
     def kinds(self) -> tuple[str, ...]:
@@ -124,6 +141,10 @@ class FieldPiece:
     @property
     def is_field(self) -> str:
         return self.component.is_field
+
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
+        """The component's ``convergence_radius`` at the lab position ``z``, or None."""
+        return _smallest([self.component.convergence_radius(z)])
 
     @property
     def whole(self) -> ComponentBase | None:

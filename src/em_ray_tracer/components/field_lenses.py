@@ -114,6 +114,12 @@ class FieldComponent(ComponentBase):
         t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
         return core, inside, t, slope
 
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
+        """``Field.convergence_radius`` at the absolute ``z``, for the profile without its end
+        window (whose joins would formally give zero where it begins). None if not known."""
+        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z.detach()
+        return self.field.convergence_radius(zeta)
+
     def config(self) -> dict[str, Any]:
         """As for every component, with the field's own config (``Field.config``) under
         ``"field"``, and the ends relative to ``z`` if ``z_start`` or ``z_end`` was set."""

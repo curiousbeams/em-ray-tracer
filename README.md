@@ -1,6 +1,6 @@
 # EM Ray Tracer
 
-Differentiable electron ray tracing in torch. It supports various electron-optical systems using thin components, round field lenses, multipole field lenses and complete 3D FEM fields. Standard components such as Glaser and Schiske round lenses are included, custom components can be made by providing a sampled data set or an analytical function.
+Differentiable electron ray tracing in torch. It supports various electron-optical systems using thin components, round field lenses, multipole field lenses and complete 3D FEM fields. Standard components such as Glaser and Schiske round lenses are included, custom components can be made by providing a sampled data set, an analytical function, or the rings of charge of a boundary-element solution (`examples/use-showcase/bem_einzel_lens.py`).
 
 Electrons are traced using fixed-step 4th order Runge-Kutta, the equations of motions are either paraxial or non-paraxial with a specified order for the axial field expansion.
 Aberration coefficients on an arbitrary basis are fitted from the traced rays, with their standard errors and, for rays with an energy spread, chromatic terms; the plane ideal for imaging can be found using a least RMS search on the found trajectory, and spot sizes are measured as RMS or FW50.
@@ -60,6 +60,7 @@ tracer.optimize(ImagePlane(target=1.2), num_iters=10)
 - [docs/architecture.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/architecture.md): how the package is built, and the conventions used throughout.
 - [docs/roadmap.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/roadmap.md): what works, how it has been validated, and what is planned.
 - [docs/comparison-temgym-advanced.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/comparison-temgym-advanced.md): the same rays traced with em-ray-tracer and TEMGYM Advanced, their convergence, and the time each takes.
+- [docs/aberration-names.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/aberration-names.md): the fitted aberrations in the notations of wave-optics codes, corrector work, and aberration codes.
 - [docs/contributing.md](https://github.com/curiousbeams/em-ray-tracer/blob/main/docs/contributing.md): setup, tests, and how to add components, fields, solvers and objectives.
 
 ## License

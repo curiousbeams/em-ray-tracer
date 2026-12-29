@@ -49,7 +49,7 @@ To learn the code, read it in the order the modules depend on each other: `rays.
 ## Tests
 
 Every physics result is tested against something independent of the code path that produced it:
-- a closed form or an aberration integral from `em_ray_tracer.theory` (`test_closed_forms.py`, `test_C30_matches_theory.py`, `test_field_aberrations.py`; `test_theory.py` checks the references themselves);
+- a closed form or an aberration integral from `em_ray_tracer.theory` (`test_closed_forms.py`, `test_C30_matches_theory.py`, `test_field_aberrations.py`, `test_aberration_integrals.py`; `test_theory.py` checks the references themselves);
 - another solver (`test_overlap.py` traces the same systems with `ODESolver` and `TransferMatrixSolver`);
 - another tracer (`tests/temgym_advanced/` compares rays with those of TEMGYM Advanced, stored next to the scripts that made them; see [comparison-temgym-advanced.md](comparison-temgym-advanced.md));
 - a symmetry (a scaled lens, a rotated multipole, a shifted lens against shifted rays).
