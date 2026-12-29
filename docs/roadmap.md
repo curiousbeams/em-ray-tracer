@@ -26,7 +26,7 @@ Fields come from analytic profiles, from a boundary-element solver for round ele
 | Aberration fitting | Axial and full bases to any order; the third-order round-lens (Seidel) basis; complex coefficients for anisotropic terms; chromatic terms; standard errors and significance; image-rotation removal; image-side rescaling; polar output; the names in other conventions ([aberration-names.md](aberration-names.md)) | The round-lens basis above third order; object-side referral by the complex magnification |
 | Spots and current | Weighted rays, RMS and FW50 spot sizes, soft-edged apertures, transmitted current | |
 | Optimization | Exact gradients; LBFGS, Adam, AdamW and SGD with schedulers; objectives for ray targets, spot size, transmission, image plane, magnification, focal length and aberration coefficients | |
-| Integration | Fixed-step RK4 with precomputed field tables and gradient checkpointing; steps compiled with `torch.compile` (`RK4(compile=True)`) for round, multipole and paraxial fields | Adaptive steps; time-domain tracing; compiled steps through 3D maps; CUDA graphs |
+| Integration | RK4 with equal steps, and Dormand–Prince 5(4) with equal steps or adaptive ones (relative and absolute tolerances); tabulated fields and gradient checkpointing; RK4 steps compiled with `torch.compile` (`RK4(compile=True)`) for round, multipole and paraxial fields | Time-domain tracing; compiled Dormand–Prince steps; compiled steps through 3D maps; CUDA graphs |
 | Maps | 6×6 first-order maps for thin elements and field segments | Composition of higher-order maps |
 
 ## Validation
@@ -80,9 +80,7 @@ In order of priority:
    - A conversion between slopes and angles.
    - A multipole decomposition of a sampled field.
 5. **Maps.** Exact higher-order maps from nested forward-mode derivatives of one traced reference ray, instead of finite-amplitude principal rays, and their truncated composition. The transfer-matrix solver then carries aberrations too.
-6. **Integrators.**
-   - Adaptive Dormand–Prince 5(4) with relative and absolute tolerances. Its variable steps have to be reconciled with a fixed-shape autograd graph.
-   - A time-domain Lorentz solver (Boris pusher) for mirrors, guns, and particles that start at rest.
+6. **Integrators.** A time-domain Lorentz solver (Boris pusher) for mirrors, guns, and particles that start at rest.
 7. **Design tools.**
    - Tolerancing as one Jacobian of the aberrations with respect to every misalignment, from one backward pass.
    - Fitting excitations and misalignments to measured aberrations.
@@ -99,7 +97,7 @@ In order of priority:
 - **Linearized maps.** The maps of field segments are linearizations of a trace of principal rays at a finite height (`r_interest`). Maps of adjacent pieces of a field therefore compose to the map of the whole only up to terms in `r_interest`²; a smaller `r_interest` makes them agree more closely.
 - **Tilt.** Field lenses are tilted in a small-angle frame that neglects a term of order tilt × ray height. For a round lens tilted by 11 mrad it misplaces the rays by up to 0.26 µm, 0.05 % of what the tilt does ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
 - **Ends at different potentials.** Every profile is tapered to zero at the ends of its field, and between fields the beam keeps the voltage it started with. A lens whose two ends are at different potentials, an immersion lens or an accelerating stage, cannot be traced as one field. Trace to a plane where the potential is constant again, still inside the untapered core of the field, and start new rays there at the new voltage.
-- **Fixed steps.** `dz` must be small against the shortest length over which the field changes, and checking it is up to the user.
+- **Step sizes.** With equal steps, `dz` must be small against the shortest length over which the field changes, and checking it is up to the user. The tolerances of adaptive steps bound the error of each step, not that of the whole trace, and the result can jump by about the tolerance when a parameter changes.
 - **Optimizer step size.** LBFGS's first step is about `lr` long in each parameter's own units, so the default `lr = 1` suits parameters of order one, such as lens powers in 1/m. A parameter of micrometres needs an `lr` of about a tenth of its size. A step that makes the loss or a parameter non-finite is undone, with an error that suggests an `lr`.
 - **z only.** Electrons that turn back cannot be traced.
 
@@ -115,7 +113,7 @@ When comparing results with another tracer, check these conventions first, so th
 | Coefficient reference | image-plane deviations against object-side slopes and positions; a drift dz past focus is C10 = dz | Division by the magnification, and prefactors (C1 and C3 are often quoted with factors of 2 and 4) |
 | Beam rotation | removed before the fit (direct, Larmor or given), with the inversion of a real image settled from the slopes | A frame that rotates with the beam |
 | Overlapping fields | summed for round fields only | Summed for every element |
-| Accuracy control | fixed-step RK4 with `dz` | Adaptive steps with a target accuracy |
+| Accuracy control | equal steps `dz` (RK4, the default, or Dormand–Prince), or adaptive steps with `rtol` relative to each ray's own height and slope | What a tolerance is relative to, and whether it bounds each step or the whole trace |
 
 **Angles and slopes** differ at third order, and not in a rotationally symmetric way. With ω = x′ + iy′ the slope, the angles taken per component are
 

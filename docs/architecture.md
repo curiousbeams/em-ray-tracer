@@ -219,9 +219,31 @@ A component implements `local_transfer_map(order, voltage)`, its map in its own 
 
 So a system of thin elements traces identically under both solvers, and so do field lenses, to the accuracy of the maps (both tested). Multipole and 3D fields need the non-paraxial equations: the paraxial `ODESolver` refuses them.
 
-The maps of field segments are traced internally with RK4, and two choices make them independent of the lens size:
-- the step is the default `dz` or less, so that at least `MAP_MIN_STEPS` (1000) steps cross the shortest field (`map_integrator`). `OpticalSystem.gaussian_image` uses the same step;
+The maps of field segments are traced internally with RK4, whichever integrator the solver has, and two choices make them independent of the lens size:
+- the step is the default `dz` or less, so that at least `MAP_MIN_STEPS` (1000) steps cross the shortest field (`map_integrator`). `OpticalSystem.gaussian_image` uses the same integrator and step;
 - non-paraxial maps are the linear part of a trace of principal rays of height and slope `r_interest`. Its default is 1 µm, smaller in proportion for fields shorter than 1 cm (`default_r_interest`), so that the rays sample the same fraction of a small lens's bore as of a large one. The linearization error goes as `r_interest`²; pass a smaller value for maps that must compose exactly.
+
+### Integrators
+
+`ODESolver` integrates with RK4 unless told otherwise. The fifth-order Dormand–Prince method takes equal steps, as RK4 does, or adaptive ones:
+
+```python
+IntegratorParams.RK4(dz=1e-4)                                # the default
+IntegratorParams.DormandPrince45(dz=1e-4)                    # equal steps
+IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-10)  # steps set by an error estimate
+```
+
+- **Equal steps** are for optimization: the steps don't depend on the strength of a field, so the result is a smooth function of it. Choose `dz` small against the shortest length over which the field changes, and check by halving it: the error should fall about 16× with RK4 and 32× with Dormand–Prince.
+- **Adaptive steps** are for reaching an accuracy without that check, or for a narrow field in a long span. Where a field filled most of the path they gained little over equal steps of the same method ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)), and the result can jump by about the tolerance when a parameter changes.
+
+With adaptive steps:
+- **Tolerances.** `rtol` is relative to each ray's own largest distance from the axis so far in the field segment, for its position, and to its own largest slope, for its slope. `atol` is added to both, in m and as a slope. They bound the error of one step, not the error at the end; lower `rtol` to see what is left. An `rtol` below 100 times the machine epsilon is raised to that (1.2e-5 in float32).
+- **Step limits.** `dz` is only the first step tried in each field segment. `dz_max` is the longest one allowed, by default 1/50 of the extent of the shortest field in the segment. The error estimate can miss a field that falls between the points where a step evaluates it, so set `dz_max` yourself for a field much narrower than that.
+- **One step for the whole bundle**, set by the ray with the largest error. Rays that an aperture stopped don't count, so their own error can be larger. A recorded trajectory has one snapshot per accepted step, so they are unevenly spaced.
+- **Rays that diverge.** A ray that needs a step below 1e-8 of the field segment, because it diverges or turns back, ends as NaN, and the others go on. One warning per field segment gives the z and the number of rays. Each such ray can cost hundreds of steps, which stay in the graph, so stop far-off rays with an aperture, or set `checkpoint=True`. A loss over the other rays keeps a finite gradient for the strength of the field and for the z of a plane inside it. If a drift follows the field, that drift carries the NaN into the gradient of its own length, so into the z of the lens before it and of the plane behind it. With equal steps and RK4 all of these gradients are NaN.
+- **Gradients** flow through the accepted steps. The step sizes are constants without a gradient.
+
+A velocity-Verlet step exists but is not wired into the solver, because it is second order and symplectic only for velocity-independent forces, and both the magnetic force and the electrostatic damping term (φ'/2φ) r' depend on velocity. A Boris pusher for time-domain tracing is planned ([roadmap.md](roadmap.md)). Building a solver with either raises `NotImplementedError`.
 
 ## Aberrations
 
@@ -247,15 +269,14 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
   - Tolerances that guard grid lookups and spline edges scale with the dtype's machine epsilon.
 - Devices: build on the device you want, or on the CPU and move with `system.to(device)` and `rays.to(device)`.
   - Factories put new tensors on the device of the data they come from; `Rays.from_*` take `device=`.
-  - The RK4 loop reads nothing back from the GPU per step: the integrator passes each half step's index into the precomputed tables.
+  - With equal steps the loop reads nothing back from the GPU per step: the integrator passes each stage's index into the precomputed tables. Adaptive steps read the error back after every step tried.
 - Speed: an eager RK4 step through a field lens is some sixty small tensor operations, each with a fixed cost (a few microseconds of dispatch on a CPU, a kernel launch on a GPU), so up to a few thousand rays it takes as long for one ray as for all of them.
   - `IntegratorParams.RK4(dz, compile=True)` fuses each step through a round or multipole field lens, and each paraxial step, into one kernel with `torch.compile` (`solvers/compiled.py`). Eager and compiled steps evaluate the same pure functions, and agree to rounding (`test_compile.py`).
   - Through a Glaser lens in float64, forward and with the gradient, it is 8 to 11 times faster than eager for up to a few hundred rays on an M4 Pro CPU and 2 to 5 times faster for more, and about 15 times faster for 1 to 16,000 rays on an A40.
-  - Each kind of field compiles once per process for each dtype, device, gradient mode and ray count, in 2 to 10 s, so it pays for many traces, as in an optimization. 3D maps step eagerly, and if compiling fails the solver warns once and steps eagerly.
-- Memory: `IntegratorParams.RK4(dz, checkpoint=True)` keeps the state only every ~√n steps and recomputes the rest during backward (`checkpoint=k`: every k steps). 3D B-spline maps are evaluated in chunks of rays, since each point gathers (order + 1)³ coefficients per channel.
+  - Each kind of field compiles once per process for each dtype, device, gradient mode and ray count, in 2 to 10 s, so it pays for many traces, as in an optimization. 3D maps step eagerly, and if compiling fails the solver warns once and steps eagerly. Dormand–Prince steps are not compiled.
+- Memory: `checkpoint=True`, on RK4 or Dormand–Prince, keeps the state only every ~√n steps and recomputes the rest during backward (`checkpoint=k`: every k steps). It has no effect without gradients. With them, adaptive steps are found first, without a graph, and the trace is then repeated on them. 3D B-spline maps are evaluated in chunks of rays, since each point gathers (order + 1)³ coefficients per channel.
 - Every ray equation uses the relativistic potential `phi_hat = phi (1 + e phi / 2mc²)` (`constants.relativistic_potential`). Leaving it out is about 20% off at 200 kV.
 - A 3D map stores E, but the equations of motion also need the potential. `efield_to_potential` (`fields/sampled.py`) fits it to E by least squares, taking the slope at the faces of the box from E, so a map may be cropped where the field is not zero. The steps along each axis may vary: the solve separates into one small eigenproblem per axis.
-- Integrators: `ODESolver` integrates with fixed-step RK4. Choose `dz` small against the shortest length over which the field changes, and check by halving it: the error should fall about 16×. A velocity-Verlet step exists but is not wired into the solver, because it is second order and symplectic only for velocity-independent forces, and both the magnetic force and the electrostatic damping term (φ'/2φ) r' depend on velocity. Adaptive DOPRI45 for the z-domain equations and a Boris pusher for time-domain tracing are planned ([roadmap.md](roadmap.md)). Until then, building a solver with any integrator other than RK4 raises `NotImplementedError`.
 - LBFGS is the default optimizer. Its tolerances are absolute and tightened for SI-scale losses: a 2 µm error is a loss of 4e-12.
 
 ## Current limits
@@ -263,6 +284,6 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
 - Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
 - The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
-- Nothing checks at trace time that the Laplace series converges at the rays' radius, or that `dz` resolves the field.
+- Nothing checks at trace time that the Laplace series converges at the rays' radius, or that equal steps of `dz` resolve the field.
 
 [roadmap.md](roadmap.md) lists these and the rest of the open work.
