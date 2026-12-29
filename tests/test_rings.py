@@ -2,6 +2,7 @@
 
 import copy
 import json
+import warnings
 
 import pytest
 import torch
@@ -210,3 +211,50 @@ def test_a_ring_lens_traces_as_the_same_sum_through_autograd():
         z=0.0,
     )
     torch.testing.assert_close(_trace(multipole, 3), _trace(autograd, 3), rtol=1e-8, atol=1e-13)
+
+
+def test_the_convergence_radius_is_the_distance_to_the_nearest_ring():
+    radius, z0, weight = ring_set()
+    weight[:5] = 0.0  # rings without charge are no singularity
+    other = ring_set(seed=1)
+    near = torch.hypot(Z[:, None] - z0[5:], radius[5:]).amin(-1)
+    nearest = torch.minimum(near, torch.hypot(Z[:, None] - other[1], other[0]).amin(-1))
+    axial = RingAxialField([Rings(radius, z0, weight), Rings(*other)], "electrostatic", HALF)
+    torch.testing.assert_close(axial.convergence_radius(Z), nearest)
+    multipole = RingMultipoleField(
+        {1: Rings(radius, z0, weight, power=3), 2: (None, Rings(*other, power=5))},
+        "magnetic",
+        HALF,
+    )
+    torch.testing.assert_close(multipole.convergence_radius(Z), nearest)
+    assert multipole.convergence_radius(Z[:3].reshape(3, 1)).shape == (3, 1)
+    assert torch.isinf(Rings(radius, z0, 0 * weight).distance(Z)).all()
+
+
+def _warnings_at(height, lens):
+    a = 1e-3
+    state = torch.zeros(1, 5)
+    state[0, 0] = height * a
+    rays = Rays.from_state(state, z=-10 * a, voltage=1e4)
+    system = OpticalSystem.from_components(lens, Plane(z=10 * a, name="end"))
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=a / 20))
+    with warnings.catch_warnings(record=True) as found, torch.no_grad():
+        warnings.simplefilter("always")
+        RayTracer.from_models(system, rays, solver=solver, verbose=False).trace()
+    return [str(w.message) for w in found]
+
+
+@pytest.mark.parametrize("kind", ["round", "multipole"])
+def test_rays_beyond_the_nearest_ring_warn(kind):
+    """One ring of radius a at z = 0, a 100 V bump on a 10 kV beam: the series converges for
+    r < a there."""
+    ring = Rings([1e-3], [0.0], [1.0])
+    if kind == "round":
+        lens = RoundFieldLens(RingAxialField(ring, "electrostatic", 0.02, scale=0.1), z=0.0)
+    else:
+        lens = MultipoleFieldLens(
+            RingMultipoleField({0: ring}, "electrostatic", 0.02, scale=0.1), z=0.0
+        )
+    (message,) = _warnings_at(1.5, lens)
+    assert type(lens).__name__ in message
+    assert _warnings_at(0.5, lens) == []

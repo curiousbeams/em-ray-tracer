@@ -20,6 +20,10 @@ and for p = 1 the Legendre form d^n/dz^n (1/R) = (-1)^n n! P_n(u/R) / R^(n+1). I
 costs n passes over the rings, where autograd through the sum holds every intermediate of every
 nested derivative at every z at once.
 
+The off-axis expansion of such a sum converges within the distance to the nearest ring: R_i^-p
+is singular at z = z_i +- i a_i, so at z the series in r converges for
+r < min_i |z - z_i - i a_i|, which is a_i next to ring i (``convergence_radius``).
+
 The sums are evaluated a block of z at a time (``CHUNK`` ring-points per block), so the memory
 does not grow with the number of z points. A gradient with respect to z, as for a learnable lens
 position, goes through the recursion, and then holds it for every z; a gradient with respect to
@@ -123,6 +127,24 @@ class Rings(nn.Module):
         out = out * length ** -(p + order)
         return out.reshape(*torch.as_tensor(z).shape, self.electrodes)
 
+    def distance(self, z: torch.Tensor) -> torch.Tensor:
+        """min_i |z - z_i - i a_i| over the rings with a weight, the distance from the point z on
+        the axis to the nearest ring [m]; inf if no ring has a weight. Shape z.shape."""
+        z = torch.as_tensor(z, dtype=self.radius.dtype, device=self.radius.device).detach()
+        charged = self.weight.abs().amax(-1) > 0
+        radius, z0 = self.radius[charged], self.z[charged]
+        flat = z.reshape(-1)
+        if not radius.numel():
+            return torch.full_like(z, torch.inf)
+        step = max(1, CHUNK // radius.numel())
+        out = [torch.hypot(at[:, None] - z0, radius).amin(-1) for at in flat.split(step)]
+        return (torch.cat(out) if out else flat).reshape(z.shape)
+
+
+def _nearest(terms: "Sequence[Rings]", z: torch.Tensor) -> torch.Tensor:
+    """The distance to the nearest ring of any of the terms."""
+    return torch.stack([term.distance(z) for term in terms]).amin(0)
+
 
 def _terms(rings: "Rings | Sequence[Rings]") -> nn.ModuleList:
     terms = nn.ModuleList([rings] if isinstance(rings, Rings) else list(rings))
@@ -184,6 +206,10 @@ class RingAxialField(AxialField):
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the profile at ``z`` (n = 0 is the profile)."""
         return {self.kind: _profile(self.rings, self.scale, n, z)}
+
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """The distance to the nearest ring, min_i |z - z_i - i a_i|."""
+        return _nearest(self.rings, z)
 
     def config(self) -> dict[str, Any]:
         return {
@@ -269,6 +295,10 @@ class RingMultipoleField(MultipoleField):
                 torch.zeros_like(z) if terms is None else _profile(terms, self.scale, n, z)
             )
         return {self.kind: tuple(parts)}
+
+    def convergence_radius(self, z: torch.Tensor) -> torch.Tensor:
+        """The distance to the nearest ring of any harmonic, min_i |z - z_i - i a_i|."""
+        return _nearest([term for terms in self.profiles.values() for term in terms], z)
 
     def config(self) -> dict[str, Any]:
         harmonics: dict[int, list] = {}
