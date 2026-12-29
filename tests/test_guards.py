@@ -11,6 +11,7 @@ import torch
 from em_ray_tracer import (
     AberrationBasis,
     Aperture,
+    MultipoleFieldLens,
     ODESolver,
     OpticalSystem,
     OptimizerParams,
@@ -22,6 +23,7 @@ from em_ray_tracer import (
     Transmission,
 )
 from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
+from em_ray_tracer.solvers.ode import _error_ratio
 from em_ray_tracer.solvers.params import IntegratorParams
 
 A = 1e-3
@@ -177,6 +179,136 @@ def test_a_checkpointed_trace_gives_up_the_same_rays_at_the_same_steps():
     torch.testing.assert_close(state_again[:, 0], state[:, 0], rtol=1e-10, atol=1e-16)
     assert torch.equal(state_again.isnan(), state.isnan())
     torch.testing.assert_close(grad_again, grad, rtol=1e-10, atol=0)
+
+
+def box(strength, half_width=WIDE):
+    """A profile with hard edges: ``strength`` within ``half_width`` of the centre."""
+    return lambda z: torch.where(z.abs() < half_width, strength, 0.0 * z)
+
+
+HARD_EDGES = {
+    # the first z of the field, z - z_lens, rounds to just outside it: a jump in the first step
+    "cut at the entrance": lambda: RoundFieldLens.glaser(
+        B0=0.05, a=WIDE, z=0.3, extent=3, taper=0.0
+    ),
+    "round": lambda: RoundFieldLens.from_axial_analytical(
+        box(0.05), "magnetic", z=0.3, half_extent=3 * WIDE
+    ),
+    "dipole": lambda: MultipoleFieldLens.from_axial_analytical(
+        {1: box(1e-3)}, "magnetic", z=0.3, half_extent=3 * WIDE
+    ),
+}
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("rtol", [1e-6, 1e-10, 1e-13])
+@pytest.mark.parametrize("name", HARD_EDGES)
+def test_a_jump_in_the_field_gives_up_no_ray(name, rtol):
+    """There the error of a step falls only as its length, and a ray that was parallel to the
+    axis has almost no slope to compare it to, so no step is short enough for a small ``rtol``."""
+    heights, z = [0.0, PASSES, -PASSES], (0.3 - 4 * WIDE, 0.3 + 4 * WIDE)
+    traces = []
+    messages = caught(
+        lambda: traces.append(adaptive_trace(heights, HARD_EDGES[name](), z=z, rtol=rtol))
+    )
+    assert messages == []
+    assert len(traces[0].trajectory.z) < 2000
+    system = OpticalSystem.from_components(HARD_EDGES[name]())
+    equal = ODESolver.nonparaxial(3, IntegratorParams.DormandPrince45(dz=2e-5))
+    want = equal.trace(system, parallel(heights, z[0]), z_end=z[1]).final
+    # an equal step that a jump falls in is off by up to its own length, 1/400 of the field
+    torch.testing.assert_close(traces[0].final.state, want.state, rtol=5e-3, atol=1e-12)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("shift", [(0.0, 0.0), (1e-4, 0.0)])
+def test_without_an_absolute_tolerance_rays_start_from_nothing(shift):
+    """A ray parallel to the axis enters a field without a slope, and one on it without a height,
+    so a purely relative error allows them nothing at first."""
+    lens, z = wide_lens(shift=shift), (-11 * WIDE, 11 * WIDE)  # it reaches to 10 * WIDE
+    traces = []
+    messages = caught(
+        lambda: traces.extend(
+            adaptive_trace([0.0, PASSES], lens, z=z, atol=a) for a in (0.0, 1e-14)
+        )
+    )
+    assert messages == []
+    got, want = (trace.final.state for trace in traces)
+    torch.testing.assert_close(got, want, rtol=1e-6, atol=1e-13)  # both to about rtol = 1e-8
+
+
+@pytest.mark.float64
+def test_a_ray_that_turns_back_is_given_up():
+    """In a uniform transverse field a ray runs along a circle, and z stops at its radius."""
+    radius = 5e-3
+    momentum = math.sqrt(float(relativistic_potential(torch.tensor(1e4)))) / ETA  # p/e [T m]
+    lens = MultipoleFieldLens.from_axial_analytical(
+        {1: lambda z: momentum / radius + 0.0 * z}, "magnetic", z=0.0, half_extent=0.02, taper=0.0
+    )
+    for rtol in (1e-6, 1e-10):
+        traces = []
+        messages = caught(
+            lambda r=rtol: traces.append(adaptive_trace([0.0], lens, z=(0.0, 0.01), rtol=r))
+        )
+        assert len(given_up(messages)) == 1
+        z, gone = traces[0].trajectory.z, traces[0].trajectory.state.isnan().any(-1)[:, 0]
+        assert float(z[~gone][-1]) == pytest.approx(radius, rel=1e-5)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("column, scale", [(0, 2.0), (2, 2.0), (1, 0.5), (3, 0.5)])
+def test_the_error_ratio_weighs_heights_and_slopes_by_their_own_size(column, scale):
+    """The larger of the two ratios, each to ``atol`` plus ``rtol`` times what the ray reached."""
+    reached = torch.tensor([[2.0, 0.5]], dtype=torch.float64)
+    error = torch.zeros(1, 5, dtype=torch.float64)
+    error[0, column] = 3e-6
+    ratio = _error_ratio(error, reached, rtol=1e-6, atol=1e-7)
+    assert float(ratio) == pytest.approx(3e-6 / (1e-7 + 1e-6 * scale))
+    error[0] = torch.tensor([3e-6, 1e-7, 4e-6, 1e-7, 0.0])  # x and y combine as a distance
+    assert float(_error_ratio(error, reached, 1e-6, 1e-7)) == pytest.approx(5e-6 / 2.1e-6)
+
+
+@pytest.mark.float64
+def test_the_tolerance_follows_the_largest_size_a_ray_has_had():
+    """A ray from the axis comes back to it after every turn in a uniform axial field. Relative to
+    its height at the moment, no error would be allowed there, and the steps would shrink."""
+    turn = (
+        2 * math.pi * math.sqrt(float(relativistic_potential(torch.tensor(1e4)))) / ETA
+    )  # at 1 T
+    lens = RoundFieldLens.from_axial_analytical(
+        lambda z: 1.0 + 0.0 * z, "magnetic", z=0.0, half_extent=6 * turn, taper=0.0
+    )
+    rays = Rays.from_state([[0.0, 1e-2, 0.0, 0.0]], z=0.0, voltage=1e4)
+    integrator = IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-8, dz_max=1.0)
+    trace = ODESolver.paraxial(integrator).trace(
+        OpticalSystem.from_components(lens), rays, z_end=5 * turn, record=True
+    )
+    z, state = trace.trajectory.z, trace.trajectory.state[:, 0]
+    distance = torch.hypot(state[:, 0], state[:, 2])
+    settled = z > turn  # its largest height is known by then
+    assert float(distance[settled].min()) < 0.2 * float(distance.max())
+    steps = z.diff()[settled[:-1]][:-2]  # the last two may be cut to fit the end
+    assert float(steps.max() / steps.min()) < 1.5
+
+
+@pytest.mark.float64
+def test_the_dtypes_of_rays_and_system_may_differ():
+    """As they may with equal steps."""
+    system = OpticalSystem.from_components(wide_lens()).to(torch.float32)
+    integrator = IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-6)
+    rays = parallel([PASSES], -3 * WIDE)  # the rays set one end of the span, the lens the other
+    finals = [
+        ODESolver.paraxial(i).trace(system, rays, z_end=11 * WIDE).final
+        for i in (integrator, IntegratorParams.DormandPrince45())
+    ]
+    torch.testing.assert_close(finals[0].state, finals[1].state, rtol=1e-4, atol=0)
+
+
+def test_an_empty_bundle_passes():
+    system = OpticalSystem.from_components(wide_lens())
+    rays = Rays.from_state(torch.zeros(0, 5, dtype=get_default_dtype()), z=-3 * WIDE, voltage=1e4)
+    solver = ODESolver.paraxial(IntegratorParams.DormandPrince45(adaptive=True))
+    assert solver.trace(system, rays, z_end=2 * WIDE).final.state.shape == (0, 5)
 
 
 TINY = 1e-14  # m; about ten times the smallest step at |z| = 1 m

@@ -576,7 +576,8 @@ class _FoundSteps:
         self.edges.pop()
 
     def start(self, i: int) -> torch.Tensor:
-        return torch.lerp(self.z0, self.z1, self.edges[i])  # exactly z0 at 0 and z1 at 1
+        s = self.edges[i]
+        return self.z0 * (1 - s) + self.z1 * s  # exactly z0 at 0 and z1 at 1
 
     def length(self, i: int) -> torch.Tensor:
         return (self.edges[i + 1] - self.edges[i]) * (self.z1 - self.z0)
@@ -587,7 +588,10 @@ class _FoundSteps:
     def stages(self, nodes: Sequence[float], first: int = 0) -> torch.Tensor:
         """As ``_EqualSteps.stages``, from step ``first`` on."""
         s = [a + c * (b - a) for a, b in pairwise(self.edges[first:]) for c in nodes[:-1]]
-        return torch.lerp(self.z0, self.z1, self.z0.new_tensor([*s, self.edges[-1]]))
+        s = torch.tensor([*s, self.edges[-1]], dtype=torch.float64)
+        dtype = torch.promote_types(self.z0.dtype, self.z1.dtype)
+        before, after = (w.to(dtype=dtype, device=self.z0.device) for w in (1 - s, s))
+        return self.z0 * before + self.z1 * after
 
     def lose(self, rays: torch.Tensor) -> None:
         """Give up ``rays`` (a mask) from the start of the next step on."""
@@ -624,8 +628,8 @@ class _FoundSteps:
         first, last = self.given_up[0][0], self.given_up[-1][0]
         where = f"at z = {first:.6g} m" + ("" if first == last else f" and up to {last:.6g} m")
         warnings.warn(
-            f"{n} ray{'s' if n > 1 else ''} given up {where}, and NaN from there on: no step was "
-            "short enough for the tolerances, as happens where a ray diverges or turns back. The "
+            f"{n} ray{'s' if n > 1 else ''} given up {where}, and NaN from there on: even the "
+            "shortest step had a large error, as happens where a ray diverges or turns back. The "
             "other rays are not affected. Far from the axis the off-axis expansion of a field "
             "can diverge: keep the rays closer to it, or stop them with an aperture.",
             stacklevel=4,
@@ -747,12 +751,21 @@ def _dopri45_advance(
     return advance
 
 
-#: The shortest adaptive step, as a fraction of the span. A ray that needs a shorter one is given
-#: up. Towards a singularity the steps shrink in proportion to the distance that is left, so the
-#: number of steps spent on such a ray grows with the logarithm of this limit. Rays that come
-#: through need far longer steps: 8e-7 of the span for a Glaser lens of 1 mm and 1 T in a field of
-#: 4 m, at rtol = 1e-13 and 10 kV.
+#: The shortest adaptive step, as a fraction of the span. Rays that come through a smooth field
+#: need far longer ones: 8e-7 of the span for a Glaser lens of 1 mm and 1 T in a field of 4 m, at
+#: rtol = 1e-13 and 10 kV.
 SMALLEST_STEP = 1e-8
+
+#: The tolerances (rtol, atol) of the shortest step. It is taken even if it misses those of the
+#: user, because at a jump in the field, such as a hard edge, the error falls only as the length
+#: of the step, so that no step may be short enough. A ray that misses these as well is given up:
+#: towards a singularity a ray changes by a large part of itself in every step, however short.
+LAST_TOLERANCES = (1e-3, 1e-8)
+
+#: How many of the shortest steps in a row may miss the tolerances of the user. A jump takes one
+#: or two, and the last bit of the way to a singularity some tens. A ray that needs more is given
+#: up as well, or the rest of the span could take 1 / SMALLEST_STEP of them.
+MAX_SHORTEST_STEPS = 100
 
 
 def _sizes(state: torch.Tensor) -> torch.Tensor:
@@ -787,9 +800,9 @@ def _find_steps(
 
     All rays share a step. Its error counts for the rays that are alive, finite and not given
     up. The largest one, relative to what its ray is allowed, decides whether the step is
-    accepted and how long the next one is (``step_factor``). A ray whose own error asks for a
-    step below the smallest one is given up, and the others go on from there with a step of
-    ``params.dz``.
+    accepted and how long the next one is (``step_factor``). The shortest step is taken anyway,
+    unless the error is large even for ``LAST_TOLERANCES``: a ray with such an error is given up
+    at the start of that step, and the others go on from there with a step of ``params.dz``.
 
     With gradients enabled the accepted steps are in the graph, and nothing keeps a rejected
     one. The device is read once per step tried, and again when a ray is given up or a stopped
@@ -815,6 +828,7 @@ def _find_steps(
     )
     longest = max(smallest, longest)
     step = first = min(longest, max(smallest, first))
+    missed = 0  # how many of the shortest steps in a row missed the tolerances
 
     while steps.edges[-1] < 1:
         i = len(steps)
@@ -828,10 +842,29 @@ def _find_steps(
             error = dopri45_error(stages, steps.length(i))
             ratio = _error_ratio(error, reached, rtol, atol)
             diverged = ratio.isinf() & ~counts
-            worst, any_diverged = torch.stack(
-                [torch.where(counts, ratio, 0.0).max(), diverged.any().to(ratio)]
-            ).tolist()  # the one host read
-        accepted, factor = worst <= 1, step_factor(worst)
+            worst = torch.where(counts, ratio, 0.0).flatten()
+            worst = worst.max() if len(worst) else worst.sum()  # 0 for an empty bundle
+            worst, any_diverged = torch.stack([worst, diverged.any().to(worst)]).tolist()
+            # that was the one host read of a step
+
+        taken, accepted, replaced = step, worst <= 1, None
+        step = min(longest, max(smallest, taken * step_factor(worst)))
+        if accepted:
+            missed = 0
+        elif step > 0.95 * taken:  # step_factor asks for 0.9 or less: no shorter step is left
+            missed += 1
+            if missed <= MAX_SHORTEST_STEPS:
+                with torch.no_grad():
+                    ratio = _error_ratio(error, reached, *LAST_TOLERANCES)
+            lost = counts & (ratio > 1)
+            n = int(lost.sum())
+            accepted = n == 0
+            if n > 0:
+                counts, replaced = counts & ~lost, lost
+                if reach is not None:
+                    reach.alive = counts
+                steps.given_up.append((z0 + steps.edges[i] * (z1 - z0), n))
+                step, missed = first, 0
 
         if accepted and any_diverged:
             # Rays that don't count must stay finite in the graph as well: take the step again
@@ -839,12 +872,7 @@ def _find_steps(
             if i in steps.lost:
                 diverged = diverged & ~steps.lost[i]
             if bool(diverged.any()):
-                del end, stages
-                steps.drop()
-                steps.lose(diverged)
-                state, k1 = steps.stand_in(i, state), None
-                largest = torch.where(diverged.unsqueeze(-1), 0.0, largest)
-                continue
+                accepted, replaced, step = False, diverged, taken
 
         if accepted:
             state, k1, largest = end, stages[-1], reached
@@ -855,22 +883,10 @@ def _find_steps(
         else:
             steps.drop()
         del end, stages  # with them goes the graph of a rejected step
-
-        # What a ray asks for is compared to this step if that is shorter than the smallest one:
-        # a step can be short because the span ends there.
-        limit = min(1.0, smallest / step)
-        if factor < limit and steps.edges[-1] < 1:
-            # step_factor(ratio) < limit, solved for the ratio; the worst ray always meets it
-            lost = counts & (ratio >= min(worst, (step_factor(1.0) / limit) ** 5))
-            counts = counts & ~lost
-            if reach is not None:
-                reach.alive = counts
-            steps.lose(lost)
-            steps.given_up.append((z0 + steps.edges[-1] * (z1 - z0), int(lost.sum())))
-            state, k1 = steps.stand_in(len(steps), state), None
-            step = first
-        else:
-            step = min(longest, max(smallest, step * factor))
+        if replaced is not None:
+            steps.lose(replaced)
+            state, k1 = steps.stand_in(i, state), None
+            largest = torch.where(replaced.unsqueeze(-1), 0.0, largest)
     return state
 
 
