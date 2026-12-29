@@ -69,7 +69,7 @@ from integrator_efficiency import (
 )
 
 TARGETS = (1e-8, 1e-10)  # m, loose to tight
-LARGEST_GRAPH = 6e8  # bytes
+LARGEST_GRAPH = 4.5e9  # bytes
 
 
 @dataclass

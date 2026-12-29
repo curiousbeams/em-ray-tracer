@@ -62,7 +62,7 @@ from em_ray_tracer.solvers.ode import NonParaxialEquations
 VOLTAGE = 1e4
 SEMIANGLE = 5e-3
 RTOL = (1e-4, 1e-6, 1e-8, 1e-10)
-MEMORY_LIMIT = 1.5e9  # bytes, for each process
+MEMORY_LIMIT = 2.5e9  # bytes, for each process; importing a CUDA build of torch takes 1.4e9
 INK, INK_2, SURFACE = "#121720", "#4a5464", "#ffffff"
 
 
@@ -208,8 +208,7 @@ def position_error(end: torch.Tensor, exact: torch.Tensor) -> float:
     """The accuracy of a trace as one number [m], from the (N, 2) positions of its rays at the
     end plane and those of the reference; nan if any ray diverged."""
     if not end.isfinite().all():
-        return float("nan")  # whatever the measure below, a lost ray must show
-    # TODO(human): the largest distance over the rays, or a measure that suits your use better
+        return float("nan")  
     return float((end.detach() - exact).norm(dim=-1).max())
 
 
