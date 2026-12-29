@@ -182,9 +182,9 @@ def test_step_loop_has_no_host_syncs(solver):
                 torch.cuda.set_sync_debug_mode("default")
         return sum("synchroniz" in str(w.message) for w in caught)
 
-    # ~60 against ~600 steps: one sync per step would add ~540; the per-trace ones
-    # (segment order, step counts) may differ by one or two
-    assert abs(syncs(1e-4) - syncs(1e-3)) <= 2
+    # ~300 against ~3000 steps, both fine enough for the lens: one sync per step would add
+    # ~2700; the per-trace ones (segment order, step counts) may differ by one or two
+    assert abs(syncs(2e-5) - syncs(2e-4)) <= 2
 
 
 # --- memory: a trace's footprint, checkpointed backward and chunked spline evaluation ---
@@ -208,7 +208,7 @@ def test_trace_memory_does_not_grow_with_steps(solver):
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - base
 
-    assert peak(1e-4) < 2 * peak(1e-3)  # ~600 against ~60 steps
+    assert peak(2e-5) < 2 * peak(2e-4)  # ~3000 against ~300 steps
 
 
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])

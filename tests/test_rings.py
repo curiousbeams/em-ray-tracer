@@ -106,14 +106,18 @@ def test_one_scale_per_electrode_is_the_sum_of_the_parts():
     radius, z0, weight = ring_set(electrodes=3)
     volts = [100.0, -2000.0, 350.0]
     field = RingAxialField(Rings(radius, z0, weight), "electrostatic", HALF, scale=volts)
-    parts = sum(
+    parts = [
         v
         * RingAxialField(Rings(radius, z0, weight[:, i]), "electrostatic", HALF).derivative(3, Z)[
             "electrostatic"
         ]
         for i, v in enumerate(volts)
+    ]
+    # where the parts cancel, the rounding is that of the largest part, not of their sum
+    atol = 100 * torch.finfo(weight.dtype).eps * max(float(p.abs().max()) for p in parts)
+    torch.testing.assert_close(
+        field.derivative(3, Z)["electrostatic"], sum(parts), rtol=0.0, atol=atol
     )
-    torch.testing.assert_close(field.derivative(3, Z)["electrostatic"], parts)
     with pytest.raises(ValueError, match="one per electrode"):
         RingAxialField(Rings(radius, z0, weight), "electrostatic", HALF, scale=[1.0, 2.0])
 
