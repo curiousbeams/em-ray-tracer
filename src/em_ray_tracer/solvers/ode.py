@@ -297,14 +297,20 @@ class NonParaxialEquations(EquationsOfMotion):
     The order specified only determines the order of the off-axis field expansion in case of a
     round or multipole field lens. As in :class:`ParaxialEquations`, a ray with energy
     deviation delta sees the potential phi + delta V.
+
+    ``field_tolerance`` is the estimated error of the off-axis expansion of a round field above
+    which a trace warns, or None for no estimate (``ODESolver.nonparaxial``).
     """
 
-    def __init__(self, expansion_order: int = 3):
+    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = 0.01):
         if not isinstance(expansion_order, int) or (expansion_order <= 0):
             raise ValueError(
                 f"The expansion order must be an integer and greater then 0, it is now {expansion_order, type(expansion_order)}"
             )
+        if field_tolerance is not None and not field_tolerance > 0:
+            raise ValueError(f"field_tolerance must be positive or None, got {field_tolerance!r}")
         self.expansion_order = expansion_order
+        self.field_tolerance = field_tolerance
         self.f: RHS | None = None
 
     def bind(self, field_component: FieldSpan | FieldPiece | FieldComponent, voltage: float):
@@ -398,15 +404,24 @@ class NonParaxialEquations(EquationsOfMotion):
 
 
 class _Reach:
-    """How far the rays get from the axis of a field, as a fraction of the radius within which
-    its off-axis expansion converges (``Field.convergence_radius``), tracked over a crossing
-    without reading anything back until ``warn``.
+    """How far the rays get from the axis of a field, tracked over a crossing without reading
+    anything back until ``warn``. That compares the distance with the radius within which the
+    off-axis expansion converges, where the field knows it (``Field.convergence_radius``), and
+    estimates the error of the expansion (``_ExpansionError``).
 
     ``record`` takes the z where each step ends, so the steps need not be equal or known in
-    advance. The radius at all of them is computed at once, in ``warn``."""
+    advance. The radius and the error at all of them are computed at once, in ``warn``."""
 
-    def __init__(self, fields, frame, radius: Callable, alive: torch.Tensor):
-        self.fields, self.frame, self.radius, self.alive = fields, frame, radius, alive
+    def __init__(
+        self,
+        fields,
+        frame,
+        radius: Callable | None,
+        error: "_ExpansionError | None",
+        alive: torch.Tensor,
+    ):
+        self.fields, self.frame, self.alive = fields, frame, alive
+        self.radius, self.error = radius, error
         self.z: list[torch.Tensor] = []  # where each step ends
         self.farthest: list[torch.Tensor] = []  # the largest distance from the axis there
         self.warned = False
@@ -414,8 +429,8 @@ class _Reach:
     @classmethod
     def of(cls, f: "EquationsOfMotion", z0: torch.Tensor, rays: Rays) -> "_Reach | None":
         """For the non-paraxial equations of an expanded field whose radius is known (asked at
-        ``z0``), else None: a 3D map is not expanded, and the paraxial equations are linear in
-        r."""
+        ``z0``) or whose error can be estimated, else None: a 3D map is not expanded, and the
+        paraxial equations are linear in r."""
         if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "pre_calc"):
             return None
         fields = f.field_component
@@ -423,12 +438,14 @@ class _Reach:
         radius = getattr(target, "convergence_radius", None) or getattr(
             fields, "convergence_radius", None
         )
-        if radius is None:
+        if radius is not None:
+            with torch.no_grad():
+                if radius(z0.detach().reshape(1)) is None:
+                    radius = None
+        error = _ExpansionError.of(f)
+        if radius is None and error is None:
             return None
-        with torch.no_grad():
-            if radius(z0.detach().reshape(1)) is None:
-                return None
-        return cls(fields, getattr(f, "frame", None), radius, rays.alive)
+        return cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
 
     @torch.no_grad()
     def record(self, z: torch.Tensor, state: torch.Tensor) -> None:
@@ -443,28 +460,85 @@ class _Reach:
             self.farthest.append(farthest)
 
     def warn(self) -> None:
-        """Warn if a ray went beyond the radius, after the last step of the crossing."""
+        """After the last step of the crossing: warn if a ray went beyond the radius, or else if
+        the expansion is less accurate at the rays than it should be."""
         self.warned = True
+        message = None
         with torch.no_grad():  # not as a decorator, whose frame ``stacklevel`` would count
-            ratio = torch.stack(self.farthest) / self.radius(torch.stack(self.z))
-            ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
-            worst = float(ratio.max())  # the one host read
+            z, farthest = torch.stack(self.z), torch.stack(self.farthest)
+            if self.radius is not None:
+                message = self._beyond_radius(farthest / self.radius(z))
+            if message is None and self.error is not None:  # beyond the radius it means nothing
+                message = self.error.message(farthest, z)
+        if message is not None:
+            warnings.warn(message, stacklevel=4)
+
+    def _beyond_radius(self, ratio: torch.Tensor) -> str | None:
+        ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
+        worst = float(ratio.max())  # the one host read
         if worst <= 1:
-            return
-        components = (
-            [self.fields.component]
-            if isinstance(self.fields, FieldPiece)
-            else list(getattr(self.fields, "components", [self.fields]))
-        )
-        names = ", ".join(repr(getattr(c, "name", type(c).__name__)) for c in components)
-        warnings.warn(
+            return None
+        return (
             f"Rays reach {worst:.2g} times the radius within which the off-axis expansion of "
-            f"{names} converges: the distance from the axis point to the nearest singularity of "
-            "the axial profile, which is a at the centre of a Glaser or Schiske lens of "
-            "half-width a. Beyond it the series diverges, and a higher expansion order makes the "
-            "field there worse, not better. Keep the rays closer to the axis, or use a 3D field.",
-            stacklevel=4,
+            f"{_names(_components(self.fields))} converges: the distance from the axis point to "
+            "the nearest singularity of the axial profile, which is a at the centre of a Glaser "
+            "or Schiske lens of half-width a. Beyond it the series diverges, and a higher "
+            "expansion order makes the field there worse, not better. Keep the rays closer to "
+            "the axis, or use a 3D field."
         )
+
+
+class _ExpansionError:
+    """The estimated error of the off-axis expansion of ``lenses``, summed, as a fraction of the
+    largest field on their axis (``ODESolver.nonparaxial``)."""
+
+    def __init__(
+        self, lenses: tuple[FieldComponent, ...], span: FieldSpan, order: int, tol: float
+    ):
+        self.lenses, self.order, self.tolerance = lenses, order, tol
+        self.expansion = LaplaceExpansion(FieldSpan(span.z0, span.z1, lenses), order=order)
+
+    @classmethod
+    def of(cls, f: "NonParaxialEquations") -> "_ExpansionError | None":
+        """For the round fields bound to ``f`` that take part (``Field.estimates_error``), or
+        None."""
+        span = f.field_component
+        if f.field_tolerance is None or not isinstance(span, FieldSpan):
+            return None
+        if float((span.z1 - span.z0).detach()) < 1e-12:  # touching breakpoints: nothing to cross
+            return None
+        lenses = tuple(c for c in span.components if c.field.estimates_error)
+        return cls(lenses, span, f.expansion_order, f.field_tolerance) if lenses else None
+
+    def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything. At one
+        z the estimate grows with r, so the ray farthest from the axis has the largest."""
+        peaks: dict[str, torch.Tensor] = {}
+        for lens in self.lenses:  # over the whole lens: the rays may cross only its weak tail
+            for kind, peak in lens.peak_field().items():
+                peaks[kind] = torch.maximum(peak, peaks.get(kind, peak))
+        errors = self.expansion.first_omitted(r, z)
+        # a lens without a field has no error either: 0 / 0
+        error = torch.stack([e / peaks[kind] for kind, e in errors.items()])
+        error = torch.where(error.isfinite(), error, torch.zeros_like(error)).amax(0)
+        i = error.argmax()
+        worst, r_worst, z_worst = torch.stack([v[i].to(error) for v in (error, r, z)]).tolist()
+        if worst <= self.tolerance:
+            return None
+        cut = [lens for lens in self.lenses if lens.in_taper(z[i])]
+        taper = f" The field of {_names(cut)} is tapered to zero there: a larger extent may help."
+        return (
+            f"The off-axis field of {_names(self.lenses)} is off by an estimated {worst:.2g} of "
+            f"its peak on the axis, at the ray {r_worst:.3g} m from the axis at z = "
+            f"{z_worst:.4g} m, because its expansion stops at order {self.order}. That is above "
+            f"field_tolerance = {self.tolerance:g}.{taper if cut else ''} Keep the rays closer to "
+            "the axis, try a higher expansion_order (which helps only where the series "
+            "converges), or use a 3D field."
+        )
+
+
+def _names(components: Sequence[FieldComponent]) -> str:
+    return ", ".join(repr(getattr(c, "name", type(c).__name__)) for c in components)
 
 
 def _has_delta(rays: Rays) -> bool:
@@ -933,9 +1007,22 @@ class ODESolver(SolverBase):
 
     @classmethod
     def nonparaxial(
-        cls, expansion_order: int = 3, integrator: IntegratorParamsType | None = None
+        cls,
+        expansion_order: int = 3,
+        integrator: IntegratorParamsType | None = None,
+        field_tolerance: float | None = 0.01,
     ) -> Self:
-        return cls(NonParaxialEquations(expansion_order), integrator or IntegratorParams.RK4())
+        """The non-paraxial equations, with the off-axis field expanded to ``expansion_order``.
+
+        After each crossing of round lenses, the solver estimates the error of the expansion at
+        the ray farthest from the axis (``LaplaceExpansion.first_omitted``), and warns if it is
+        above ``field_tolerance``, a fraction of the largest field on the axis of the lens. It is
+        the error of the field, not of where the rays land. Glaser, Schiske, ring and analytical
+        axial fields take part, sampled ones don't. The estimate leaves the rays and their
+        gradients as they are, and None turns it off.
+        """
+        equations = NonParaxialEquations(expansion_order, field_tolerance)
+        return cls(equations, integrator or IntegratorParams.RK4())
 
     def propagate(
         self, component: ComponentBase, rays: Rays, snapshots: list[Rays] | None = None
@@ -1161,7 +1248,7 @@ def span_transfer_map(
     if order == 1:
         solver = ODESolver.paraxial(integrator)
     else:
-        solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+        solver = ODESolver.nonparaxial(order, integrator, field_tolerance=None)
     out_rays = solver.cross(span, principal, aligned=aligned)[0].state
     return _map_from_principal(out_rays, scale)
 
@@ -1188,6 +1275,6 @@ def field_transfer_map(
     principal = Rays.principal(z=float(z0), voltage=voltage, r_interest=scale, device=z0.device)
     principal.state[4, 4] = scale
     integrator = map_integrator(extent)
-    solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+    solver = ODESolver.nonparaxial(order, integrator, field_tolerance=None)
     out_rays = solver.cross(FieldPiece(z0, z1, fc), principal, aligned=True)[0].state
     return _map_from_principal(out_rays, scale)

@@ -169,10 +169,16 @@ class SolverParams:
     @dataclass
     class NonParaxial:
         """Integrate the coupled 3D ray equations with the off-axis field expanded to
-        ``expansion_order`` (3 is where spherical aberration appears)."""
+        ``expansion_order`` (3 is where spherical aberration appears).
+
+        ``field_tolerance`` is the error of that expansion, as a fraction of the largest field on
+        the axis of the lens, above which a trace warns (``ODESolver.nonparaxial``). None turns
+        the estimate off.
+        """
 
         expansion_order: int = 3
         integrator: IntegratorParamsType = field(default_factory=IntegratorParams.RK4)
+        field_tolerance: float | None = 0.01
         _name: ClassVar[str] = "nonparaxial"
 
         def __post_init__(self):

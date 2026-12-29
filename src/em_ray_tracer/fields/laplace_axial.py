@@ -117,15 +117,19 @@ class LaplaceExpansion(Field3D):
             raise ValueError("axial.derivative returned neither 'magnetic' nor 'electrostatic'")
         return kinds
 
-    def _build_plan(self) -> _Plan:
+    def _counts(self) -> dict[str, int]:
+        """The number of terms kept of each series."""
         N, L = self.order, self.longitudinal_order
-        counts = {  # number of terms of each series
+        return {
             "Bz": L // 2 + 1,
             "Bt": max(0, (N - 1) // 2 + 1),
             "phiz": L // 2 + 1,
             "phit": max(0, (N + 1) // 2),
             "phi": (N + 1) // 2 + 1,
         }
+
+    def _build_plan(self) -> _Plan:
+        counts = self._counts()
         names = tuple(nm for kd in self._present_kinds() for nm in self._KIND_SERIES[kd])
         S, K = len(names), max(counts[nm] for nm in names)
 
@@ -233,6 +237,34 @@ class LaplaceExpansion(Field3D):
         self.z0, self.z_step = float(z0.detach()), float(half.detach())
         # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
         self._index_tol = max(1e-8, 1e5 * torch.finfo(z_space.dtype).eps)
+
+    # ------------------------------------------------------ truncation error
+    def first_omitted(self, r: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
+        """An estimate of the error of the field at the distances ``r`` [m] from the axis, at
+        ``z`` [m] (same shape): the size of the first term left out of its longitudinal and of
+        its transverse series, taken together. One entry per field kind, in T for "magnetic" and
+        in V/m for "electrostatic".
+
+        For order N the two terms go as r^(N + 1) and r^(N + 2). Both count, because each has
+        zeros in z where the other has none. Where the terms left out have one sign the estimate
+        is too low, as at the centre of a Glaser lens, and where they cancel too high. Within the
+        convergence radius it is mostly within a factor of 2 of an error of 1%
+        (``tests/test_field_error.py``); near that radius and beyond it only says that the error
+        is large.
+        """
+        counts, terms = self._counts(), []
+        for kind in self._present_kinds():
+            # the longitudinal field, and the transverse one, which is x or y times its series
+            for power, name in enumerate(self._KIND_SERIES[kind][:2]):
+                k = counts[name]
+                _, order_of, constant = self._SERIES[name]
+                terms.append((kind, order_of(k), constant(k) * r ** (2 * k + power)))
+        derivatives = self.axial.derivatives(sorted({n for _, n, _ in terms}), z)
+        out: dict[str, torch.Tensor] = {}
+        for kind, n, factor in terms:
+            term = factor * derivatives[n][kind]
+            out[kind] = torch.hypot(out.get(kind, torch.zeros_like(term)), term)
+        return out
 
     # ------------------------------------------------------- fused evaluation
     @staticmethod

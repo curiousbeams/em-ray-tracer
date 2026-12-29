@@ -18,6 +18,7 @@ there; a sampled one lies wherever its samples put it (``field.z_range``).
 """
 
 import math
+from collections.abc import Sequence
 from typing import Any, Callable, Literal, Self
 
 import torch
@@ -113,6 +114,23 @@ class FieldComponent(ComponentBase):
         ).reciprocal()
         t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
         return core, inside, t, slope
+
+    def peak_field(self, points: int = 1001) -> dict[str, torch.Tensor]:
+        """The largest field on the axis of a round lens, from ``points`` evenly spaced over its
+        whole extent: |B| [T] for "magnetic" and |phi'| [V/m] for "electrostatic"."""
+        z0, z1 = self.z_start.detach(), self.z_end.detach()
+        z = z0 + (z1 - z0) * torch.linspace(0, 1, points, dtype=z0.dtype, device=z0.device)
+        peaks = {}
+        for kind in self.axial_derivative(0, z[:1]):
+            order = 1 if kind == "electrostatic" else 0
+            peaks[kind] = self.axial_derivative(order, z)[kind].abs().max()
+        return peaks
+
+    def in_taper(self, z: torch.Tensor) -> bool:
+        """Whether the absolute position ``z`` lies in one of the tapered ends of the field."""
+        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z.detach()
+        core, inside, _, _ = self._edges(zeta)
+        return self.taper > 0 and not core and bool(inside.all())
 
     def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
         """``Field.convergence_radius`` at the absolute ``z``, for the profile without its end
@@ -274,21 +292,30 @@ class RoundFieldLens(FieldComponent):
         """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
         the profile), tapered at the ends. The field's own coordinate is measured from the lens's
         ``z``."""
+        return self.axial_derivatives((n,), z)[n]
+
+    def axial_derivatives(self, orders: Sequence[int], z: torch.Tensor | float) -> dict[int, dict]:
+        """``axial_derivative`` for several n at once, ``{n: axial_derivative(n, z)}``. In the
+        taper the n-th one needs all lower derivatives of the profile, which they share."""
         zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
         core, inside, t, slope = self._edges(zeta)
         if core:
-            return self.field.derivative(n, zeta)  # all in the core: the window is 1
+            return self.field.derivatives(orders, zeta)  # all in the core: the window is 1
         if self.taper == 0:  # a hard cut: the profile inside the extent, nothing outside
             return {
-                kind: torch.where(inside, value, torch.zeros_like(value))
-                for kind, value in self.field.derivative(n, zeta).items()
+                n: {k: torch.where(inside, v, torch.zeros_like(v)) for k, v in values.items()}
+                for n, values in self.field.derivatives(orders, zeta).items()
             }
         # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t)
-        window = [smoothstep(m, t) * slope**m for m in range(n + 1)]
-        parts = [self.field.derivative(k, zeta) for k in range(n + 1)]
+        every = range(max(orders) + 1)
+        window = [smoothstep(m, t) * slope**m for m in every]
+        parts = self.field.derivatives(every, zeta)
         return {
-            kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
-            for kind in parts[0]
+            n: {
+                kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
+                for kind in parts[0]
+            }
+            for n in orders
         }
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:

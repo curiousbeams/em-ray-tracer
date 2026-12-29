@@ -178,6 +178,8 @@ class RingAxialField(AxialField):
     ``z`` is measured from the lens centre, as for the other analytic fields.
     """
 
+    estimates_error = True
+
     def __init__(
         self,
         rings: Rings | Sequence[Rings],

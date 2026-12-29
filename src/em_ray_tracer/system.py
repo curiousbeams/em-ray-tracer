@@ -1,6 +1,6 @@
 """The forward model: an ordered set of components along the optic axis."""
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Literal, Self
@@ -74,10 +74,15 @@ class FieldSpan:
 
     def axial_derivative(self, n: int, z: torch.Tensor) -> dict[str, torch.Tensor]:
         """The n-th derivative of the summed axial profiles at the lab position ``z``."""
-        total: dict[str, torch.Tensor] = {}
+        return self.derivatives((n,), z)[n]
+
+    def derivatives(self, orders: Sequence[int], z: torch.Tensor) -> dict[int, dict]:
+        """``axial_derivative`` for several n at once, ``{n: axial_derivative(n, z)}``."""
+        total: dict[int, dict[str, torch.Tensor]] = {n: {} for n in orders}
         for c in self.components:
-            for kind, value in c.axial_derivative(n, z).items():
-                total[kind] = value if kind not in total else total[kind] + value
+            for n, values in c.axial_derivatives(orders, z).items():
+                for kind, value in values.items():
+                    total[n][kind] = value if kind not in total[n] else total[n][kind] + value
         return total
 
     # the AxialField interface, in lab z, so a LaplaceExpansion can expand the summed profiles

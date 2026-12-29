@@ -81,6 +81,7 @@ class GlaserField(AxialField):
     """
 
     config_fields = ("B0", "a", "extent")
+    estimates_error = True
 
     def __init__(self, B0: float, a: float, extent: float = 10.0):
         super().__init__()
@@ -121,6 +122,7 @@ class SchiskeField(AxialField):
     """
 
     config_fields = ("k", "a", "voltage", "extent")
+    estimates_error = True
 
     def __init__(self, k: float, a: float, voltage: float, extent: float = 10.0):
         super().__init__()
@@ -181,7 +183,13 @@ class AxialAnalytical(AxialField):
     The derivatives nest autograd, which holds every intermediate of the profile at every z of a
     trace at once. For a profile that sums many terms, such as the axial potential of a
     ring-charge boundary-element solution, use ``fields.rings``, whose derivatives are closed-form.
+
+    The error estimate of the non-paraxial solver (``ODESolver.nonparaxial``) needs two more
+    derivatives than the trace. Each takes up to four times as long as the one before it, so at
+    a high expansion order the estimate can take longer than the trace.
     """
+
+    estimates_error = True
 
     def __init__(
         self,

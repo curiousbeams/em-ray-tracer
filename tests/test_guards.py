@@ -1,6 +1,6 @@
-"""Guards: rays beyond the convergence radius of the off-axis expansion, rays that no adaptive
-step is short enough for, an image rotation fitted far from the Larmor angle, and an optimizer
-step to non-finite values."""
+"""Guards: rays where the off-axis expansion is inaccurate or beyond its convergence radius, rays
+that no adaptive step is short enough for, an image rotation fitted far from the Larmor angle, and
+an optimizer step to non-finite values."""
 
 import math
 import warnings
@@ -28,6 +28,7 @@ from em_ray_tracer.constants import (
     relativistic_potential,
     set_default_dtype,
 )
+from em_ray_tracer.fields.rings import RingAxialField, Rings
 from em_ray_tracer.solvers.ode import _error_ratio
 from em_ray_tracer.solvers.params import IntegratorParams
 
@@ -41,14 +42,21 @@ def caught(action) -> list[str]:
     return [str(w.message) for w in found]
 
 
-def trace_ray(height, shift=(0.0, 0.0), paraxial=False, method=IntegratorParams.RK4):
-    lens = RoundFieldLens.glaser(B0=0.05, a=A, z=0.0, shift=shift)
+def trace_ray(
+    height, shift=(0.0, 0.0), paraxial=False, method=IntegratorParams.RK4, lens=None, **settings
+):
+    """``settings`` go to ``ODESolver.nonparaxial``."""
+    lens = lens or RoundFieldLens.glaser(B0=0.05, a=A, z=0.0, shift=shift)
     system = OpticalSystem.from_components(lens, Plane(z=10 * A, name="end"))
     state = torch.zeros(1, 5)
     state[0, 0] = height
     rays = Rays.from_state(state, z=-10 * A, voltage=1e4)
     integrator = method(dz=A / 20)
-    solver = ODESolver.paraxial(integrator) if paraxial else ODESolver.nonparaxial(3, integrator)
+    solver = (
+        ODESolver.paraxial(integrator)
+        if paraxial
+        else ODESolver.nonparaxial(**({"integrator": integrator} | settings))
+    )
     return lambda: RayTracer.from_models(system, rays, solver=solver).trace()
 
 
@@ -64,7 +72,7 @@ def test_rays_beyond_the_convergence_radius_warn(method):
     """A Glaser lens's series converges within |z - ia|, a at its centre."""
     (message,) = caught(trace_ray(1.5 * A, method=method))
     assert "1.5 times the radius" in message and "RoundFieldLens" in message
-    assert caught(trace_ray(0.5 * A, method=method)) == []
+    assert caught(trace_ray(0.9 * A, method=method, field_tolerance=None)) == []
     assert caught(trace_ray(1.5 * A, paraxial=True, method=method)) == []  # linear in r: no series
 
 
@@ -72,6 +80,144 @@ def test_rays_beyond_the_convergence_radius_warn(method):
 def test_the_radius_is_measured_from_the_field_s_own_axis(method):
     assert len(caught(trace_ray(0.0, shift=(1.2 * A, 0.0), method=method))) == 1
     assert caught(trace_ray(1.2 * A, shift=(1.2 * A, 0.0), method=method)) == []
+
+
+def bell(z, B0=0.05, a=A):
+    return B0 / (1 + (z / a) ** 2)
+
+
+def analytical(half_extent=10 * A, z=0.0, **kwargs):
+    return RoundFieldLens.from_axial_analytical(
+        bell, "magnetic", z=z, half_extent=half_extent, **kwargs
+    )
+
+
+STEPS = [
+    IntegratorParams.RK4(dz=A / 20),
+    IntegratorParams.DormandPrince45(dz=A / 20),
+    IntegratorParams.DormandPrince45(adaptive=True, rtol=1e-8),
+]
+
+
+@pytest.mark.parametrize("steps", STEPS, ids=["rk4", "dopri45", "adaptive"])
+@pytest.mark.parametrize("make", [None, analytical], ids=["glaser", "analytical"])
+def test_an_inaccurate_expansion_warns_with_its_error(make, steps):
+    """At the centre of the lens the first term left out at order 3 is 3/8 (r/a)^4 of B0."""
+
+    def messages(height, **settings):
+        lens = make and make(name="bell")
+        return caught(trace_ray(height * A, lens=lens, integrator=steps, **settings))
+
+    (message,) = messages(0.5)  # 3/8 / 16
+    assert "off by an estimated 0.02" in message and "stops at order 3" in message
+    assert ("'bell'" if make else "RoundFieldLens") in message and "tapered" not in message
+    assert messages(0.35) == []  # 0.56%
+    assert messages(0.5, field_tolerance=0.03) == []
+    assert len(messages(0.35, field_tolerance=0.005)) == 1
+
+
+def test_a_higher_order_lowers_the_error():
+    """5/16 (r/a)^6 at order 5: 0.49% at r = a/2, against 2.3% at order 3."""
+    assert caught(trace_ray(0.5 * A, expansion_order=5)) == []
+
+
+def test_only_a_known_radius_replaces_the_error():
+    """Beyond the radius the estimate means nothing, but a function does not know its radius."""
+    (glaser,) = caught(trace_ray(1.5 * A))
+    (function,) = caught(trace_ray(1.5 * A, lens=analytical()))
+    assert "radius within which" in glaser and "estimated" not in glaser
+    assert "estimated" in function
+    assert len(caught(trace_ray(1.5 * A, field_tolerance=None))) == 1
+    assert caught(trace_ray(1.5 * A, lens=analytical(), field_tolerance=None)) == []
+
+
+def test_the_error_is_measured_from_the_field_s_own_axis():
+    lens = dict(lens=analytical(shift=(0.6 * A, 0.0)))
+    assert len(caught(trace_ray(0.0, **lens))) == 1
+    assert caught(trace_ray(0.6 * A, **lens)) == []
+
+
+@pytest.mark.parametrize("paraxial, height", [(True, 0.5), (False, 0.1)])
+def test_no_error_warning_without_an_error(paraxial, height):
+    assert caught(trace_ray(height * A, lens=analytical(), paraxial=paraxial)) == []
+    unpowered = analytical(params={"B0": 0.0})
+    assert caught(trace_ray(0.9 * A, lens=unpowered)) == []
+
+
+def test_electrostatic_fields_warn_too():
+    ring = RingAxialField(Rings([A], [0.0], [1.0]), "electrostatic", 10 * A, scale=0.1)
+    for lens in (
+        RoundFieldLens.schiske(k=0.3, a=A, voltage=1e4, z=0.0),
+        RoundFieldLens(ring, z=0.0),
+    ):
+        (message,) = caught(trace_ray(0.7 * A, lens=lens))
+        assert "estimated" in message
+        assert caught(trace_ray(0.15 * A, lens=lens)) == []
+
+
+def test_the_taper_is_named_where_it_causes_the_error():
+    """Cut off at 3a, the bell is tapered from 1.8a on, over little more than its half-width."""
+    (message,) = caught(trace_ray(0.35 * A, lens=analytical(half_extent=3 * A, name="short")))
+    assert "'short' is tapered to zero there" in message
+
+
+def crossing(*lenses, height, start):
+    system = OpticalSystem.from_components(*lenses, Plane(z=30 * A, name="end"))
+    state = torch.zeros(1, 5)
+    state[0, 0] = height
+    rays = Rays.from_state(state, z=start, voltage=1e4)
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=A / 20))
+    return caught(lambda: RayTracer.from_models(system, rays, solver=solver).trace())
+
+
+def test_a_weak_tail_is_compared_with_the_whole_lens():
+    """At z = 3a the estimate is some 10% of the field there, but below 1% of the peak."""
+    assert crossing(analytical(), height=1.2 * A, start=4 * A) == []
+
+
+def test_overlapping_lenses_are_judged_by_their_summed_field():
+    """Two bells on top of each other with opposite fields leave a weak field and a small error;
+    a sampled profile takes no part."""
+    strong, weaker = analytical(name="one"), analytical(name="two", params={"B0": -0.04})
+    (message,) = crossing(strong, height=0.5 * A, start=-10 * A)
+    assert "'one'" in message
+    assert crossing(strong, weaker, height=0.5 * A, start=-10 * A) == []
+    z = torch.linspace(-10 * A, 10 * A, 401, dtype=get_default_dtype())
+    sampled = RoundFieldLens.from_axial_samples(
+        z, bell(z), kind_set="magnetic", z=0.0, grounded_check=False, name="sampled"
+    )
+    assert crossing(sampled, height=0.5 * A, start=-10 * A) == []
+    (message,) = crossing(strong, sampled, height=0.5 * A, start=-10 * A)
+    assert "'one'" in message and "'sampled'" not in message
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_the_estimate_leaves_rays_and_gradients_as_they_are(checkpoint):
+    def run(tolerance):
+        lens = analytical()
+        lens.learn("field.params.B0", "field.params.a")
+        system = OpticalSystem.from_components(lens, Plane(z=10 * A, name="end"))
+        state = torch.zeros(2, 5)
+        state[:, 0] = torch.tensor([0.2, 0.6]) * A
+        rays = Rays.from_state(state, z=-10 * A, voltage=1e4)
+        integrator = IntegratorParams.RK4(dz=A / 10, checkpoint=checkpoint)
+        solver = ODESolver.nonparaxial(3, integrator, field_tolerance=tolerance)
+        with warnings.catch_warnings(record=True) as found:
+            warnings.simplefilter("always")
+            final = RayTracer.from_models(system, rays, solver=solver).trace().final.state
+            gradients = torch.autograd.grad(final[:, 0].sum(), list(lens.field.params.values()))
+        return len(found), final.detach(), gradients
+
+    (warned, final, gradients), (silent, final_off, gradients_off) = run(0.01), run(None)
+    assert (warned, silent) == (1, 0)
+    assert torch.equal(final, final_off)
+    assert all(torch.equal(g, h) for g, h in zip(gradients, gradients_off, strict=True))
+
+
+@pytest.mark.parametrize("tolerance", [0, -0.01, math.nan])
+def test_a_tolerance_is_positive_or_none(tolerance):
+    with pytest.raises(ValueError, match="field_tolerance"):
+        ODESolver.nonparaxial(field_tolerance=tolerance)
 
 
 def test_radii_of_the_analytic_fields():

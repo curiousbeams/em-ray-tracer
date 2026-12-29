@@ -52,6 +52,16 @@ def test_dopri45_can_be_configured(solver):
     assert SolverBase.from_params(config).integrator == expected
 
 
+def test_the_field_tolerance_can_be_configured():
+    def tolerance(**config):
+        solver = SolverBase.from_params({"name": "nonparaxial", **config})
+        return solver.equations.field_tolerance
+
+    assert tolerance() == ODESolver.nonparaxial().equations.field_tolerance == 0.01
+    assert tolerance(field_tolerance=1e-3) == 1e-3
+    assert tolerance(field_tolerance=None) is None
+
+
 def test_equal_steps_ignore_the_settings_of_adaptive_steps():
     """Without an error or a warning, so that ``adaptive`` alone switches between the two."""
     system = OpticalSystem.from_components(RoundFieldLens.glaser(B0=0.05, a=1e-3, z=0.0))
