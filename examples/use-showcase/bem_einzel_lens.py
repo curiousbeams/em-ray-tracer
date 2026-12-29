@@ -1,9 +1,9 @@
 """An einzel lens solved with ring-charge boundary elements, traced with ring-sum fields.
 
 Three coaxial tubes of radius R = 2 mm: a 4 mm middle tube between two 20 mm outer ones, with
-1 mm gaps. A short boundary-element solve (numpy only) puts a surface charge on each tube, as
-rings. On the axis the potential of the rings is a sum, phi(0, z) = sum_i c_i / R_i, whose
-derivatives ``fields.rings`` evaluates in closed form at every order.
+1 mm gaps. ``fields.RoundBEM`` puts a surface charge on each tube, as rings. On the axis the
+potential of the rings is a sum, phi(0, z) = sum_i c_i / R_i, whose derivatives ``fields.rings``
+evaluates in closed form at every order.
 
 1. Solve once per electrode at 1 V, so one set of rings serves every set of voltages: the
    field's ``scale`` holds one voltage per electrode.
@@ -13,7 +13,9 @@ derivatives ``fields.rings`` evaluates in closed form at every order.
 3. Learn: the middle voltage that gives a 30 mm focal length, with LBFGS on the focal length,
    which em-ray-tracer differentiates with respect to the voltage (``field.scale``).
 4. Shift: the lens moved 1 µm sideways adds a dipole harmonic, a_1 = dx phi''/2, here a
-   ``RingMultipoleField``; the image moves as it does for the lens shifted by em-ray-tracer.
+   ``RingMultipoleField`` from ``RoundBEM.dipole_rings``; the image moves as it does for the lens
+   shifted by em-ray-tracer. Moving the middle tube alone, which em-ray-tracer's own shift
+   cannot do, moves the image by a different amount.
 
 Handing the same sum to ``RoundFieldLens.from_axial_analytical`` gives the same numbers, but its
 derivatives nest autograd over every ring at every z of the trace, which takes gigabytes.
@@ -27,7 +29,6 @@ Run (about 20 s): uv run python examples/use-showcase/bem_einzel_lens.py [output
 import sys
 
 import matplotlib.pyplot as plt
-import numpy as np
 import torch
 
 from em_ray_tracer import (
@@ -41,12 +42,11 @@ from em_ray_tracer import (
     RayTracer,
 )
 from em_ray_tracer.components import MultipoleFieldLens, RoundFieldLens
-from em_ray_tracer.fields import RingAxialField, RingMultipoleField, Rings
+from em_ray_tracer.fields import RingAxialField, RingMultipoleField, RoundBEM
 from em_ray_tracer.solvers.params import IntegratorParams
 
 torch.set_default_dtype(torch.float64)
 
-EPS0 = 8.8541878128e-12
 R, MIDDLE, GAP, OUTER = 2e-3, 4e-3, 1e-3, 20e-3
 TUBES = [  # (z start, z end, panels): entrance, middle, exit
     (-MIDDLE / 2 - GAP - OUTER, -MIDDLE / 2 - GAP, 100),
@@ -58,50 +58,16 @@ BEAM = 10e3  # beam voltage [V]
 V_MIDDLE = -5e3
 Z_OBJECT = -200e-3
 DZ = 0.05e-3
-GAUSS_X, GAUSS_W = np.polynomial.legendre.leggauss(8)
-
-
-def ellipk(m):
-    """The complete elliptic integral K(m), from the arithmetic-geometric mean."""
-    a, b = np.ones_like(m), np.sqrt(1 - m)
-    for _ in range(12):
-        a, b = (a + b) / 2, np.sqrt(a * b)
-    return np.pi / (2 * a)
 
 
 def solve():
-    """Surface charges for each electrode at 1 V and the others at 0 V.
-
-    Each tube is a thin sheet split into panels, finer towards its ends, where the charge
-    piles up. Panel j carries a uniform surface charge sigma_j; a ring of it of length ds holds
-    sigma_j 2 pi R ds and gives the potential sigma_j R ds K(m) / (pi eps0 d) at a distance d
-    from its far side, with m = 4 R r / d^2. Requiring 1 V or 0 V at every panel's midpoint
-    gives a dense linear system with one right-hand side per electrode. A panel's own potential
-    at its midpoint is that of a short band, sigma L / (2 pi eps0) (ln(16 R / L) + 1).
-
-    Returns the rings of the axial sum: radius, z, and weight per electrode."""
-    edges = [
-        z0 + (z1 - z0) * (1 - np.cos(np.pi * np.arange(n + 1) / n)) / 2 for z0, z1, n in TUBES
-    ]
-    lo = np.concatenate([e[:-1] for e in edges])
-    hi = np.concatenate([e[1:] for e in edges])
-    electrode = np.concatenate([np.full(n, k) for k, (_, _, n) in enumerate(TUBES)])
-    mid, length = (lo + hi) / 2, hi - lo
-    z_ring = mid[:, None] + GAUSS_X * length[:, None] / 2  # (panel, node)
-    ds = GAUSS_W * length[:, None] / 2
-
-    d2 = (2 * R) ** 2 + (mid[:, None, None] - z_ring[None]) ** 2  # collocation point, panel, node
-    G = (
-        R * ds * ellipk(np.clip(4 * R * R / d2, 0, 1 - 1e-16)) / (np.pi * EPS0 * np.sqrt(d2))
-    ).sum(-1)
-    G[np.diag_indices_from(G)] = length / (2 * np.pi * EPS0) * (np.log(16 * R / length) + 1)
-    unit = (electrode[:, None] == np.arange(len(TUBES))).astype(float)  # (panel, electrode)
-    sigma = np.linalg.solve(G, unit)
-
-    # on the axis a ring of charge q gives q / (4 pi eps0 R_i): weight sigma R ds / (2 eps0)
-    weight = sigma[:, None, :] * (R * ds / (2 * EPS0))[..., None]  # (panel, node, electrode)
-    radius = np.full(z_ring.size, R)
-    return radius, z_ring.ravel(), weight.reshape(-1, len(TUBES))
+    """The three tubes as thin sheets, cut into panels that are finer towards their ends,
+    where the charge piles up (cosine spacing), and solved once per electrode at 1 V."""
+    bem = RoundBEM()
+    for z0, z1, n in TUBES:
+        bem.electrode([(R, z0), (R, z1)], n=n, grade=1.0)
+    bem.solve()
+    return bem
 
 
 def trace_cone(lens, z_image, solver):
@@ -111,9 +77,9 @@ def trace_cone(lens, z_image, solver):
 
 
 def main(output=None):
-    radius, z_ring, weight = solve()
-    rings = Rings(radius, z_ring, weight)  # three sums, one per electrode
-    print(f"{len(z_ring)} rings on {len(TUBES)} electrodes")
+    bem = solve()
+    rings = bem.rings()  # three sums, one per electrode, two rings per panel
+    print(f"{bem.panels} panels, {rings.radius.numel()} rings on {bem.electrodes} electrodes")
 
     # 1-2. one voltage per electrode
     field = RingAxialField(rings, "electrostatic", HALF, scale=[0.0, V_MIDDLE, 0.0])
@@ -134,7 +100,7 @@ def main(output=None):
     # 3. learn the middle voltage for f = 30 mm: the middle electrode's sum alone, times its
     #    voltage, which is the parameter "field.scale"
     middle = RoundFieldLens(
-        RingAxialField(Rings(radius, z_ring, weight[:, 1]), "electrostatic", HALF, scale=V_MIDDLE),
+        RingAxialField(bem.rings(electrodes=[1]), "electrostatic", HALF, scale=V_MIDDLE),
         z=0.0,
         name="einzel",
     ).learn("field.scale")
@@ -147,20 +113,21 @@ def main(output=None):
     v_learned = float(middle.field.scale.detach())
     print(f"learned middle voltage {v_learned:.2f} V: f = {float(f) * 1e3:.6f} mm (target 30 mm)")
 
-    # 4. the lens moved by dx along x: to first order a dipole harmonic a_1 = dx phi''/2, which
-    #    is half the second derivative of the same rings
+    # 4. the lens moved by dx along x: to first order a dipole harmonic a_1 = dx phi''/2; with
+    #    every electrode moved the corrections cancel, with one alone they don't
     dx = 1e-6
-    shifted = MultipoleFieldLens(
-        RingMultipoleField(
-            {0: rings, 1: Rings(radius, z_ring, weight * dx / 2, derivative=2)},
-            "electrostatic",
-            HALF,
-            scale=[0.0, V_MIDDLE, 0.0],
-        ),
-        z=0.0,
+
+    def dipole(electrodes):
+        harmonics = {0: rings, 1: bem.dipole_rings(electrodes, shift=dx)}
+        field = RingMultipoleField(harmonics, "electrostatic", HALF, scale=[0.0, V_MIDDLE, 0.0])
+        return MultipoleFieldLens(field, z=0.0)
+
+    models = (
+        ("dipole harmonic", dipole([0, 1, 2])),
+        ("shifted lens", RoundFieldLens(field, z=0.0, shift=(dx, 0.0))),
+        ("middle tube alone", dipole([1])),
     )
-    moved = RoundFieldLens(field, z=0.0, shift=(dx, 0.0))
-    for name, model in (("dipole harmonic", shifted), ("shifted lens", moved)):
+    for name, model in models:
         with torch.no_grad():
             fit = trace_cone(model, float(z_image), solver).fit_aberrations(
                 AberrationBasis.axial(3)
