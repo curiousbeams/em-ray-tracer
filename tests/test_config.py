@@ -1,5 +1,6 @@
 """Entry points: config dataclasses, dict parsing, system round trips, ray constructors."""
 
+import math
 import warnings
 
 import pytest
@@ -79,10 +80,13 @@ def test_unsupported_integrator_raises_when_the_solver_is_built(build, integrato
         build(integrator=integrator)
 
 
-@pytest.mark.parametrize("build", [ODESolver.paraxial, ODESolver.nonparaxial])
-def test_adaptive_steps_raise_when_the_solver_is_built(build):
-    with pytest.raises(NotImplementedError, match="adaptive=False"):
-        build(integrator=IntegratorParams.DormandPrince45(adaptive=True))
+@pytest.mark.parametrize("bad", [0.0, -1e-4, math.nan])
+@pytest.mark.parametrize("name", ["dz", "dz_max"])
+def test_a_step_that_is_not_positive_raises_when_the_solver_is_built(name, bad):
+    """Only for adaptive steps: equal ones ignore ``dz_max``."""
+    with pytest.raises(ValueError, match=rf"{name}.*positive"):
+        ODESolver.paraxial(IntegratorParams.DormandPrince45(adaptive=True, **{name: bad}))
+    ODESolver.paraxial(IntegratorParams.DormandPrince45(dz_max=bad))
 
 
 @pytest.mark.parametrize("integrator", ["velocity_verlet", "boris"])

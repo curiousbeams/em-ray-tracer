@@ -4,6 +4,7 @@ evaluation. Run the suite with ``--device cuda`` or ``--device mps`` to exercise
 
 import math
 import warnings
+import weakref
 
 import pytest
 import torch
@@ -282,13 +283,118 @@ def test_dopri45_takes_six_evaluations_per_step_from_one_table(equations, lens, 
         assert bound.field.misses == 0
 
 
-@METHODS
+@pytest.mark.parametrize(
+    "params",
+    [
+        IntegratorParams.RK4(),
+        IntegratorParams.DormandPrince45(),
+        IntegratorParams.DormandPrince45(adaptive=True),
+    ],
+    ids=["rk4", "equal", "adaptive"],
+)
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
-def test_a_span_of_zero_length_leaves_the_rays_as_they_are(solver, method):
+def test_a_span_of_zero_length_leaves_the_rays_as_they_are(solver, params):
     lens = RoundFieldLens.glaser(**GLASER)
     rays = Rays.from_disk(1e-3, 5, z=GLASER["z"], voltage=VOLTAGE)
-    out = make_solver(solver, method()).cross(FieldSpan(lens.z, lens.z, (lens,)), rays)[0]
+    out = make_solver(solver, params).cross(FieldSpan(lens.z, lens.z, (lens,)), rays)[0]
     assert torch.equal(out.state, rays.state)
+
+
+# --- adaptive steps: what one tried step costs, and what a rejected one leaves behind ---
+
+# towards the lens the steps have to shrink from the first one on: 10 of 54 are rejected
+REJECTING = dict(adaptive=True, dz=2e-3, dz_max=2e-3, rtol=1e-6)
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("checkpoint", [False, 4])
+def test_an_adaptive_step_takes_six_evaluations_from_a_table_of_its_own(checkpoint):
+    """A rejected step included: its first stage is still that of the next one. With
+    ``checkpoint`` the trace is repeated on the accepted steps, from one table for all."""
+    eq, lens = counting(NonParaxialEquations), RoundFieldLens.glaser(**GLASER)
+    lens.z.requires_grad_(True)
+    params = IntegratorParams.DormandPrince45(checkpoint=checkpoint, **REJECTING)
+    rays = Rays.from_disk(1e-3, 5, z=GLASER["z"] - 5e-3, voltage=VOLTAGE)
+    span, snapshots = FieldSpan(lens.z - 5e-3, lens.z + 4e-3, (lens,)), []
+    ODESolver(eq(), params).cross(span, rays, snapshots=snapshots)
+
+    accepted, tables = len(snapshots), [z for _, z in eq.copies]
+    if checkpoint:
+        repeat = tables.pop()
+        assert repeat.shape == (5 * accepted + 1,) and bool((repeat.diff() > 0).all())
+        eq.calls -= 6 * accepted + math.ceil(accepted / checkpoint)
+    tried = len(tables)
+    assert tried > accepted + 5  # or this test sees too few rejected steps
+    assert all(z.shape == (6,) for z in tables)
+    assert eq.calls == 6 * tried + 1
+
+
+def test_an_adaptive_step_reads_the_device_once(monkeypatch):
+    """Apart from what a field profile reads for a table, which this uniform focusing has not."""
+
+    class Uniform(ParaxialEquations):
+        steps = 0
+
+        def bind(self, field_component, voltage):
+            super().bind(field_component, voltage)
+            k2 = 1e6  # 1/m^2: a period of 6 mm
+            self.f = lambda z, s, index=None: torch.stack(
+                [s[..., 1], -k2 * s[..., 0], s[..., 3], -k2 * s[..., 2], 0 * s[..., 4]], dim=-1
+            )
+
+        def tabulate(self, z):
+            Uniform.steps += 1
+
+    reads = []  # ``tolist`` copies a whole tensor to the host at once, unseen by HostReads
+    tolist = torch.Tensor.tolist
+    monkeypatch.setattr(torch.Tensor, "tolist", lambda t: reads.append(t) or tolist(t))
+    lens, counts = RoundFieldLens.glaser(**GLASER), []
+    rays = Rays.from_disk(1e-3, 5, z=float(lens.z_start), voltage=VOLTAGE)
+    for rtol in (1e-2, 1e-4):
+        Uniform.steps = 0
+        reads.clear()
+        with HostReads() as host:
+            params = IntegratorParams.DormandPrince45(adaptive=True, rtol=rtol)
+            ODESolver(Uniform(), params).integrate(lens, rays)
+        counts.append((Uniform.steps, host.count + len(reads)))
+    (few, reads_few), (many, reads_many) = counts
+    assert many > few + 20
+    assert reads_many - reads_few == many - few
+
+
+@pytest.mark.float64
+def test_a_rejected_step_leaves_nothing_in_memory():
+    """With gradients every accepted step stays in the graph, table and all. Kept as well, the
+    rejected ones would add their share."""
+
+    class Saved:  # a tensor kept for backward, gone when torch drops the graph that needs it
+        def __init__(self, value):
+            self.value = value.detach()  # its own graph would close a cycle and never go
+
+    def trace(params):
+        """The accepted steps, and the tensors that the graph keeps for them."""
+        kept = weakref.WeakSet()
+
+        def keep(value):
+            kept.add(saved := Saved(value))
+            return saved
+
+        lens, snapshots = RoundFieldLens.glaser(**GLASER), []
+        lens.field.B0.requires_grad_(True)
+        rays = Rays.from_disk(1e-3, 5, z=GLASER["z"] - 5e-3, voltage=VOLTAGE)
+        span = FieldSpan(lens.z - 5e-3, lens.z + 4e-3, (lens,))
+        with torch.autograd.graph.saved_tensors_hooks(keep, lambda saved: saved.value):
+            ODESolver.nonparaxial(3, params).cross(span, rays, snapshots=snapshots)
+        return len(snapshots), len(kept)
+
+    rejecting = trace(IntegratorParams.DormandPrince45(**REJECTING))
+    # none of these is rejected, and two different numbers of them give the count per step
+    short = {"adaptive": True, "rtol": 1e-2, "atol": 1.0, "dz": 1.0}
+    (n, few), (m, many) = (
+        trace(IntegratorParams.DormandPrince45(dz_max=dz_max, **short)) for dz_max in (3e-4, 1e-4)
+    )
+    per_step = (many - few) / (m - n)
+    assert rejecting[1] == few + per_step * (rejecting[0] - n)
 
 
 # --- memory: a trace's footprint, checkpointed backward and chunked spline evaluation ---

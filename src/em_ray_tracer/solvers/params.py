@@ -62,8 +62,10 @@ class IntegratorParams:
         Equal steps are the better choice for an optimization. They depend only on the length of
         each field span, so with the planes and lenses in place the result is a smooth function of
         the lens strengths. Adaptive steps move, appear and disappear as any parameter changes,
-        and the result jumps with them by about the tolerance. They are not implemented yet:
-        building a solver with ``adaptive=True`` raises ``NotImplementedError``.
+        and the result jumps with them by about the tolerance. All rays share them. Rays that an
+        aperture stopped (``Rays.alive``) don't count, so their own error can be larger. A ray
+        that no step is short enough for, because it diverges, becomes NaN there, with a warning,
+        and the others go on.
 
         - ``dz`` [m]: the longest equal step. A field span is divided into the fewest equal steps
           that are no longer than this. With ``adaptive``, the first step tried in each span.
