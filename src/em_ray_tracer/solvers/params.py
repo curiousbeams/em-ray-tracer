@@ -17,14 +17,15 @@ from em_ray_tracer.optimize.params import _parse
 class IntegratorParams:
     """Numerical integrators for the ODE solvers.
 
-    Only RK4 is implemented in ``ODESolver``. The others are placeholders: they can be written
-    down as a config, but building a solver with one raises ``NotImplementedError``.
+    ``ODESolver`` integrates with RK4 (the default) or DormandPrince45, which both suit the
+    z-domain ray equations. The others are placeholders: they can be written down as a config,
+    but building a solver with one raises ``NotImplementedError``.
 
-    RK4 and DormandPrince45 suit the z-domain ray equations. VelocityVerlet is second-order
-    and symplectic only when the force does not depend on velocity. The magnetic force does,
-    and so does the damping term (phi'/2phi) r' of the electrostatic z-domain equation, so
-    Verlet is not recommended for either. For time-domain Lorentz tracing through field maps
-    use Boris, the standard energy-conserving pusher for magnetic fields.
+    VelocityVerlet is second-order and symplectic only when the force does not depend on
+    velocity. The magnetic force does, and so does the damping term (phi'/2phi) r' of the
+    electrostatic z-domain equation, so Verlet is not recommended for either. For time-domain
+    Lorentz tracing through field maps use Boris, the standard energy-conserving pusher for
+    magnetic fields.
     """
 
     @dataclass
@@ -51,11 +52,41 @@ class IntegratorParams:
 
     @dataclass
     class DormandPrince45:
-        """Adaptive embedded RK4(5) with error control."""
+        """Dormand-Prince 5(4): fifth-order Runge-Kutta steps with an error estimate. The steps
+        are equal, or with ``adaptive`` they follow the estimate.
 
+        A step evaluates the ray equation 6 times, against 4 for RK4, but the error of a trace
+        falls as dz^5 instead of dz^4 (``test_equal_steps_converge_at_fifth_order``), so a high
+        accuracy takes fewer, longer steps.
+
+        Equal steps are the better choice for an optimization. They depend only on the length of
+        each field span, so with the planes and lenses in place the result is a smooth function of
+        the lens strengths. Adaptive steps move, appear and disappear as any parameter changes,
+        and the result jumps with them by about the tolerance. They are not implemented yet:
+        building a solver with ``adaptive=True`` raises ``NotImplementedError``.
+
+        - ``dz`` [m]: the longest equal step. A field span is divided into the fewest equal steps
+          that are no longer than this. With ``adaptive``, the first step tried in each span.
+        - ``adaptive``: whether the error estimate sets the steps. If not, ``rtol``, ``atol`` and
+          ``dz_max`` have no effect.
+        - ``rtol`` (dimensionless): the error allowed in one adaptive step, as a fraction of the
+          largest distance from the axis, and for slopes of the largest slope, that the ray has
+          reached in the span. A value below 100 times the machine epsilon of the dtype is
+          raised to that.
+        - ``atol`` [m for positions, dimensionless for slopes]: the error allowed on top of that,
+          which matters for rays that stay close to the axis.
+        - ``dz_max`` [m]: the longest adaptive step, so that no step jumps over a narrow field.
+          None: 1/50 of the shortest field in the span.
+        - ``checkpoint``: the number of steps between the states kept for a backward pass, as for
+          ``RK4``.
+        """
+
+        dz: float = 1e-4
+        adaptive: bool = False
         rtol: float = 1e-10
         atol: float = 1e-14
         dz_max: float | None = None
+        checkpoint: bool | int = False
         _name: ClassVar[str] = "dopri45"
 
     @dataclass

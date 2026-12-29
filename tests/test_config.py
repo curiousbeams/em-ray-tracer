@@ -1,5 +1,7 @@
 """Entry points: config dataclasses, dict parsing, system round trips, ray constructors."""
 
+import warnings
+
 import pytest
 import torch
 
@@ -14,6 +16,7 @@ from em_ray_tracer import (
     Plane,
     Rays,
     RayTracer,
+    RoundFieldLens,
     SchedulerParams,
     SolverBase,
     SolverParams,
@@ -35,27 +38,60 @@ def test_solver_params_parse_and_build():
     assert isinstance(tm, TransferMatrixSolver) and tm.order == 1
 
 
-UNSUPPORTED_INTEGRATORS = [
-    IntegratorParams.DormandPrince45(),
-    IntegratorParams.VelocityVerlet(),
-    IntegratorParams.Boris(),
-]
+def test_dopri45_defaults_and_field_order():
+    """The settings by position, in the order they are documented, are the defaults."""
+    dopri45 = IntegratorParams.DormandPrince45
+    assert dopri45() == dopri45(1e-4, False, 1e-10, 1e-14, None, False)
+
+
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+def test_dopri45_can_be_configured(solver):
+    config = {"name": solver, "integrator": {"name": "dopri45", "dz": 1e-6, "checkpoint": 20}}
+    expected = IntegratorParams.DormandPrince45(dz=1e-6, checkpoint=20)
+    assert SolverBase.from_params(config).integrator == expected
+
+
+def test_equal_steps_ignore_the_settings_of_adaptive_steps():
+    """Without an error or a warning, so that ``adaptive`` alone switches between the two."""
+    system = OpticalSystem.from_components(RoundFieldLens.glaser(B0=0.05, a=1e-3, z=0.0))
+    rays = Rays.from_cone(1e-3, n_azimuthal=4, n_shells=1, z=-1e-2, voltage=1e4)
+
+    def final(**unused):
+        config = {"name": "dopri45", "dz": 1e-3, "adaptive": False, **unused}
+        solver = SolverBase.from_params({"name": "paraxial", "integrator": config})
+        return solver.trace(system, rays, z_end=1e-2).final.state
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert torch.equal(final(rtol=1e-2, atol=1.0, dz_max=1e-5), final())
+
+
+UNSUPPORTED_INTEGRATORS = [IntegratorParams.VelocityVerlet(), IntegratorParams.Boris()]
 
 
 @pytest.mark.parametrize("integrator", UNSUPPORTED_INTEGRATORS, ids=lambda i: i._name)
 @pytest.mark.parametrize("build", [ODESolver.paraxial, ODESolver.nonparaxial])
 def test_unsupported_integrator_raises_when_the_solver_is_built(build, integrator):
-    with pytest.raises(NotImplementedError, match=rf"{type(integrator).__name__}.*RK4"):
+    """And names the integrators that do work."""
+    with pytest.raises(
+        NotImplementedError, match=rf"{type(integrator).__name__}.*RK4.*DormandPrince45"
+    ):
         build(integrator=integrator)
 
 
-@pytest.mark.parametrize("integrator", ["dopri45", "velocity_verlet", "boris"])
+@pytest.mark.parametrize("build", [ODESolver.paraxial, ODESolver.nonparaxial])
+def test_adaptive_steps_raise_when_the_solver_is_built(build):
+    with pytest.raises(NotImplementedError, match="adaptive=False"):
+        build(integrator=IntegratorParams.DormandPrince45(adaptive=True))
+
+
+@pytest.mark.parametrize("integrator", ["velocity_verlet", "boris"])
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
 def test_unsupported_integrator_in_a_config_raises_when_the_tracer_is_built(solver, integrator):
     """Before any ray is traced, and without a field in the system to trip over."""
     system = OpticalSystem.from_components(ThinLens(power=1.0, z=1.0))
     config = {"name": solver, "integrator": {"name": integrator}}
-    with pytest.raises(NotImplementedError, match="only IntegratorParams.RK4 is implemented"):
+    with pytest.raises(NotImplementedError, match="ODESolver cannot integrate with"):
         RayTracer.from_models(system, Rays.principal(), solver=config)
 
 

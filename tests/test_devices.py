@@ -7,9 +7,11 @@ import warnings
 
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from em_ray_tracer import (
     IntegratorParams,
+    MultipoleFieldLens,
     ODESolver,
     OpticalSystem,
     Plane,
@@ -23,6 +25,8 @@ from em_ray_tracer import (
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.components.field_lenses import FieldLens
 from em_ray_tracer.interpolation import b_spline
+from em_ray_tracer.solvers import NonParaxialEquations, ParaxialEquations
+from em_ray_tracer.system import FieldPiece, FieldSpan
 
 VOLTAGE = 1e4
 GLASER = dict(B0=1.0, a=1e-3, z=60e-3, extent=60)  # the C30 geometry
@@ -50,6 +54,13 @@ def make_solver(name: str, params=None):
     if name == "paraxial":
         return ODESolver.paraxial(params)
     return ODESolver.nonparaxial(3, params)
+
+
+METHODS = pytest.mark.parametrize(
+    "method",
+    [IntegratorParams.RK4, IntegratorParams.DormandPrince45],
+    ids=lambda method: method._name,
+)
 
 
 @pytest.fixture
@@ -158,19 +169,46 @@ def test_cpu_built_system_moves_with_to(solver):
     torch.testing.assert_close(moved.cpu(), expected, **tol)
 
 
-# --- the step loop never waits on the host (CUDA only: its sync debug mode counts) ---
+# --- the step loop never waits on the host ---
+
+
+class HostReads(TorchDispatchMode):
+    """Counts the values read back from the device: ``float()``, ``bool()``, ``.item()``."""
+
+    count = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        self.count += func is torch.ops.aten._local_scalar_dense.default
+        return func(*args, **(kwargs or {}))
+
+
+@METHODS
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+def test_step_loop_reads_nothing_back(solver, method):
+    """On any device: a trace reads as many values with five times the steps."""
+    _, system = glaser_system()
+    rays = Rays.from_disk(1e-3, 5, voltage=VOLTAGE)
+
+    def reads(dz):
+        with HostReads() as host:
+            make_solver(solver, method(dz=dz)).trace(system, rays)
+        return host.count
+
+    assert 0 < reads(1e-3) == reads(2e-4)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@METHODS
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
-def test_step_loop_has_no_host_syncs(solver):
-    """Host syncs per trace do not grow with the number of steps."""
+def test_step_loop_has_no_host_syncs(solver, method):
+    """Host syncs per trace do not grow with the number of steps. CUDA's sync debug mode counts
+    every kind, also those that read no value."""
     _, system = glaser_system()
     system.to("cuda")
     rays = Rays.from_disk(10e-3, 100, voltage=VOLTAGE, device="cuda")
 
     def syncs(dz):
-        solver_ = make_solver(solver, IntegratorParams.RK4(dz=dz))
+        solver_ = make_solver(solver, method(dz=dz))
         solver_.trace(system, rays)  # warm: tables, plans
         torch.cuda.synchronize()
         with warnings.catch_warnings(record=True) as caught:
@@ -187,19 +225,86 @@ def test_step_loop_has_no_host_syncs(solver):
     assert abs(syncs(2e-5) - syncs(2e-4)) <= 2
 
 
+# --- Dormand-Prince reads every stage from one table per span ---
+
+
+def counting(equations):
+    """``equations`` with a count of their evaluations, and with the copies the solver makes of
+    them, one for each span."""
+
+    class Counting(equations):
+        calls, copies = 0, []
+
+        def __call__(self, *args, **kwargs):
+            Counting.calls += 1
+            return super().__call__(*args, **kwargs)
+
+        def tabulate(self, z):
+            Counting.copies.append((self, z))
+            super().tabulate(z)
+
+    return Counting
+
+
+def quadrupole_lens():
+    return MultipoleFieldLens.from_axial_analytical(
+        {2: lambda z: 3.0 / (1 + (z / 1e-3) ** 2)}, "magnetic", z=60e-3, half_extent=10e-3
+    )
+
+
+@pytest.mark.parametrize("checkpoint", [False, 4])
+@pytest.mark.parametrize(
+    "equations, lens",
+    [
+        (ParaxialEquations, lambda: RoundFieldLens.glaser(**GLASER)),
+        (NonParaxialEquations, lambda: RoundFieldLens.glaser(**GLASER)),
+        (NonParaxialEquations, quadrupole_lens),
+    ],
+    ids=["paraxial", "round", "multipole"],
+)
+def test_dopri45_takes_six_evaluations_per_step_from_one_table(equations, lens, checkpoint):
+    """A stage without a row in the table would be evaluated on the fly: the same rays, slower."""
+    n, lens, eq = 10, lens(), counting(equations)
+    lens.z.requires_grad_(True)  # a trace without gradients is not cut into segments
+    z0, z1 = lens.z - 5e-3, lens.z + 4e-3
+    params = IntegratorParams.DormandPrince45(dz=9e-3 / (n - 0.5), checkpoint=checkpoint)
+    rays = Rays.from_disk(1e-3, 5, z=float(z0.detach()), voltage=VOLTAGE)
+    axial = lens.is_field == "axial"
+    span = FieldSpan(z0, z1, (lens,)) if axial else FieldPiece(z0, z1, lens)
+    ODESolver(eq(), params).cross(span, rays)
+
+    segments = math.ceil(n / checkpoint) if checkpoint else 1
+    assert eq.calls == 6 * n + segments  # each segment starts with an evaluation of its own
+    ((bound, z),) = eq.copies  # one table
+    assert z.shape == (5 * n + 1,) and bool((z.diff() > 0).all())
+    assert z[0] == z0 and z[-1] == z1
+    if equations is NonParaxialEquations:  # the paraxial table has no fallback to count
+        assert bound.field.misses == 0
+
+
+@METHODS
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+def test_a_span_of_zero_length_leaves_the_rays_as_they_are(solver, method):
+    lens = RoundFieldLens.glaser(**GLASER)
+    rays = Rays.from_disk(1e-3, 5, z=GLASER["z"], voltage=VOLTAGE)
+    out = make_solver(solver, method()).cross(FieldSpan(lens.z, lens.z, (lens,)), rays)[0]
+    assert torch.equal(out.state, rays.state)
+
+
 # --- memory: a trace's footprint, checkpointed backward and chunked spline evaluation ---
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@METHODS
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
-def test_trace_memory_does_not_grow_with_steps(solver):
+def test_trace_memory_does_not_grow_with_steps(solver, method):
     """Without gradients or snapshots a trace holds a few states, not one per step."""
     _, system = glaser_system()
     system.to("cuda")
     rays = Rays.from_disk(10e-3, 100_000, voltage=VOLTAGE, device="cuda")  # 4 MB a state
 
     def peak(dz):
-        solver_ = make_solver(solver, IntegratorParams.RK4(dz=dz))
+        solver_ = make_solver(solver, method(dz=dz))
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         base = torch.cuda.memory_allocated()
@@ -211,27 +316,50 @@ def test_trace_memory_does_not_grow_with_steps(solver):
     assert peak(2e-5) < 2 * peak(2e-4)  # ~3000 against ~300 steps
 
 
+def spot_gradients(solver, integrator, **misalignment):
+    """Of the RMS spot in a plane inside the field, to the field strength and to the z of the
+    plane, which moves the last span's grid."""
+    lens = RoundFieldLens.glaser(**GLASER, **misalignment)
+    lens.field.B0.requires_grad_(True)
+    plane = Plane(z=Z_IMG, name="img")
+    plane.learn("z")
+    system = OpticalSystem.from_components(lens, plane)
+    out = make_solver(solver, integrator).trace(
+        system, Rays.from_disk(10e-3, 50, voltage=VOLTAGE)
+    )["img"]
+    (out.x**2 + out.y**2).mean().sqrt().backward()
+    return lens.field.B0.grad, plane.z.grad
+
+
+@METHODS
 @pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
 @pytest.mark.parametrize("checkpoint", [True, 7])
-def test_checkpointed_gradients_are_identical(solver, checkpoint):
-    """Checkpointing recomputes the same operations, so the gradients agree bit for bit,
-    including that of a plane inside the field, which moves the last span's grid."""
+def test_checkpointed_gradients_are_identical(solver, checkpoint, method):
+    """Checkpointing recomputes the same operations, so the gradients agree bit for bit. The
+    first stage of a Dormand-Prince segment repeats the last one of the step before it, from the
+    same row of the table."""
+    got, want = (
+        spot_gradients(solver, method(dz=4e-4, checkpoint=ckpt)) for ckpt in (checkpoint, False)
+    )
+    torch.testing.assert_close(got, want, rtol=0, atol=0)
 
-    def grads(ckpt):
-        lens = RoundFieldLens.glaser(**GLASER)
-        lens.field.B0.requires_grad_(True)
-        plane = Plane(z=Z_IMG, name="img")
-        plane.learn("z")
-        system = OpticalSystem.from_components(lens, plane)
-        params = IntegratorParams.RK4(dz=4e-4, checkpoint=ckpt)
-        out = make_solver(solver, params).trace(
-            system, Rays.from_disk(10e-3, 50, voltage=VOLTAGE)
-        )["img"]
-        (out.x**2 + out.y**2).mean().sqrt().backward()
-        return lens.field.B0.grad, plane.z.grad
 
-    for got, want in zip(grads(checkpoint), grads(False)):
-        torch.testing.assert_close(got, want, rtol=0, atol=0)
+@pytest.mark.float64
+@pytest.mark.parametrize("solver", ["paraxial", "nonparaxial"])
+@pytest.mark.parametrize("checkpoint", [True, 7])
+def test_checkpointed_dopri45_gradients_agree_in_a_tilted_lens(solver, checkpoint):
+    """Not bit for bit: the frame of a tilted lens reads z itself. A segment computes the z of
+    its first stage from the start of the span, and the stage it repeats got the same z from the
+    start of the step before, which rounds differently."""
+    got, want = (
+        spot_gradients(
+            solver,
+            IntegratorParams.DormandPrince45(dz=4e-4, checkpoint=ckpt),
+            tilt=(5e-3, -2e-3),
+        )
+        for ckpt in (checkpoint, False)
+    )
+    torch.testing.assert_close(got, want, rtol=1e-12, atol=0)  # about 1e-14 here
 
 
 def test_spline_chunks_match_one_block(monkeypatch):

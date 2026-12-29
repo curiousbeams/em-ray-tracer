@@ -33,28 +33,37 @@ def caught(action) -> list[str]:
     return [str(w.message) for w in found]
 
 
-def trace_ray(height, shift=(0.0, 0.0), paraxial=False):
+def trace_ray(height, shift=(0.0, 0.0), paraxial=False, method=IntegratorParams.RK4):
     lens = RoundFieldLens.glaser(B0=0.05, a=A, z=0.0, shift=shift)
     system = OpticalSystem.from_components(lens, Plane(z=10 * A, name="end"))
     state = torch.zeros(1, 5)
     state[0, 0] = height
     rays = Rays.from_state(state, z=-10 * A, voltage=1e4)
-    integrator = IntegratorParams.RK4(dz=A / 20)
+    integrator = method(dz=A / 20)
     solver = ODESolver.paraxial(integrator) if paraxial else ODESolver.nonparaxial(3, integrator)
     return lambda: RayTracer.from_models(system, rays, solver=solver).trace()
 
 
-def test_rays_beyond_the_convergence_radius_warn():
+METHODS = pytest.mark.parametrize(
+    "method",
+    [IntegratorParams.RK4, IntegratorParams.DormandPrince45],
+    ids=lambda method: method._name,
+)
+
+
+@METHODS
+def test_rays_beyond_the_convergence_radius_warn(method):
     """A Glaser lens's series converges within |z - ia|, a at its centre."""
-    (message,) = caught(trace_ray(1.5 * A))
+    (message,) = caught(trace_ray(1.5 * A, method=method))
     assert "1.5 times the radius" in message and "RoundFieldLens" in message
-    assert caught(trace_ray(0.5 * A)) == []
-    assert caught(trace_ray(1.5 * A, paraxial=True)) == []  # linear in r: no series
+    assert caught(trace_ray(0.5 * A, method=method)) == []
+    assert caught(trace_ray(1.5 * A, paraxial=True, method=method)) == []  # linear in r: no series
 
 
-def test_the_radius_is_measured_from_the_field_s_own_axis():
-    assert len(caught(trace_ray(0.0, shift=(1.2 * A, 0.0)))) == 1
-    assert caught(trace_ray(1.2 * A, shift=(1.2 * A, 0.0))) == []
+@METHODS
+def test_the_radius_is_measured_from_the_field_s_own_axis(method):
+    assert len(caught(trace_ray(0.0, shift=(1.2 * A, 0.0), method=method))) == 1
+    assert caught(trace_ray(1.2 * A, shift=(1.2 * A, 0.0), method=method)) == []
 
 
 def test_radii_of_the_analytic_fields():
