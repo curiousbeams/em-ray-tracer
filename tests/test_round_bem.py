@@ -49,7 +49,7 @@ def axial(bem, n, z, points=8, derivative=0, voltages=(V1, V2)):
         bem.rings(points=points, derivative=derivative), "electrostatic", 10 * R, scale=voltages
     )
     zt = torch.as_tensor(z, dtype=torch.float64)
-    return field.derivative(n, zt)["electrostatic"].double().numpy()
+    return field.derivative(n, zt)["electrostatic"].double().cpu().numpy()
 
 
 def test_elliptic_integrals_match_scipy():
@@ -95,7 +95,7 @@ def test_one_solve_serves_every_voltage():
     alone = RingAxialField(bem.rings(electrodes=[1]), "electrostatic", 10 * R, scale=700.0)
     zt = torch.as_tensor(z)
     np.testing.assert_allclose(
-        alone.derivative(0, zt)["electrostatic"].numpy(),
+        alone.derivative(0, zt)["electrostatic"].cpu().numpy(),
         axial(bem, 0, z, points=2, voltages=[0, 700.0]),
     )
 
@@ -126,7 +126,7 @@ def test_a_moved_sphere_matches_the_eccentric_solution():
     dipole = RingMultipoleField(
         {1: bem.dipole_rings([0], points=8)}, "electrostatic", 3.0, scale=[V, 0.0]
     )
-    ours = dipole.derivative(1, 0, torch.as_tensor(z))["electrostatic"][0].numpy()
+    ours = dipole.derivative(1, 0, torch.as_tensor(z))["electrostatic"][0].cpu().numpy()
     assert np.abs(ours / exact - 1).max() < 5e-4
 
 
