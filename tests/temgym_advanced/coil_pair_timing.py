@@ -76,6 +76,17 @@ def main():
                 f"{name}, {threads}, {48 * copies}, {steps}, {4 * steps}, {took:.3f}, {error:.1e}",
                 flush=True,
             )
+    torch.set_num_threads(1)
+    for order in (5, 3):  # a cheaper spline through the same samples
+        lens = FieldLens.from_3D_samples(
+            None, torch.tensor(values), origin, spacing, z=0.0, B_kwargs={"order": order}
+        )
+        trace(lens, 5)
+        runs = [trace(lens, 350) for _ in range(3)]
+        end = runs[0][1]
+        error = np.hypot(end[:, 0] - reference[:, 0], end[:, 2] - reference[:, 2]).max()
+        took = np.median([r[0] for r in runs])
+        print(f"map, spline order {order}, 1, 48, 350, 1400, {took:.3f}, {error:.1e}", flush=True)
 
 
 if __name__ == "__main__":

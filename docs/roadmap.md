@@ -42,7 +42,7 @@ Checked against theory (`em_ray_tracer.theory`, computed without the tracer):
 - `RoundBEM` matches the exact series of two coaxial tubes to 2·10⁻⁵ of the voltage step on and off the axis, and their axial derivatives up to the seventh to 2·10⁻³; the dipole of a moved electrode matches the exact first-order field of an eccentric sphere to 5·10⁻⁴, and moving every electrode gives the shift of the whole lens to 10⁻⁹.
 
 Checked against another tracer:
-- rays through a 3D magnetic field map of two misaligned coils, and through a shifted magnetic round lens and multipole, match TEMGYM Advanced to a few 10⁻¹² m ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
+- rays through a 3D magnetic field map of two misaligned coils, and through a shifted magnetic round lens and multipole, match TEMGYM Advanced to a few 10⁻¹² m, and so do those through a tilted round lens when TEMGYM Advanced tilts it in the same small-angle frame ([comparison-temgym-advanced.md](comparison-temgym-advanced.md)).
 
 Checked for internal consistency:
 - both solvers trace the same systems alike: thin elements exactly, field lenses to the accuracy of their maps;

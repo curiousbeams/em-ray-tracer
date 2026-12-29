@@ -14,8 +14,9 @@ git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy \
     python tests/temgym_advanced/temgym_advanced_rays.py TEMGYMAdvanced coils
 
-The last argument is ``coils``, ``lenses`` (each writes its CSV next to the system's module and
-prints the convergence) or ``time`` (time and work against accuracy, for the coils).
+The last argument is ``coils`` or ``lenses`` (each writes its CSVs next to the system's module
+and prints the convergence), ``time`` (time and work against accuracy, for the coils) or
+``fixed`` (the same integrator with equal steps, for the coils).
 
 Two of its tracers are used:
 * ``complete_model``, its full magnetic ray equation, with its adaptive Dormand-Prince
@@ -89,6 +90,16 @@ def euler(steps):
     return np.stack([r[-1, :, 0], v[-1, :, 0], r[-1, :, 1], v[-1, :, 1]], -1)
 
 
+def fixed(best):
+    """Dormand-Prince with equal steps: a tolerance so loose that every step is accepted, and a
+    step limit, so that each step is as long as the limit allows."""
+    adaptive(1e-4)  # compiles the field
+    print("steps, evaluations per ray, error [m]")
+    for steps in (40, 80, 160, 320):
+        end = adaptive(1e30, (Z1 - Z0) / steps * (1 + 1e-12))
+        print(f"{steps}, {7 * steps}, {distance(end, best):.1e}", flush=True)
+
+
 def timing(best):
     """Time, evaluations and steps of the adaptive integrator against accuracy, on one thread.
     The step may be as long as the whole path, so that the tolerance alone decides it."""
@@ -122,6 +133,11 @@ def timing(best):
             f"{accepted.max() * 1e3:.2f}, {np.median(runs):.3f}, {distance(end, best):.1e}",
             flush=True,
         )
+    x, y, z = coil_pair.rays()[0, 0], coil_pair.rays()[0, 2], 0.0
+    t = time.perf_counter()
+    for _ in range(100_000):
+        field(x, y, z)
+    print(f"the field alone, called from Python: {(time.perf_counter() - t) * 10:.1f} µs a call")
     for steps in (5_000, 40_000):
         euler(steps)
         t = time.perf_counter()
@@ -145,9 +161,9 @@ def rotation(tilt):
     return np.eye(3) + k + k @ k / (1 + nz)
 
 
-def lens_field(order, tilt=(0.0, 0.0)):
-    """B(x, y, z) of the round lens and the multipole, with ``order`` correction terms each.
-    ``tilt`` is that of the round lens, as an exact rotation about its centre."""
+def local_fields(order):
+    """B(x, y, z) of the round lens and of the multipole, each about its own centre and axis,
+    with ``order`` correction terms."""
     laplace = AnalyticalLaplace(order)
     bell = laplace.UnipotentialField(lenses.WIDTH)
     round_local = njit(laplace.RoundLensFieldCart(lenses.ROUND["B0"] * bell)[1])
@@ -159,8 +175,13 @@ def lens_field(order, tilt=(0.0, 0.0)):
         harmonic = series.subs(laplace.m, m).doit()
         potential += harmonic.subs(sp.Function("U")(z, m), strength * bell).doit()
     grad = [potential.diff(q) for q in (x, y, z)]
-    multipole_local = njit(sp.lambdify((x, y, z), grad, "math", cse=True))
+    return round_local, njit(sp.lambdify((x, y, z), grad, "math", cse=True))
 
+
+def lens_field(order, tilt=(0.0, 0.0)):
+    """B(x, y, z) of the round lens and the multipole, with ``order`` correction terms each.
+    ``tilt`` is that of the round lens, as an exact rotation about its centre."""
+    round_local, multipole_local = local_fields(order)
     rot = rotation(tilt)
     (rx, ry), rz = lenses.ROUND["shift"], lenses.ROUND["z"]
     (mx, my), mz = lenses.MULTIPOLE["shift"], lenses.MULTIPOLE["z"]
@@ -194,6 +215,44 @@ def adaptive_lenses(order, tol=1e-9, tilt=(0.0, 0.0)):
     return np.array(out)
 
 
+def sheared_lenses(order, tol=1e-9, tilt=lenses.TILT):
+    """As ``adaptive_lenses``, with the round lens tilted as em-ray-tracer tilts it
+    (``EquationsOfMotion.misalign``): in the sheared frame x - s - t (z - z0), x' - t, where its
+    field is that of the untilted lens. Each element is traced on its own side of the gap
+    between them, where both profiles are below 1e-20 of their peak."""
+
+    def zero(z):
+        return 0.0
+
+    round_local, multipole_local = local_fields(order)
+    (sx, sy), z0 = lenses.ROUND["shift"], lenses.ROUND["z"]
+    (mx, my), mz = lenses.MULTIPOLE["shift"], lenses.MULTIPOLE["z"]
+    tx, ty = tilt
+
+    @njit
+    def first(x, y, z):  # the round lens, in its own sheared frame
+        return round_local(x, y, z - z0)
+
+    @njit
+    def second(x, y, z):  # the multipole, shifted, in the laboratory
+        return multipole_local(x - mx, y - my, z - mz)
+
+    gap = (z0 + mz) / 2
+    out = []
+    for x, xp, y, yp in lenses.rays():
+        z, rel = lenses.Z_START, lenses.Z_START - z0
+        local = np.array([x - sx - tx * rel, xp - tx, y - sy - ty * rel, yp - ty])
+        args = (ETA, PHI_HAT, first, zero, zero, 1.0)
+        z, (x, xp, y, yp) = odedopri(complete_model, z, local, gap, tol, 1e-3, 1e-15, 10**6, args)  # noqa: F821
+        rel = z - z0
+        lab = np.array([x + sx + tx * rel, xp + tx, y + sy + ty * rel, yp + ty])
+        args = (ETA, PHI_HAT, second, zero, zero, 1.0)
+        z, state = odedopri(complete_model, z, lab, lenses.Z_END, tol, 1e-3, 1e-15, 10**6, args)  # noqa: F821
+        assert abs(z - lenses.Z_END) < 1e-13
+        out.append(state)
+    return np.array(out)
+
+
 def save(module, name, rays, note):
     header = f"x [m],x',y [m],y' at the end plane: TEMGYM Advanced 7977e7b, odedopri, {note}"
     path = Path(module.__file__).with_name(name)
@@ -219,6 +278,16 @@ def main_lenses():
     tilted = adaptive_lenses(4, tilt=lenses.TILT)
     print(f"the tilt moves the rays by up to {distance(tilted, best):.1e} m")
     save(lenses, "tilted_lens_temgym_advanced.csv", tilted, "order 4, tolerance 1e-9, tilted")
+    for part, name, much in ((2, "half", "half"), (4, "quarter", "a quarter")):
+        tilt = tuple(t / part for t in lenses.TILT)
+        note = f"order 4, tolerance 1e-9, tilted {much} as much"
+        save(
+            lenses, f"tilted_lens_{name}_temgym_advanced.csv", adaptive_lenses(4, tilt=tilt), note
+        )
+    sheared = sheared_lenses(4)
+    print(f"em-ray-tracer's sheared frame against the rotation: {distance(sheared, tilted):.1e} m")
+    note = "order 4, tolerance 1e-9, tilted in em-ray-tracer's sheared frame"
+    save(lenses, "sheared_lens_temgym_advanced.csv", sheared, note)
 
 
 if __name__ == "__main__":
@@ -229,3 +298,5 @@ if __name__ == "__main__":
             main_lenses()
         case "time":
             timing(adaptive(1e-12))
+        case "fixed":
+            fixed(adaptive(1e-12))
