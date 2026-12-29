@@ -76,8 +76,10 @@ def test_shifted_multipole_field_lens_matches_shifted_rays():
 
     shifted = land([[1e-4, 0, 0, 0]], shift=(3e-5, 0.0))
     moved = land([[1e-4 - 3e-5, 0, 0, 0]])
-    torch.testing.assert_close(shifted[:, 0] - 3e-5, moved[:, 0], rtol=0, atol=1e-15)
-    torch.testing.assert_close(shifted[:, 1], moved[:, 1], rtol=0, atol=1e-15)
+    # ten roundings of a 1e-4 m position, and 1e-15 in float64
+    atol = max(1e-15, 1e-3 * torch.finfo(get_default_dtype()).eps)
+    torch.testing.assert_close(shifted[:, 0] - 3e-5, moved[:, 0], rtol=0, atol=atol)
+    torch.testing.assert_close(shifted[:, 1], moved[:, 1], rtol=0, atol=atol)
 
 
 def test_thin_multipole_kicks_about_its_own_axis():

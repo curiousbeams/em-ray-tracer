@@ -38,7 +38,7 @@ def trace_coils(step, dz):
     solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=dz))
     with torch.no_grad():
         out = solver.trace(OpticalSystem.from_components(lens), rays, z_end=coil_pair.Z_END)
-    return out.final.state[:, :4].numpy()
+    return out.final.state[:, :4].cpu().numpy()
 
 
 @pytest.mark.float64
@@ -75,7 +75,7 @@ def trace_lenses(order, dz, tilt=(0.0, 0.0)):
     rays = Rays.from_state(torch.tensor(start), z=lenses.Z_START, voltage=lenses.VOLTAGE)
     solver = ODESolver.nonparaxial(order, IntegratorParams.RK4(dz=dz))
     with torch.no_grad():
-        return solver.trace(system, rays, z_end=lenses.Z_END).final.state[:, :4].numpy()
+        return solver.trace(system, rays, z_end=lenses.Z_END).final.state[:, :4].cpu().numpy()
 
 
 @pytest.mark.float64

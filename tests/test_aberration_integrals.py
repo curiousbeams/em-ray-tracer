@@ -56,7 +56,7 @@ def profiles(lenses) -> dict:
         def profile(n, z, lens=lens, kind=kind):
             with torch.no_grad():
                 at = torch.as_tensor(z, dtype=torch.float64)
-                return lens.axial_derivative(n, at)[kind].numpy()
+                return lens.axial_derivative(n, at)[kind]
 
         out["field" if kind == "magnetic" else "potential"] = profile
     return out
@@ -116,9 +116,10 @@ def test_integrals_along_a_traced_ray_match_the_ode():
         trajectory = (
             RayTracer.from_models(system, rays, solver=solver).trace(record=True).trajectory
         )
-    state = trajectory.state[:, 0].numpy()  # x + iy in the laboratory: the field rotates the ray
+    # x + iy in the laboratory: the field rotates the ray
+    state = trajectory.state[:, 0].cpu().numpy()
     w, wp = state[:, 0] + 1j * state[:, 2], state[:, 1] + 1j * state[:, 3]
-    traced = aberration_integrals(trajectory.z.numpy(), w, wp, voltage, **profiles(lenses))
+    traced = aberration_integrals(trajectory.z.cpu().numpy(), w, wp, voltage, **profiles(lenses))
     for key in ("Cs_object", "Cc_object", "Cs_image", "Cc_image", "M", "z_img", "kappa"):
         assert traced[key] == pytest.approx(reference[key], rel=1e-7), key
 

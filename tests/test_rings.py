@@ -19,17 +19,13 @@ HALF = 0.03
 
 
 def ring_set(seed=0, electrodes=None):
-    g = torch.Generator().manual_seed(seed)
+    g = torch.Generator(device=torch.get_default_device()).manual_seed(seed)
     dtype = get_default_dtype()
     radius = 1e-3 * (1 + torch.rand(N, generator=g, dtype=dtype))
     z = 1e-3 * 8 * (torch.rand(N, generator=g, dtype=dtype) - 0.5)
     shape = (N,) if electrodes is None else (N, electrodes)
     weight = torch.randn(shape, generator=g, dtype=dtype)
-    return (
-        radius.to(torch.get_default_device()),
-        z.to(torch.get_default_device()),
-        weight.to(torch.get_default_device()),
-    )
+    return radius, z, weight
 
 
 def direct(radius, z0, weight, power, n):
@@ -101,7 +97,9 @@ def test_scale_is_a_learnable_parameter_named_on_the_lens():
     lens.learn("field.scale")
     value = lens.field.derivative(2, Z)["electrostatic"].sum()
     (grad,) = torch.autograd.grad(value, lens.field.scale)
-    torch.testing.assert_close(grad, value.detach() / -500.0)
+    # equal but for rounding, which a GPU sums in another order
+    rtol = 100 * torch.finfo(value.dtype).eps
+    torch.testing.assert_close(grad, value.detach() / -500.0, rtol=rtol, atol=0.0)
 
 
 def test_one_scale_per_electrode_is_the_sum_of_the_parts():
