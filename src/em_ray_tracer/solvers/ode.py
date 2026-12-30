@@ -19,7 +19,8 @@ import copy
 import math
 import warnings
 from abc import ABC, abstractmethod
-from typing import Self
+from collections.abc import Callable
+from typing import NamedTuple, Self
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -30,7 +31,9 @@ from em_ray_tracer.constants import ETA, get_default_dtype, lorentz_factor, rela
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion
 from em_ray_tracer.rays import DELTA, STATE_DIM, XP, YP, Rays, X, Y
+from em_ray_tracer.solvers import compiled
 from em_ray_tracer.solvers.base import SolverBase
+from em_ray_tracer.solvers.compiled import in_frame, reach_ratio
 from em_ray_tracer.solvers.integrators import RHS, rk4_step
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
 from em_ray_tracer.system import FieldPiece, FieldSpan
@@ -41,6 +44,21 @@ from em_ray_tracer.utilities.utils import as_tensor, device_of
 def state_derivative(xp, xpp, yp, ypp) -> torch.Tensor:
     """d/dz [x, x', y, y', delta] from its components; delta is constant."""
     return torch.stack([xp, xpp, yp, ypp, torch.zeros_like(xp)], dim=-1)
+
+
+class Kernel(NamedTuple):
+    """The bound equations as a pure function, for ``torch.compile`` (``solvers.compiled``).
+
+    ``rhs(z, state, row, voltage)`` is d state / dz in the field's own frame, from ``row``,
+    the tabulated coefficients at z, and reads nothing else, so that equal ``key`` give equal
+    functions. ``rows`` holds the table, one entry per point of the half-step grid, and
+    ``voltage`` is the beam voltage the equations were bound to.
+    """
+
+    key: tuple
+    rhs: Callable
+    rows: tuple
+    voltage: float
 
 
 class _HalfStepTable:
@@ -104,20 +122,16 @@ class EquationsOfMotion(ABC):
         tilt's change of the axial coordinate, of order t x).
         """
         f_local = self.f
-        sx, sy = shift.unbind(-1)
-        tx, ty = tilt.unbind(-1)
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
-            rel = z - pivot
-            x, xp, y, yp, delta = state.unbind(-1)
-            local = torch.stack(
-                [x - sx - tx * rel, xp - tx, y - sy - ty * rel, yp - ty, delta], dim=-1
-            )
-            d = f_local(z, local, index)
-            zero = tx * 0
-            return d + torch.stack([tx, zero, ty, zero, zero])
+            return in_frame(lambda local: f_local(z, local, index), z, state, shift, tilt, pivot)
 
         self.f = f
+
+    def kernel(self) -> Kernel | None:
+        """The equations as a ``Kernel`` after ``pre_calc``, or None where they are not
+        tabulated (they then step as they are)."""
+        return None
 
 
 class ParaxialEquations(EquationsOfMotion):
@@ -197,18 +211,35 @@ class ParaxialEquations(EquationsOfMotion):
         self.field_component, self.voltage, self.table = field_component, voltage, None
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
-            phi, dphi, d2phi, b, db, S, dS, D, L = self._row(z, index).unbind(-1)
-            x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
-            if self.chromatic:  # each ray's own potential
-                S, dS, D, L = self._derived(phi + state[..., DELTA] * voltage, dphi, d2phi, b, db)
-            return state_derivative(
-                xp,
-                -D * xp - L * x - (S * yp + dS * y / 2),
-                yp,
-                -D * yp - L * y + (S * xp + dS * x / 2),
-            )
+            return self._derivative(state, self._row(z, index), voltage, self.chromatic)
 
         self.f = f
+
+    @staticmethod
+    def _derivative(state, row, voltage, chromatic: bool) -> torch.Tensor:
+        """d state / dz from the coefficient row (``coefficients``) at z."""
+        phi, dphi, d2phi, b, db, S, dS, D, L = row.unbind(-1)
+        x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
+        if chromatic:  # each ray's own potential
+            S, dS, D, L = ParaxialEquations._derived(
+                phi + state[..., DELTA] * voltage, dphi, d2phi, b, db
+            )
+        return state_derivative(
+            xp,
+            -D * xp - L * x - (S * yp + dS * y / 2),
+            yp,
+            -D * yp - L * y + (S * xp + dS * x / 2),
+        )
+
+    def kernel(self) -> Kernel | None:
+        if self.table is None:
+            return None
+        chromatic = bool(self.chromatic)
+
+        def rhs(z, state, row, voltage):
+            return ParaxialEquations._derivative(state, row, voltage, chromatic)
+
+        return Kernel(("paraxial", chromatic), rhs, self.table.rows, self.voltage)
 
     def pre_calc(self, n_steps: int) -> None:
         """Tabulate the coefficients on z_start + k*step/2, k = 0 .. 2*n_steps, for fixed-step RK4."""
@@ -254,7 +285,7 @@ class NonParaxialEquations(EquationsOfMotion):
 
     def bind(self, field_component: FieldSpan | FieldPiece | FieldComponent, voltage: float):
         # the expansion of the summed profiles, in lab z; it lives here, not on a component
-        self.field_component = field_component
+        self.field_component, self.voltage = field_component, voltage
         target = (
             field_component.component
             if isinstance(field_component, FieldPiece)
@@ -273,36 +304,58 @@ class NonParaxialEquations(EquationsOfMotion):
                 )
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
-            x, xp, y, yp = state[..., X], state[..., XP], state[..., Y], state[..., YP]
-
-            w = torch.sqrt(1 + xp**2 + yp**2)
-
-            E, B, p = self.field.evaluate(x, y, z, voltage=voltage, k=index)
-
-            e_x = E[..., 0]
-            e_y = E[..., 1]
-            e_z = E[..., 2]
-
-            b_x = B[..., 0]
-            b_y = B[..., 1]
-            b_z = B[..., 2]
-
-            p = p + state[..., DELTA] * voltage  # a ray's energy deviation shifts its potential
-            gamma = lorentz_factor(p)
-            phi_hat = relativistic_potential(p)
-            s = ETA / torch.sqrt(phi_hat)
-
-            # E is the physical field; the electron's charge is -e, hence the minus sign
-            dxpdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_x - xp * e_z) + s * w * (
-                b_y * (1 + xp**2) - b_z * yp - xp * yp * b_x
+            E, B, p = self.field.evaluate(
+                state[..., X], state[..., Y], z, voltage=voltage, k=index
             )
-            dypdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_y - yp * e_z) - s * w * (
-                b_x * (1 + yp**2) - b_z * xp - xp * yp * b_y
-            )
-
-            return state_derivative(xp, dxpdz, yp, dypdz)
+            return self._derivative(state, E, B, p, voltage)
 
         self.f = f
+
+    @staticmethod
+    def _derivative(state, E, B, p, voltage) -> torch.Tensor:
+        """d state / dz from the fields E, B and the potential p at the rays."""
+        xp, yp = state[..., XP], state[..., YP]
+
+        w = torch.sqrt(1 + xp**2 + yp**2)
+
+        e_x = E[..., 0]
+        e_y = E[..., 1]
+        e_z = E[..., 2]
+
+        b_x = B[..., 0]
+        b_y = B[..., 1]
+        b_z = B[..., 2]
+
+        p = p + state[..., DELTA] * voltage  # a ray's energy deviation shifts its potential
+        gamma = lorentz_factor(p)
+        phi_hat = relativistic_potential(p)
+        s = ETA / torch.sqrt(phi_hat)
+
+        # E is the physical field; the electron's charge is -e, hence the minus sign
+        dxpdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_x - xp * e_z) + s * w * (
+            b_y * (1 + xp**2) - b_z * yp - xp * yp * b_x
+        )
+        dypdz = -(w**2) * (gamma / (2 * phi_hat)) * (e_y - yp * e_z) - s * w * (
+            b_x * (1 + yp**2) - b_z * xp - xp * yp * b_y
+        )
+
+        return state_derivative(xp, dxpdz, yp, dypdz)
+
+    def kernel(self) -> Kernel | None:
+        """After ``pre_calc``, for a round or multipole expansion; a 3D map is interpolated as
+        it is, so it has no table."""
+        field = getattr(self, "field", None)
+        if not getattr(field, "_precalc", False) or not hasattr(field, "pure_fields"):
+            return None
+        key, fields = field.pure_fields()
+
+        def rhs(z, state, row, voltage):
+            E, B, p = fields(row, state[..., X], state[..., Y], voltage)
+            return NonParaxialEquations._derivative(state, E, B, p, voltage)
+
+        return Kernel(
+            ("nonparaxial", self.expansion_order, *key), rhs, field.coeff_rows, self.voltage
+        )
 
     def pre_calc(self, n_steps: int):
         """Tabulate the expansion's coefficients on the RK4 half-step grid of the bound span or
@@ -350,15 +403,10 @@ class _Reach:
 
     @torch.no_grad()
     def record(self, i: int, state: torch.Tensor) -> None:
-        x, y = state[..., X].detach(), state[..., Y].detach()
-        if self.frame is not None:  # from the field's own axis
-            shift, tilt, pivot = (t.detach() for t in self.frame)
-            rel = self.z0.detach() + (i + 1) * self.h.detach() - pivot
-            x = x - shift[..., 0] - tilt[..., 0] * rel
-            y = y - shift[..., 1] - tilt[..., 1] * rel
-        ratio = torch.hypot(x, y) / self.rho[i]
-        ratio = torch.where(self.alive & ratio.isfinite(), ratio, torch.zeros_like(ratio))
-        self.worst = torch.maximum(self.worst, ratio.max())
+        # only a misaligned field's frame needs z
+        z = None if self.frame is None else self.z0.detach() + (i + 1) * self.h.detach()
+        ratio = reach_ratio(z, state, self.frame, self.rho[i], self.alive)
+        self.worst = torch.maximum(self.worst, ratio)
 
     def warn(self) -> None:
         worst = float(self.worst)  # the one host read, after the crossing
@@ -519,7 +567,7 @@ class ODESolver(SolverBase):
         half-step index of each stage is known here and passed on, so a GPU never waits on
         the host."""
         match self.integrator:
-            case IntegratorParams.RK4(dz=dz, checkpoint=ckpt):
+            case IntegratorParams.RK4(dz=dz, checkpoint=ckpt, compile=fuse):
                 length = float((z1 - z0).detach())  # the one host read, for the step count
                 n = max(1, math.ceil(length / dz))
                 h = (z1 - z0) / n
@@ -531,15 +579,46 @@ class ODESolver(SolverBase):
 
         keep = snapshots is not None
         reach = _Reach.of(f, z0, h, n, rays)
+        kernel = f.kernel() if fuse and tabulated else None
+        frame = zs = volt = rhos = None
+        if kernel is not None:  # everything a compiled step reads, made once
+            frame = getattr(f, "frame", None)
+            zs = (z0 + h * torch.arange(n, dtype=h.dtype, device=h.device)).unbind(0)
+            volt = torch.as_tensor(kernel.voltage, dtype=rays.state.dtype, device=h.device)
+            rhos = reach.rho.unbind(0) if reach is not None else None
+
+        def step(i: int, state: torch.Tensor) -> torch.Tensor:
+            nonlocal kernel
+            if kernel is not None:
+                fused, full = compiled.compiled_step(
+                    kernel.key, kernel.rhs, frame is not None, reach is not None, state
+                )
+                if fused is not None:
+                    track = (rhos[i], reach.alive, reach.worst) if reach is not None else None
+                    try:
+                        new, worst = fused(
+                            zs[i], state, h, kernel.rows[2 * i : 2 * i + 3], volt, frame, track
+                        )
+                    except Exception as error:  # compiling failed: this step, and on, eager
+                        if not compiled.is_compile_error(error):
+                            raise
+                        compiled.give_up(full, error)
+                    else:
+                        if reach is not None:
+                            reach.worst = worst
+                        return new
+                kernel = None
+            state = rk4_step(f, z0 + i * h, state, h, 2 * i if tabulated else None)
+            if reach is not None:
+                reach.record(i, state)
+            return state
 
         def steps(i0: int, i1: int, state: torch.Tensor) -> list[torch.Tensor]:
             """Steps i0 .. i1 - 1: every state if snapshots are wanted, else only the last
             (holding them all would cost one state per step, gradient or not)."""
             out = []
             for i in range(i0, i1):
-                state = rk4_step(f, z0 + i * h, state, h, 2 * i if tabulated else None)
-                if reach is not None:
-                    reach.record(i, state)
+                state = step(i, state)
                 if keep:
                     out.append(state)
             return out if keep else [state]

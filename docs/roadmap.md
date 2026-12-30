@@ -26,7 +26,7 @@ Fields come from analytic profiles, from a boundary-element solver for round ele
 | Aberration fitting | Axial and full bases to any order; the third-order round-lens (Seidel) basis; complex coefficients for anisotropic terms; chromatic terms; standard errors and significance; image-rotation removal; image-side rescaling; polar output; the names in other conventions ([aberration-names.md](aberration-names.md)) | The round-lens basis above third order; object-side referral by the complex magnification |
 | Spots and current | Weighted rays, RMS and FW50 spot sizes, soft-edged apertures, transmitted current | |
 | Optimization | Exact gradients; LBFGS, Adam, AdamW and SGD with schedulers; objectives for ray targets, spot size, transmission, image plane, magnification, focal length and aberration coefficients | |
-| Integration | Fixed-step RK4 with precomputed field tables and gradient checkpointing | Adaptive steps; time-domain tracing |
+| Integration | Fixed-step RK4 with precomputed field tables and gradient checkpointing; steps compiled with `torch.compile` (`RK4(compile=True)`) for round, multipole and paraxial fields | Adaptive steps; time-domain tracing; compiled steps through 3D maps; CUDA graphs |
 | Maps | 6×6 first-order maps for thin elements and field segments | Composition of higher-order maps |
 
 ## Validation

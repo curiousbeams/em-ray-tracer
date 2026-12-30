@@ -37,6 +37,8 @@ every series.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from math import factorial
 from typing import NamedTuple
 
@@ -203,7 +205,10 @@ class MultipoleExpansion(Field3D):
         self.coeff_grid = coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
-        self._grid_a = tuple(row.unbind(0) for row in coef.unbind(0))
+        # (K, S, 1) per grid point, for a compiled step: copied so that a row's strides do not
+        # depend on the number of grid points, which would compile the step again for each
+        self.coeff_rows = coef.contiguous().unbind(0)
+        self._grid_a = tuple(row.unbind(0) for row in self.coeff_rows)
         self.z0, self.z_step, self.z_grid = float(z0.detach()), float(half.detach()), z_space
         self._G = len(z_space)
         # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
@@ -224,13 +229,29 @@ class MultipoleExpansion(Field3D):
         return acc
 
     def evaluate(self, x, y, z, *, voltage=None, k=None):
-        p = self._plan()
+        names, harmonics, kinds = (
+            self._plan().names,
+            self.multipole.harmonics,
+            self._present_kinds(),
+        )
+        return self._fields(names, harmonics, kinds, self._coeffs(z, k), x, y, voltage)
+
+    def pure_fields(self) -> tuple[tuple, Callable]:
+        """A key, and ``fields(a, x, y, voltage)``: ``evaluate`` from the coefficients ``a`` of
+        one grid point (a row of ``coeff_rows``), with nothing else read from the expansion, so
+        that ``torch.compile`` can fuse it into a step. Equal keys give equal functions."""
+        static = (self._plan().names, tuple(self.multipole.harmonics), self._present_kinds())
+        return ("multipole", *static), partial(MultipoleExpansion._fields, *static)
+
+    @staticmethod
+    def _fields(names: tuple, harmonics, kinds: tuple, a, x, y, voltage=None):
+        """E, B and, given a voltage, the potential at (x, y), from coefficients ``a``: K
+        tensors (S, 1), or one (K, S, 1), whose rows are the series ``names``."""
         u = torch.addcmul(x * x, y, y)
-        s = dict(zip(p.names, self._horner(self._coeffs(z, k), u).unbind(0)))
+        s = dict(zip(names, MultipoleExpansion._horner(a, u).unbind(0)))
         zero = torch.zeros_like(x)
 
         # cos/sin of m*theta times r^m, as real polynomials: no atan2, no complex dtype
-        harmonics = self.multipole.harmonics
         cm, sm = [torch.ones_like(x)], [zero]
         for _ in range(max(harmonics)):
             c0, s0 = cm[-1], sm[-1]
@@ -254,7 +275,6 @@ class MultipoleExpansion(Field3D):
                 Vz = Vz + cm[m] * g(m, "Pza") + sm[m] * g(m, "Pzb")
             return V, torch.stack((Vx, Vy, Vz), dim=-1)
 
-        kinds = self._present_kinds()
         none = torch.zeros(len(x), 3, dtype=x.dtype, device=x.device)
         phi_e, grad_e = grad("electrostatic") if "electrostatic" in kinds else (zero, none)
         _, B = grad("magnetic") if "magnetic" in kinds else (zero, none)
