@@ -346,6 +346,109 @@ def test_pre_calc_matches_direct(kind):
     assert cached.misses == 0
 
 
+def uneven_z():
+    """Unevenly spaced z in no particular order, one of them twice."""
+    return torch.tensor([-0.9, 0.3, 0.31, 0.7, -0.2, 0.3], dtype=get_default_dtype())
+
+
+def flat_field(exp, z, k=None):
+    """E, B and the potential at the points of ``pts`` in one tensor."""
+    E, B, p = exp.evaluate(*pts(), z, voltage=5.0, k=k)
+    return torch.cat([E.flatten(), B.flatten(), p])
+
+
+TABULATED = {0: lorentz, 2: (gauss, bump)}
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("kind", KINDS)
+def test_table_rows_match_direct_evaluation(kind):
+    table, direct, z = make(TABULATED, kind), make(TABULATED, kind), uneven_z()
+    table.tabulate(z)
+    wrong_z = torch.full((), torch.nan, dtype=z.dtype)  # a row is found by its number alone
+    for k in range(len(z)):
+        # the same formulas, but a batch of z may round differently from a single one
+        torch.testing.assert_close(
+            flat_field(table, wrong_z, k), flat_field(direct, z[k]), rtol=1e-12, atol=1e-14
+        )
+    assert table.misses == 0
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("kind", KINDS)
+def test_gradients_flow_through_a_table(kind):
+    """To a parameter of the profiles and to the z values the table was built from."""
+
+    def grads(tabulated):
+        strength = torch.tensor(0.7, dtype=get_default_dtype(), requires_grad=True)
+        z = uneven_z().requires_grad_()
+        exp = make({0: lorentz, 2: (lambda s: strength * gauss(s), bump)}, kind)
+        if tabulated:
+            exp.tabulate(z)
+            rows = [flat_field(exp, z[k].detach(), k) for k in range(len(z))]
+        else:
+            rows = [flat_field(exp, z_k) for z_k in z]
+        return torch.autograd.grad(torch.stack(rows).square().sum(), (strength, z))
+
+    for got, want in zip(grads(True), grads(False)):
+        assert want.abs().min() > 0
+        # the backward pass sums the same terms in another order
+        torch.testing.assert_close(got, want, rtol=1e-10, atol=0)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_pre_calc_tabulates_the_half_step_grid(kind):
+    """Bit for bit: a fixed-step RK4 trace depends on these rows. MPS is not bit-reproducible,
+    even for one table made twice (by 1e-8 in float32), so there they agree to rounding."""
+    n = 7
+    z0, z1 = torch.tensor([-0.6, 0.9], dtype=get_default_dtype())
+    grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
+    stepped, listed = make(TABULATED, kind), make(TABULATED, kind)
+    stepped.pre_calc(z0, z1, n)
+    listed.tabulate(grid)
+    assert torch.equal(stepped.z_grid, grid)
+    scale = float(stepped.coeff_grid.abs().max())
+    exact = grid.device.type != "mps"
+    tol = dict(rtol=0.0, atol=0.0 if exact else 8 * torch.finfo(grid.dtype).eps * scale)
+    torch.testing.assert_close(stepped.coeff_grid, listed.coeff_grid, **tol)
+    for k in range(2 * n + 1):
+        a, b = flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k)
+        torch.testing.assert_close(a, b, rtol=0.0, atol=0.0 if exact else tol["atol"] * 1e3)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_the_half_step_grid_is_looked_up_by_z(kind):
+    n = 4
+    table, direct = make(TABULATED, kind), make(TABULATED, kind)
+    grid = torch.linspace(-0.5, 0.5, 2 * n + 1, dtype=get_default_dtype())
+    table.pre_calc(-0.5, 0.5, n)
+    table.tabulate(uneven_z())
+    for z in (*grid, *uneven_z()):  # the grid of the earlier pre_calc must not be found
+        assert torch.equal(flat_field(table, z), flat_field(direct, z))
+    table.pre_calc(-0.5, 0.5, n)
+    for k, z in enumerate(grid):
+        assert torch.equal(flat_field(table, z), flat_field(table, z, k))
+    assert table.misses == 0
+
+
+def test_a_table_at_a_parameter_can_be_replaced():
+    """The positions may be a parameter being optimized; it must not become one of the field."""
+    exp = make(TABULATED, "magnetic")
+    names = [name for name, _ in exp.named_parameters()]
+    exp.tabulate(torch.nn.Parameter(uneven_z()))
+    assert [name for name, _ in exp.named_parameters()] == names
+    exp.tabulate(uneven_z())
+    exp.pre_calc(-0.5, 0.5, 2)
+
+
+def test_a_changed_order_drops_the_table():
+    exp, z = make(TABULATED, "magnetic", order=3), uneven_z()
+    exp.tabulate(z)
+    exp.radial_order = exp.longitudinal_order = 5
+    direct = make(TABULATED, "magnetic", order=5)
+    assert torch.equal(flat_field(exp, z[1], 1), flat_field(direct, z[1]))
+
+
 def test_plan_rebuilds_when_order_changes():
     exp = make({0: lorentz, 2: gauss}, "magnetic", order=3)
     x, y = pts()

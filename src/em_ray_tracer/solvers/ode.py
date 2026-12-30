@@ -1,7 +1,8 @@
 """ODE ray tracing through field components.
 
 Gaps are exact drifts, thin elements act as they do under the transfer-matrix solver, and fields
-are integrated with the chosen integrator (fixed-step RK4):
+are integrated with the chosen integrator, RK4 or Dormand-Prince 5(4) in equal steps, or
+Dormand-Prince in steps that follow its error estimate:
 
 - round fields arrive as ``FieldSpan`` segments (``cross``), superposed where they overlap, and
   work with both the paraxial and the non-paraxial equations;
@@ -9,8 +10,8 @@ are integrated with the chosen integrator (fixed-step RK4):
   in pieces where thin components sit inside them, with the non-paraxial equations only.
 
 Maps and image searches made internally (``span_transfer_map``, ``field_transfer_map``,
-``OpticalSystem.gaussian_image``) take their step from ``map_integrator``, so that small lenses
-are resolved as well as large ones.
+``OpticalSystem.gaussian_image``) use RK4 with a step from ``map_integrator``, so that small
+lenses are resolved as well as large ones.
 
 A system of thin elements traces identically under either solver.
 """
@@ -19,7 +20,8 @@ import copy
 import math
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from itertools import pairwise
 from typing import NamedTuple, Self
 
 import torch
@@ -34,7 +36,14 @@ from em_ray_tracer.rays import DELTA, STATE_DIM, XP, YP, Rays, X, Y
 from em_ray_tracer.solvers import compiled
 from em_ray_tracer.solvers.base import SolverBase
 from em_ray_tracer.solvers.compiled import in_frame, reach_ratio
-from em_ray_tracer.solvers.integrators import RHS, rk4_step
+from em_ray_tracer.solvers.integrators import (
+    DOPRI45_NODES,
+    RHS,
+    dopri45_error,
+    dopri45_step,
+    rk4_step,
+    step_factor,
+)
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
 from em_ray_tracer.system import FieldPiece, FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
@@ -106,9 +115,16 @@ class EquationsOfMotion(ABC):
     def bind(self, field_component: FieldSpan, voltage: float): ...
 
     def __call__(self, z: torch.Tensor, state: torch.Tensor, index: int | None = None):
-        """d state / dz at z. ``index``, if given, is z's place on the half-step grid that
-        ``pre_calc`` tabulated, so the tables are read without reading z (see ``rk4_step``)."""
+        """d state / dz at z. ``index``, if given, is z's row in the table that ``pre_calc`` or
+        ``tabulate`` made, which is then read without reading z (see ``rk4_step`` and
+        ``dopri45_step``)."""
         return self.f(z, state, index)
+
+    @abstractmethod
+    def tabulate(self, z: torch.Tensor) -> None:
+        """Tabulate the coefficients of the bound equations at the absolute positions ``z`` [m]
+        (1-D, any spacing): evaluating with ``index=row`` then reads them at ``z[row]``. The
+        table keeps its graph to the fields and to ``z``, and replaces the one before it."""
 
     def misalign(self, shift: torch.Tensor, tilt: torch.Tensor, pivot: torch.Tensor) -> None:
         """Evaluate the bound equations in the frame of a field shifted by ``shift`` and tilted
@@ -165,7 +181,8 @@ class ParaxialEquations(EquationsOfMotion):
         self.f: RHS | None = None
         self.span: FieldSpan | None = None
         self.voltage = None
-        self.table: _HalfStepTable | None = None
+        self.rows: Sequence[torch.Tensor] | None = None  # the table, one entry per z
+        self.table: _HalfStepTable | None = None  # to look z up, if the table is ``pre_calc``'s
 
     def coefficients(self, z: torch.Tensor) -> torch.Tensor:
         """The axial field at z, (phi, phi', phi'', B, B'), and the coefficients of the
@@ -203,12 +220,15 @@ class ParaxialEquations(EquationsOfMotion):
         return s * b, s * db, gamma * dphi / (2 * phi_hat), gamma * d2phi / (4 * phi_hat)
 
     def _row(self, z, index: int | None = None) -> torch.Tensor:
+        if self.rows is not None and index is not None:
+            return self.rows[index]
         if self.table is not None:
-            return self.table.rows[index] if index is not None else self.table.at(z)
+            return self.table.at(z)
         return self.coefficients(as_tensor(z, dtype=get_default_dtype()))  # on the fly
 
     def bind(self, field_component: FieldSpan, voltage: float):
-        self.field_component, self.voltage, self.table = field_component, voltage, None
+        self.field_component, self.voltage = field_component, voltage
+        self.rows = self.table = None
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
             return self._derivative(state, self._row(z, index), voltage, self.chromatic)
@@ -241,6 +261,9 @@ class ParaxialEquations(EquationsOfMotion):
 
         return Kernel(("paraxial", chromatic), rhs, self.table.rows, self.voltage)
 
+    def tabulate(self, z: torch.Tensor) -> None:
+        self.rows, self.table = self.coefficients(z).unbind(0), None
+
     def pre_calc(self, n_steps: int) -> None:
         """Tabulate the coefficients on z_start + k*step/2, k = 0 .. 2*n_steps, for fixed-step RK4."""
         z_start = self.field_component.z0
@@ -249,6 +272,7 @@ class ParaxialEquations(EquationsOfMotion):
         k = torch.arange(2 * n_steps + 1, dtype=step.dtype, device=step.device)
         grid = z_start + (step / 2) * k
         self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
+        self.rows = self.table.rows
 
 
 class _LensHarmonics:
@@ -357,6 +381,10 @@ class NonParaxialEquations(EquationsOfMotion):
             ("nonparaxial", self.expansion_order, *key), rhs, field.coeff_rows, self.voltage
         )
 
+    def tabulate(self, z: torch.Tensor) -> None:
+        if hasattr(self.field, "tabulate"):  # a 3D map is interpolated as it is
+            self.field.tabulate(z)
+
     def pre_calc(self, n_steps: int):
         """Tabulate the expansion's coefficients on the RK4 half-step grid of the bound span or
         component (a 3D map is interpolated as it is, so it has nothing to tabulate)."""
@@ -372,17 +400,22 @@ class NonParaxialEquations(EquationsOfMotion):
 class _Reach:
     """How far the rays get from the axis of a field, as a fraction of the radius within which
     its off-axis expansion converges (``Field.convergence_radius``), tracked over a crossing
-    without reading anything back until ``warn``."""
+    without reading anything back until ``warn``.
 
-    def __init__(self, fields, frame, rho: torch.Tensor, z0, h, alive: torch.Tensor):
-        self.fields, self.frame, self.rho = fields, frame, rho
-        self.z0, self.h, self.alive = z0, h, alive
-        self.worst = torch.zeros((), dtype=rho.dtype, device=rho.device)
+    ``record`` takes the z where each step ends, so the steps need not be equal or known in
+    advance. The radius at all of them is computed at once, in ``warn``."""
+
+    def __init__(self, fields, frame, radius: Callable, alive: torch.Tensor):
+        self.fields, self.frame, self.radius, self.alive = fields, frame, radius, alive
+        self.z: list[torch.Tensor] = []  # where each step ends
+        self.farthest: list[torch.Tensor] = []  # the largest distance from the axis there
+        self.warned = False
 
     @classmethod
-    def of(cls, f: "EquationsOfMotion", z0, h, n: int, rays: Rays) -> "_Reach | None":
-        """For the non-paraxial equations of an expanded field whose radius is known, else
-        None: a 3D map is not expanded, and the paraxial equations are linear in r."""
+    def of(cls, f: "EquationsOfMotion", z0: torch.Tensor, rays: Rays) -> "_Reach | None":
+        """For the non-paraxial equations of an expanded field whose radius is known (asked at
+        ``z0``), else None: a 3D map is not expanded, and the paraxial equations are linear in
+        r."""
         if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "pre_calc"):
             return None
         fields = f.field_component
@@ -393,23 +426,29 @@ class _Reach:
         if radius is None:
             return None
         with torch.no_grad():
-            ends = z0.detach() + h.detach() * torch.arange(
-                1, n + 1, dtype=rays.state.dtype, device=rays.state.device
-            )
-            rho = radius(ends)
-        if rho is None:
-            return None
-        return cls(fields, getattr(f, "frame", None), rho, z0, h, rays.alive)
+            if radius(z0.detach().reshape(1)) is None:
+                return None
+        return cls(fields, getattr(f, "frame", None), radius, rays.alive)
 
     @torch.no_grad()
-    def record(self, i: int, state: torch.Tensor) -> None:
-        # only a misaligned field's frame needs z
-        z = None if self.frame is None else self.z0.detach() + (i + 1) * self.h.detach()
-        ratio = reach_ratio(z, state, self.frame, self.rho[i], self.alive)
-        self.worst = torch.maximum(self.worst, ratio)
+    def record(self, z: torch.Tensor, state: torch.Tensor) -> None:
+        """A step that ends at ``z`` [m] with the rays in ``state``."""
+        self.add(z, reach_ratio(z, state, self.frame, 1.0, self.alive))
+
+    def add(self, z: torch.Tensor, farthest: torch.Tensor) -> None:
+        """A step that ends at ``z`` [m] with the live rays up to ``farthest`` [m] from the
+        axis, as a compiled step returns it (``reach_ratio`` with a radius of 1)."""
+        if not self.warned:  # else a checkpointed segment, repeated in backward
+            self.z.append(z.detach())
+            self.farthest.append(farthest)
 
     def warn(self) -> None:
-        worst = float(self.worst)  # the one host read, after the crossing
+        """Warn if a ray went beyond the radius, after the last step of the crossing."""
+        self.warned = True
+        with torch.no_grad():  # not as a decorator, whose frame ``stacklevel`` would count
+            ratio = torch.stack(self.farthest) / self.radius(torch.stack(self.z))
+            ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
+            worst = float(ratio.max())  # the one host read
         if worst <= 1:
             return
         components = (
@@ -470,20 +509,426 @@ def _field_frame(fields) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | No
     )
 
 
-class ODESolver(SolverBase):
-    """Integrate the ray equation through field components with a chosen integrator.
+class _EqualSteps:
+    """``n`` equal steps from ``z0`` to ``z1``, all positions with their graph to both ends.
 
-    Only ``IntegratorParams.RK4`` is implemented; any other choice raises here, when the solver
-    is built, rather than once a ray meets a field.
+    ``_take_steps`` and the integrators ask only for the number of steps and for the ``start``,
+    ``length`` and ``end`` [m] of step i, so steps of unequal length fit in the same loop."""
+
+    def __init__(self, z0: torch.Tensor, z1: torch.Tensor, n: int):
+        self.z0, self.z1, self.n = z0, z1, n
+        self.h = (z1 - z0) / n
+
+    def __len__(self) -> int:
+        return self.n
+
+    def start(self, i: int) -> torch.Tensor:
+        return self.z0 + i * self.h
+
+    def starts(self) -> tuple[torch.Tensor, ...]:
+        """Every ``start`` at once, for a loop in which one operation per step would count."""
+        i = torch.arange(self.n, dtype=self.h.dtype, device=self.h.device)
+        return (self.z0 + self.h * i).unbind(0)
+
+    def length(self, i: int) -> torch.Tensor:
+        return self.h
+
+    def end(self, i: int) -> torch.Tensor:
+        """The last step ends exactly on z1, not a rounding past it."""
+        return self.z1 if i + 1 == self.n else self.start(i + 1)
+
+    def stages(self, nodes: Sequence[float]) -> torch.Tensor:
+        """The z of every stage in order, 1-D, for stages at ``nodes`` (from 0 to 1) in units of
+        a step. The end of a step is the start of the next, so each step has
+        ``len(nodes) - 1`` rows, and ``z1`` is the last row."""
+        kw = {"dtype": self.h.dtype, "device": self.h.device}
+        i = torch.arange(self.n, **kw).unsqueeze(-1)
+        within = self.z0 + self.h * (i + torch.tensor(nodes[:-1], **kw)).flatten()
+        return torch.cat([within, self.z1.reshape(1)])
+
+
+class _FoundSteps:
+    """Steps of any length from ``z0`` to ``z1``, added one by one as ``_find_steps`` finds them,
+    and the rays it gives up on the way. ``_take_steps`` reads them like ``_EqualSteps``.
+
+    The steps are kept as fractions of the span, plain numbers: their choice has no gradient,
+    while every position, z0 + s (z1 - z0), keeps its graph to both ends."""
+
+    def __init__(self, z0: torch.Tensor, z1: torch.Tensor):
+        self.z0, self.z1 = z0, z1
+        self.edges = [0.0]  # step i runs from edges[i] to edges[i + 1]
+        self.lost: dict[int, torch.Tensor] = {}  # step -> which rays are lost from its start on
+        self.given_up: list[tuple[float, int]] = []  # z [m] and the number of rays, to warn of
+
+    def __len__(self) -> int:
+        return len(self.edges) - 1
+
+    def add(self, step: float) -> float:
+        """Add a step of at most ``step``, a fraction of the span, and return its length. The
+        last one ends exactly on 1. What is left before it is divided in two if it is less than
+        two steps, so that no tiny step remains."""
+        start = self.edges[-1]
+        left = 1.0 - start
+        if step * (1 + 1e-10) >= left:  # stretched by no more than the rounding of the sum
+            self.edges.append(1.0)
+        else:
+            self.edges.append(start + (left / 2 if 2 * step > left else step))
+        return self.edges[-1] - start
+
+    def drop(self) -> None:
+        """Remove the last step."""
+        self.edges.pop()
+
+    def start(self, i: int) -> torch.Tensor:
+        s = self.edges[i]
+        return self.z0 * (1 - s) + self.z1 * s  # exactly z0 at 0 and z1 at 1
+
+    def length(self, i: int) -> torch.Tensor:
+        return (self.edges[i + 1] - self.edges[i]) * (self.z1 - self.z0)
+
+    def end(self, i: int) -> torch.Tensor:
+        return self.start(i + 1)
+
+    def stages(self, nodes: Sequence[float], first: int = 0) -> torch.Tensor:
+        """As ``_EqualSteps.stages``, from step ``first`` on."""
+        s = [a + c * (b - a) for a, b in pairwise(self.edges[first:]) for c in nodes[:-1]]
+        # float64 on the CPU, whatever the default device: MPS has no float64
+        s = torch.tensor([*s, self.edges[-1]], dtype=torch.float64, device="cpu")
+        dtype = torch.promote_types(self.z0.dtype, self.z1.dtype)
+        before, after = (w.to(dtype=dtype, device=self.z0.device) for w in (1 - s, s))
+        return self.z0 * before + self.z1 * after
+
+    def lose(self, rays: torch.Tensor) -> None:
+        """Give up ``rays`` (a mask) from the start of the next step on."""
+        i = len(self)
+        self.lost[i] = self.lost[i] | rays if i in self.lost else rays
+
+    def stand_in(self, i: int, state: torch.Tensor) -> torch.Tensor:
+        """``state`` at the start of step i, with zeros for the rays lost there. They stay in the
+        bundle, but not as NaN: backward would multiply it by their zero gradient, and the NaN
+        that gives would spoil the gradient of everything the rays share, such as the field."""
+        return torch.where(self.lost[i].unsqueeze(-1), 0.0, state)
+
+    def hide(self, state: torch.Tensor, snapshots: list[Rays] | None) -> torch.Tensor:
+        """The final ``state`` with NaN for the lost rays, and the same, in place, for the
+        snapshots of these steps, the last of the list, each from where the ray was lost."""
+        if not self.lost:
+            return state
+        gone, before = None, 0 if snapshots is None else len(snapshots) - len(self)
+        for i in range(len(self)):
+            if i in self.lost:
+                gone = self.lost[i] if gone is None else gone | self.lost[i]
+            if gone is not None and snapshots is not None:
+                s = snapshots[before + i]
+                snapshots[before + i] = s.replace(
+                    state=torch.where(gone.unsqueeze(-1), math.nan, s.state)
+                )
+        return torch.where(gone.unsqueeze(-1), math.nan, state)
+
+    def warn(self) -> None:
+        """One warning for all the rays that were given up, if any were."""
+        if not self.given_up:
+            return
+        n = sum(count for _, count in self.given_up)
+        first, last = self.given_up[0][0], self.given_up[-1][0]
+        where = f"at z = {first:.6g} m" + ("" if first == last else f" and up to {last:.6g} m")
+        warnings.warn(
+            f"{n} ray{'s' if n > 1 else ''} given up {where}, and NaN from there on: even the "
+            "shortest step had a large error, as happens where a ray diverges or turns back. The "
+            "other rays are not affected. Far from the axis the off-axis expansion of a field "
+            "can diverge: keep the rays closer to it, or stop them with an aperture.",
+            stacklevel=4,
+        )
+
+
+#: One step: (step number, state, k1) -> (the state at its end, k1 of the next step). k1 is None
+#: where a segment starts, and always for an integrator that does not reuse its last stage.
+_Advance = Callable[
+    [int, torch.Tensor, torch.Tensor | None], tuple[torch.Tensor, torch.Tensor | None]
+]
+
+
+def _compiled_advance(
+    f: EquationsOfMotion,
+    kernel: Kernel,
+    steps: _EqualSteps,
+    rays: Rays,
+    reach: _Reach | None,
+    eager: _Advance,
+) -> _Advance:
+    """RK4 steps that are one compiled kernel each (``solvers.compiled``), the tracking of
+    ``reach`` included. From the first step that fails to compile on, they are ``eager``."""
+    frame, like = getattr(f, "frame", None), {"dtype": rays.state.dtype, "device": steps.h.device}
+    # everything a compiled step reads, made once
+    z, voltage = (*steps.starts(), steps.z1), torch.as_tensor(kernel.voltage, **like)
+    track = None
+    if reach is not None:  # a radius of 1 and nothing before it: the distance itself, in m
+        track = (torch.ones((), **like), reach.alive, torch.zeros((), **like))
+
+    def advance(i, state, k1):
+        nonlocal kernel
+        if kernel is not None:
+            step, key = compiled.compiled_step(
+                kernel.key, kernel.rhs, frame is not None, track is not None, state
+            )
+            if step is not None:
+                rows = kernel.rows[2 * i : 2 * i + 3]
+                try:
+                    state, farthest = step(z[i], state, steps.h, rows, voltage, frame, track)
+                except Exception as error:  # compiling failed: this step, and on, eager
+                    if not compiled.is_compile_error(error):
+                        raise
+                    compiled.give_up(key, error)
+                else:
+                    if reach is not None:
+                        reach.add(z[i + 1], farthest)
+                    return state, None
+            kernel = None
+        state, k1 = eager(i, state, k1)
+        if reach is not None:
+            reach.record(z[i + 1], state)
+        return state, k1
+
+    return advance
+
+
+def _take_steps(
+    advance: _Advance,
+    steps: _EqualSteps | _FoundSteps,
+    rays: Rays,
+    snapshots: list[Rays] | None,
+    ckpt: bool | int,
+    reach: _Reach | None,
+) -> torch.Tensor:
+    """The state of ``rays`` after all ``steps``, each taken by ``advance``, appending one
+    snapshot per step if asked. Nothing here reads a value back from the device.
+
+    With ``ckpt`` and gradients enabled, the steps are taken in segments of which only the first
+    state is kept (``IntegratorParams.RK4``)."""
+    n, keep = len(steps), snapshots is not None
+
+    def segment(i0: int, i1: int, state: torch.Tensor) -> list[torch.Tensor]:
+        """Steps i0 .. i1 - 1: every state if snapshots are wanted, else only the last
+        (holding them all would cost one state per step, gradient or not)."""
+        out, k1 = [], None  # k1 is not handed from one segment to the next: only the state is
+        for i in range(i0, i1):
+            state, k1 = advance(i, state, k1)
+            if reach is not None:
+                with torch.no_grad():
+                    reach.record(steps.end(i), state)
+            if keep:
+                out.append(state)
+        return out if keep else [state]
+
+    every = n if not ckpt else max(1, math.isqrt(n - 1) + 1 if ckpt is True else int(ckpt))
+    segmented = every < n and torch.is_grad_enabled()
+    state = rays.state
+    for i0 in range(0, n, every if segmented else n):
+        i1 = min(n, i0 + (every if segmented else n))
+        if segmented:  # keep only the segment's input; recompute its steps in backward
+            stacked = checkpoint(
+                lambda s, a=i0, b=i1: torch.stack(segment(a, b, s)), state, use_reentrant=False
+            )
+            out = list(stacked.unbind(0))
+        else:
+            out = segment(i0, i1, state)
+        if snapshots is not None:
+            snapshots.extend(
+                rays.replace(state=s, z=steps.end(i)) for i, s in enumerate(out, start=i0)
+            )
+        state = out[-1]
+    return state
+
+
+def _dopri45_advance(
+    f: EquationsOfMotion, steps: _EqualSteps | _FoundSteps, tabulated: bool = True
+) -> _Advance:
+    """Dormand-Prince over ``steps``, all known, with one table for all their stages."""
+    if tabulated:
+        f.tabulate(steps.stages(DOPRI45_NODES))
+    rows = len(DOPRI45_NODES) - 1  # per step
+
+    def advance(i, state, k1):
+        row = rows * i if tabulated else None
+        state, k = dopri45_step(f, steps.start(i), state, steps.length(i), k1, row)
+        return state, k[-1]  # the other stages are not needed again
+
+    return advance
+
+
+#: The shortest adaptive step, as a fraction of the span. Rays that come through a smooth field
+#: need far longer ones: 8e-7 of the span for a Glaser lens of 1 mm and 1 T in a field of 4 m, at
+#: rtol = 1e-13 and 10 kV.
+SMALLEST_STEP = 1e-8
+
+#: The tolerances (rtol, atol) of the shortest step. It is taken even if it misses those of the
+#: user, because at a jump in the field, such as a hard edge, the error falls only as the length
+#: of the step, so that no step may be short enough. A ray that misses these as well is given up.
+#: Where a ray diverges or turns back its slope grows without bound, and in the last steps it
+#: changes by a large part of itself, so its error passes both. At a hard edge the error is the
+#: slope gained in the shortest step or less: some 1e-6 in float32, in a dipole of 0.1 T.
+LAST_TOLERANCES = (1e-3, 1e-3)
+
+#: How many of the shortest steps in a row may miss the tolerances of the user. A jump takes one
+#: or two. The last bit of the way to a singularity takes up to some hundreds, and so does the
+#: first bit into a field that starts from zero, for a ray on the axis and ``atol = 0``. A ray
+#: that needs more is given up as well, or the span could take 1 / SMALLEST_STEP of them.
+MAX_SHORTEST_STEPS = 1000
+
+
+def _components(fields: FieldSpan | FieldPiece) -> Sequence[FieldComponent]:
+    """The field components that ``fields`` is made of."""
+    return fields.components if isinstance(fields, FieldSpan) else [fields.component]
+
+
+def _sizes(state: torch.Tensor) -> torch.Tensor:
+    """The distance from the axis [m] and the slope of each ray, (..., N, 2)."""
+    return torch.hypot(state[..., X:Y], state[..., Y:DELTA])  # (x, x') with (y, y')
+
+
+def _error_ratio(
+    error: torch.Tensor, reached: torch.Tensor, rtol: float, atol: float
+) -> torch.Tensor:
+    """The error of each ray in a step over the error it is allowed, for its position or its
+    slope, whichever is larger: (..., N). ``error`` has the shape of the state, and ``reached`` is
+    the largest ``_sizes`` of each ray so far. Infinite for a ray that is not finite."""
+    error = _sizes(error)
+    ratio = torch.where(error == 0, 0.0, error / (atol + rtol * reached))  # also 0/0
+    finite = (ratio.isfinite() & reached.isfinite()).all(-1)
+    return torch.where(finite, ratio.amax(-1), math.inf)
+
+
+def _find_steps(
+    f: EquationsOfMotion,
+    steps: _FoundSteps,
+    rays: Rays,
+    params: IntegratorParams.DormandPrince45,
+    longest: float,
+    snapshots: list[Rays] | None,
+    reach: _Reach | None,
+) -> torch.Tensor:
+    """The state of ``rays`` after Dormand-Prince steps that keep to the tolerances of
+    ``params``, none longer than ``longest`` [m], appending one snapshot per step if asked. The
+    steps are added to ``steps``, with the rays that are given up.
+
+    All rays share a step. Its error counts for the rays that are alive, finite and not given
+    up. The largest one, relative to what its ray is allowed, decides whether the step is
+    accepted and how long the next one is (``step_factor``). The shortest step is taken anyway,
+    unless the error is large even for ``LAST_TOLERANCES``: a ray with such an error is given up
+    at the start of that step, and the others go on from there with a step of ``params.dz``.
+
+    With gradients enabled the accepted steps are in the graph, and nothing keeps a rejected
+    one. The device is read once per step tried, and again when a ray is given up or a stopped
+    one diverges.
+    """
+    state, k1 = rays.state, None  # k1 is None where the last stage of a step can't be reused
+    with torch.no_grad():
+        finite = state.isfinite().all(-1)
+        counts = rays.alive & finite
+        largest = _sizes(state)  # that each ray has reached in this span
+        z0, z1, all_finite = torch.stack([steps.z0, steps.z1, finite.all().to(state)]).tolist()
+    if not all_finite:
+        steps.lose(~finite)
+        state = steps.stand_in(0, state)
+
+    # A system may be coarser than the rays that cross it: a field is evaluated at a z of the
+    # dtype of its component's own z.
+    positions = [c.z for c in _components(f.field_component)]
+    eps = max(torch.finfo(t.dtype).eps for t in (state, steps.z0, steps.z1, *positions))
+    rtol, atol = max(100 * eps, params.rtol), max(0.0, params.atol)
+    # step lengths are fractions of the span from here on; a span without length is one step
+    length = abs(z1 - z0)
+    smallest = max(SMALLEST_STEP * length, 10 * eps * max(abs(z0), abs(z1)))
+    smallest, longest, first = (
+        h / length if length > 0 else 1.0 for h in (smallest, longest, params.dz)
+    )
+    longest = max(smallest, longest)
+    step = first = min(longest, max(smallest, first))
+    missed = 0  # how many of the shortest steps in a row missed the tolerances
+
+    while steps.edges[-1] < 1:
+        i = len(steps)
+        if k1 is None:
+            k1 = f(steps.start(i), state)
+        step = steps.add(step)
+        f.tabulate(steps.stages(DOPRI45_NODES, first=i))
+        end, stages = dopri45_step(f, steps.start(i), state, steps.length(i), k1, index=0)
+        with torch.no_grad():
+            reached = torch.maximum(largest, _sizes(end))
+            error = dopri45_error(stages, steps.length(i))
+            ratio = _error_ratio(error, reached, rtol, atol)
+            diverged = ratio.isinf() & ~counts
+            worst = torch.where(counts, ratio, 0.0).flatten()
+            worst = worst.max() if len(worst) else worst.sum()  # 0 for an empty bundle
+            worst, any_diverged = torch.stack([worst, diverged.any().to(worst)]).tolist()
+            # that was the one host read of a step
+
+        taken, accepted, replaced = step, worst <= 1, None
+        step = min(longest, max(smallest, taken * step_factor(worst)))
+        if accepted:
+            missed = 0
+        elif step > 0.95 * taken:  # step_factor asks for 0.9 or less: no shorter step is left
+            missed += 1
+            if missed <= MAX_SHORTEST_STEPS:
+                with torch.no_grad():
+                    ratio = _error_ratio(error, reached, *LAST_TOLERANCES)
+            lost = counts & (ratio > 1)
+            n = int(lost.sum())
+            accepted = n == 0
+            if n > 0:
+                counts, replaced = counts & ~lost, lost
+                if reach is not None:
+                    reach.alive = counts
+                steps.given_up.append((z0 + steps.edges[i] * (z1 - z0), n))
+                step, missed = first, 0
+
+        if accepted and any_diverged:
+            # Rays that don't count must stay finite in the graph as well: take the step again
+            # without them. Where even a stand-in gets no finite field, nothing helps.
+            if i in steps.lost:
+                diverged = diverged & ~steps.lost[i]
+            if bool(diverged.any()):
+                accepted, replaced, step = False, diverged, taken
+
+        if accepted:
+            state, k1, largest = end, stages[-1], reached
+            if reach is not None:
+                reach.record(steps.end(i), state)
+            if snapshots is not None:
+                snapshots.append(rays.replace(state=state, z=steps.end(i)))
+        else:
+            steps.drop()
+        del end, stages  # with them goes the graph of a rejected step
+        if replaced is not None:
+            steps.lose(replaced)
+            state, k1 = steps.stand_in(i, state), None
+            largest = torch.where(replaced.unsqueeze(-1), 0.0, largest)
+    return state
+
+
+class ODESolver(SolverBase):
+    """Integrate the ray equation through field components with a chosen integrator:
+    ``IntegratorParams.RK4`` (the default), in equal steps over each field span, or
+    ``IntegratorParams.DormandPrince45``, in equal or adaptive steps.
+
+    Any other choice, or an adaptive step that is not positive, raises here, when the solver is
+    built, rather than once a ray meets a field.
     """
 
     def __init__(self, equations: EquationsOfMotion, integrator: IntegratorParamsType):
-        if not isinstance(integrator, IntegratorParams.RK4):
-            raise NotImplementedError(
-                f"ODESolver cannot integrate with {integrator!r}: "
-                "only IntegratorParams.RK4 is implemented. Use IntegratorParams.RK4(dz=...), "
-                'or {"name": "rk4", "dz": ...} in a config.'
-            )
+        match integrator:
+            case IntegratorParams.DormandPrince45(dz=dz, dz_max=dz_max) if integrator.adaptive:
+                for name, value in (("dz", dz), ("dz_max", dz_max)):
+                    if value is not None and not value > 0:
+                        raise ValueError(f"{name} must be positive, got {value!r}")
+            case IntegratorParams.RK4() | IntegratorParams.DormandPrince45():
+                pass
+            case _:
+                raise NotImplementedError(
+                    f"ODESolver cannot integrate with {integrator!r}. Use "
+                    "IntegratorParams.RK4(dz=...) or IntegratorParams.DormandPrince45(dz=...), "
+                    'or {"name": "rk4", "dz": ...} or {"name": "dopri45", "dz": ...} in a config.'
+                )
         self.equations = equations
         self.integrator = integrator
 
@@ -527,7 +972,9 @@ class ODESolver(SolverBase):
                 "use ODESolver.nonparaxial"
             )
         f = self._bound(span, rays.voltage, aligned, _has_delta(rays))
-        state = self._integrate(f, span.z0, span.z1, rays, snapshots)
+        adaptive = getattr(self.integrator, "adaptive", False)
+        integrate = self._integrate_adaptively if adaptive else self._integrate
+        state = integrate(f, span.z0, span.z1, rays, snapshots)
         return rays.replace(state=state, z=span.z1), None, snapshots
 
     def integrate_field(
@@ -566,88 +1013,75 @@ class ODESolver(SolverBase):
         rays: Rays,
         snapshots: list[Rays] | None,
     ) -> torch.Tensor:
-        """The final state of the bound equations ``f`` from ``z0`` to ``z1``, appending one
-        snapshot per step if asked. The step loop reads nothing back from the device: the
-        half-step index of each stage is known here and passed on, so a GPU never waits on
+        """The final state of the bound equations ``f`` from ``z0`` to ``z1`` in equal steps,
+        appending one snapshot per step if asked. The step loop reads nothing back from the
+        device: the table row of each stage is known here and passed on, so a GPU never waits on
         the host."""
+        length = float((z1 - z0).detach())  # the one host read, for the step count
+        steps = _EqualSteps(z0, z1, max(1, math.ceil(length / self.integrator.dz)))
+        tabulated = length > 0  # a zero-length span (touching breakpoints): on the fly
+        reach = tracked = _Reach.of(f, z0, rays)
         match self.integrator:
-            case IntegratorParams.RK4(dz=dz, checkpoint=ckpt, compile=fuse):
-                length = float((z1 - z0).detach())  # the one host read, for the step count
-                n = max(1, math.ceil(length / dz))
-                h = (z1 - z0) / n
-                tabulated = length > 0  # a zero-length span (touching breakpoints): on the fly
+            case IntegratorParams.RK4(compile=fuse):
                 if tabulated:
-                    f.pre_calc(n_steps=n)
+                    f.pre_calc(n_steps=len(steps))
+
+                def advance(i, state, k1):
+                    row = 2 * i if tabulated else None
+                    return rk4_step(f, steps.start(i), state, steps.length(i), row), None
+
+                kernel = f.kernel() if fuse and tabulated else None
+                if kernel is not None:
+                    advance = _compiled_advance(f, kernel, steps, rays, reach, advance)
+                    tracked = None  # a compiled step tracks the reach itself
+
+            case IntegratorParams.DormandPrince45():
+                advance = _dopri45_advance(f, steps, tabulated)
+
             case _:
                 raise NotImplementedError(f"{type(self.integrator).__name__} integration")
 
-        keep = snapshots is not None
-        reach = _Reach.of(f, z0, h, n, rays)
-        kernel = f.kernel() if fuse and tabulated else None
-        frame = zs = volt = rhos = None
-        if kernel is not None:  # everything a compiled step reads, made once
-            frame = getattr(f, "frame", None)
-            zs = (z0 + h * torch.arange(n, dtype=h.dtype, device=h.device)).unbind(0)
-            volt = torch.as_tensor(kernel.voltage, dtype=rays.state.dtype, device=h.device)
-            rhos = reach.rho.unbind(0) if reach is not None else None
-
-        def step(i: int, state: torch.Tensor) -> torch.Tensor:
-            nonlocal kernel
-            if kernel is not None:
-                fused, full = compiled.compiled_step(
-                    kernel.key, kernel.rhs, frame is not None, reach is not None, state
-                )
-                if fused is not None:
-                    track = (rhos[i], reach.alive, reach.worst) if reach is not None else None
-                    try:
-                        new, worst = fused(
-                            zs[i], state, h, kernel.rows[2 * i : 2 * i + 3], volt, frame, track
-                        )
-                    except Exception as error:  # compiling failed: this step, and on, eager
-                        if not compiled.is_compile_error(error):
-                            raise
-                        compiled.give_up(full, error)
-                    else:
-                        if reach is not None:
-                            reach.worst = worst
-                        return new
-                kernel = None
-            state = rk4_step(f, z0 + i * h, state, h, 2 * i if tabulated else None)
-            if reach is not None:
-                reach.record(i, state)
-            return state
-
-        def steps(i0: int, i1: int, state: torch.Tensor) -> list[torch.Tensor]:
-            """Steps i0 .. i1 - 1: every state if snapshots are wanted, else only the last
-            (holding them all would cost one state per step, gradient or not)."""
-            out = []
-            for i in range(i0, i1):
-                state = step(i, state)
-                if keep:
-                    out.append(state)
-            return out if keep else [state]
-
-        every = n if not ckpt else max(1, math.isqrt(n - 1) + 1 if ckpt is True else int(ckpt))
-        segmented = every < n and torch.is_grad_enabled()
-        state = rays.state
-        for i0 in range(0, n, every if segmented else n):
-            i1 = min(n, i0 + (every if segmented else n))
-            if segmented:  # keep only the segment's input; recompute its steps in backward
-                stacked = checkpoint(
-                    lambda s, a=i0, b=i1: torch.stack(steps(a, b, s)), state, use_reentrant=False
-                )
-                out = list(stacked.unbind(0))
-            else:
-                out = steps(i0, i1, state)
-            if snapshots is not None:  # the last step ends exactly on z1, not a rounding past it
-                snapshots.extend(
-                    rays.replace(state=s, z=z1 if i0 + j + 1 == n else z0 + (i0 + j + 1) * h)
-                    for j, s in enumerate(out)
-                )
-            state = out[-1]
+        state = _take_steps(advance, steps, rays, snapshots, self.integrator.checkpoint, tracked)
         if reach is not None:
             reach.warn()
         return state
+
+    def _integrate_adaptively(
+        self,
+        f: EquationsOfMotion,
+        z0: torch.Tensor,
+        z1: torch.Tensor,
+        rays: Rays,
+        snapshots: list[Rays] | None,
+    ) -> torch.Tensor:
+        """As ``_integrate``, in steps that follow the error estimate (``_find_steps``).
+
+        With ``checkpoint`` and gradients enabled, the steps are found without a graph first, and
+        the trace is repeated on them in checkpointed segments, from one table."""
+        params, longest = self.integrator, self.integrator.dz_max
+        if longest is None:  # short enough to see every field, also from a piece of it
+            components = _components(f.field_component)
+            longest = min(float((c.z_end - c.z_start).detach()) for c in components) / 50
+
+        steps, reach = _FoundSteps(z0, z1), _Reach.of(f, z0, rays)
+        if params.checkpoint and torch.is_grad_enabled():
+            with torch.no_grad():
+                _find_steps(f, steps, rays, params, longest, None, reach)
+            take = _dopri45_advance(f, steps)
+
+            def advance(i, state, k1):
+                if i in steps.lost:
+                    state, k1 = steps.stand_in(i, state), None
+                return take(i, state, k1)
+
+            # the search has recorded the reach already
+            state = _take_steps(advance, steps, rays, snapshots, params.checkpoint, reach=None)
+        else:
+            state = _find_steps(f, steps, rays, params, longest, snapshots, reach)
+        if reach is not None:
+            reach.warn()
+        steps.warn()
+        return steps.hide(state, snapshots)
 
     def integrate(
         self, component: ComponentBase, rays: Rays, snapshots: list[Rays] | None = None

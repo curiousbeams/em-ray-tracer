@@ -41,8 +41,8 @@ def in_frame(f_local: Callable, z, state, shift, tilt, pivot) -> torch.Tensor:
 
 
 def reach_ratio(z, state, frame, rho, alive) -> torch.Tensor:
-    """The largest distance of the live rays from the field's axis at z, over ``rho``, the
-    radius within which its expansion converges there (``_Reach``)."""
+    """The largest distance of the live rays from the field's axis at z, over ``rho``: 1 for the
+    distance itself [m], as ``_Reach`` records it, to divide by the radius of convergence."""
     x, y = state[..., X].detach(), state[..., Y].detach()
     if frame is not None:  # from the field's own axis
         shift, tilt, pivot = (t.detach() for t in frame)
@@ -160,7 +160,7 @@ def give_up(full: tuple, error: Exception) -> None:
     warnings.warn(
         f"torch.compile failed ({cause}), so this field steps without compiling from now on, "
         "with the same result.",
-        stacklevel=6,
+        stacklevel=7,  # whoever called ``ODESolver.cross``, as for the solver's own warnings
     )
 
 
