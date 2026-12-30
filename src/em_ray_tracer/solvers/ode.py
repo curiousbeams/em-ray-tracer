@@ -392,7 +392,9 @@ def _field_frame(fields) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | No
 
     One misaligned component gives its own frame. Superposed components share one frame only
     when they are shifted alike and not tilted; anything else would need each field expanded
-    in its own frame, which the summed expansion of a ``FieldSpan`` cannot do.
+    in its own frame, which the summed expansion of a ``FieldSpan`` cannot do. A learned shift
+    must then be one tensor that they share: the frame is built from the first component's,
+    so shifts learned apart would give the first all of the gradient.
     """
     if isinstance(fields, FieldSpan):
         components = fields.components
@@ -409,11 +411,13 @@ def _field_frame(fields) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | No
         not bool(torch.any(c.tilt != 0))
         and not c.tilt.requires_grad
         and bool(torch.equal(c.shift.detach(), first.shift.detach()))
+        and (c.shift is first.shift or not (c.shift.requires_grad or first.shift.requires_grad))
         for c in components
     ):
         return first.shift, torch.zeros_like(first.tilt), first.z
     raise NotImplementedError(
-        "Overlapping field components must share one misalignment (equal shifts, no tilt): "
+        "Overlapping field components must share one misalignment (equal shifts, no tilt, and "
+        "a learned shift only as one tensor they share): "
         f"{[c.name for c in components]}"
     )
 
