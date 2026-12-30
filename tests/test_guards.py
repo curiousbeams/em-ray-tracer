@@ -257,6 +257,14 @@ def test_no_spline_is_recommended_without_a_clear_gain():
     assert "too much open to recommend another" in message and "Try" not in message
 
 
+def test_the_estimate_itself_is_compared_with_the_tolerance():
+    """1.8% +- 0.8%, so a tolerance of 1.4% warns although the error could be below it."""
+    noisy = dict(spacing=A / 50, noise=5e-4)
+    (message,) = caught(trace_ray(0.5 * A, lens=sampled(**noisy), field_tolerance=0.014))
+    assert "estimated 0.018 (+-0.008)" in message
+    assert caught(trace_ray(0.5 * A, lens=sampled(**noisy), field_tolerance=0.022)) == []
+
+
 def test_samples_that_can_not_tell_warn_of_that():
     """The noise leaves too much open for either verdict; nine samples leave nothing to compare."""
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2, name="vague")))

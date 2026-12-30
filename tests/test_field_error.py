@@ -201,10 +201,10 @@ def test_the_error_of_a_sampled_field_is_known_to_its_uncertainty(samples, name,
         estimate, uncertainty, true = sampled_errors(name, samples, order, r)
         if uncertainty < 0.3 * estimate and 0.005 < true < 0.05:
             assert lowest < estimate / true < 1.2
-        if estimate - uncertainty > 0.01:  # warns
+        if estimate - uncertainty > 0.01:
             assert true > 0.01
         if true > 0.02:
-            assert estimate + uncertainty > 0.01  # warns, or says that it can't tell
+            assert max(estimate, uncertainty) > 0.01  # warns, or says that it can't tell
 
 
 @pytest.mark.parametrize("order", [3, 5])

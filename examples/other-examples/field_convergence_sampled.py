@@ -14,23 +14,21 @@ axis, all in T or V/m, and the maxima taken over the points where the rays pass,
 
 E is the estimated error and U how much that estimate depends on the spline. Then
 
-  terms     : E - U > field_tolerance, mostly from the terms left out;
-  spline    : E - U > field_tolerance, mostly from the spline. The warning recommends B_kwargs for
-              the spline behind R_k, if the estimate with it is clearly lower;
-  unsettled : otherwise, if U > field_tolerance. Splines that fit the samples equally well give
-              fields that differ by more than the tolerance, so the samples do not tell whether
-              the field is accurate. It may be. No other spline in the trace changes that;
+  terms     : E > field_tolerance, mostly from the terms left out;
+  spline    : E > field_tolerance, mostly from the spline. The warning recommends B_kwargs for the
+              spline behind R_k, if the estimate with it is clearly lower;
+  unsettled : instead of those if U > field_tolerance, unless E - U is above it too. Splines that
+              fit the samples equally well give fields that differ by more than the tolerance, so
+              the samples do not tell whether the field is accurate. It may be. No other spline
+              in the trace changes that;
   too few   : there are not enough samples for two splines to compare.
 
 This script traces a parallel ray through lenses made from samples of known profiles, and stops
 with an error if a trace gives another warning than expected. The table also gives the largest
-true error along the ray, from the profile itself. The last cases are errors that the check
-misses, because
-
-  - E is above the tolerance, but by less than U, with U below it;
-  - all samples share the error, so all splines through them do. A probe of length H, which
-    measures the mean of F over H, is off by about H^2 F'' / 24. A mesh that is too coarse does
-    the same.
+true error along the ray, from the profile itself. The last case is an error that the check
+misses, because all samples share it, so all splines through them do. A probe of length H, which
+measures the mean of F over H, is off by about H^2 F'' / 24. A mesh that is too coarse does the
+same.
 
 Top: three sets of samples that all look good. Bottom: the estimated error E with its margin U,
 and the true error, against r. The markers are traces of one ray, by the warning that each gave.
@@ -134,7 +132,7 @@ CASES = (
     ("  the same, as recommended", lambda: sampled(gaussian, 0.02, 1e-3, order=7, n_spans=20), gaussian, 0.5, {}, "none"),
     ("Ring of 100 V, rounded to 1 mV", lambda: rounded_ring(3), ring_slope, 0.2, {}, "none"),
     ("  rounded to 10 mV", lambda: rounded_ring(2), ring_slope, 0.2, {}, "unsettled"),
-    ("Missed: bell, 0.1% noise", lambda: sampled(bell, 0.02, 1e-3), bell, 0.5, {}, "none"),
+    ("Bell every 0.02 a, 0.1% noise", lambda: sampled(bell, 0.02, 1e-3), bell, 0.5, {}, "terms"),
     ("Missed: bell, probe of 0.6 a", lambda: long_probe(0.6), bell, 0.2, {}, "none"),
 )  # fmt: skip
 

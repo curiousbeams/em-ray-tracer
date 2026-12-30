@@ -530,28 +530,31 @@ class _ExpansionError:
 
     def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
         """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything: an
-        error that is above the tolerance even if it is as much smaller as it may be, or else
-        samples that leave more open than the tolerance. At one z the estimate grows with r, so
-        the ray farthest from the axis has the largest."""
+        estimated error above the tolerance. Or instead, if its uncertainty is above it, that the
+        samples can't tell, unless the error less its uncertainty is above it too. At one z the
+        estimate grows with r, so the ray farthest from the axis has the largest."""
         found = self._worst(r, z)
         kind = max(found, key=lambda kind: found[kind][0] - found[kind][1])
+        if found[kind][0] - found[kind][1] <= self.tolerance:
+            uncertainty = max(f[1] for f in found.values())
+            if uncertainty > self.tolerance:
+                return self._undecided(uncertainty)
+            kind = max(found, key=lambda kind: found[kind][0])
+            if found[kind][0] <= self.tolerance:
+                return None
         error, uncertainty, by_spline, r_worst, z_worst = found[kind]
-        if error - uncertainty > self.tolerance:
-            if by_spline:
-                cause = "mostly because of the spline through the samples of "
-                cause += _names(self.sampled)
-                advice = self._other_spline(kind, error - uncertainty, r, z)
-            else:
-                cause = f"because its expansion stops at order {self.order}"
-                advice = self._other_expansion(z_worst)
-            return (
-                f"The off-axis field of {_names(self.lenses)} is off by an estimated "
-                f"{_estimate(error, uncertainty)} of its peak on the axis, at the ray "
-                f"{r_worst:.3g} m from the axis at z = {z_worst:.4g} m, {cause}. That is above "
-                f"field_tolerance = {self.tolerance:g}. {advice}"
-            )
-        uncertainty = max(f[1] for f in found.values())
-        return self._undecided(uncertainty) if uncertainty > self.tolerance else None
+        if by_spline:
+            cause = f"mostly because of the spline through the samples of {_names(self.sampled)}"
+            advice = self._other_spline(kind, error - uncertainty, r, z)
+        else:
+            cause = f"because its expansion stops at order {self.order}"
+            advice = self._other_expansion(z_worst)
+        return (
+            f"The off-axis field of {_names(self.lenses)} is off by an estimated "
+            f"{_estimate(error, uncertainty)} of its peak on the axis, at the ray "
+            f"{r_worst:.3g} m from the axis at z = {z_worst:.4g} m, {cause}. That is above "
+            f"field_tolerance = {self.tolerance:g}. {advice}"
+        )
 
     def _worst(self, r: torch.Tensor, z: torch.Tensor, instead={}) -> dict[str, list[float]]:
         """Per field kind the largest error, its uncertainty, whether the spline has a larger part
@@ -590,8 +593,8 @@ class _ExpansionError:
         """What to do about the spline, for an error of ``kind`` of at least ``error``.
 
         The spline that the estimate relies on is recommended if the largest error it may leave is
-        below that. Its true error was then lower too in 474 of 476 sets of samples of known
-        fields. Without that condition it was higher in 30 of 563: where splines through the same
+        below that. Its true error was then lower too in 478 of 480 sets of samples of known
+        fields. Without that condition it was higher in 33 of 575: where splines through the same
         samples differ this much, the one that changes least need not be the best."""
         better = {}
         for lens in self.sampled:
@@ -614,12 +617,14 @@ class _ExpansionError:
             f"B_kwargs={field.B_kwargs} for {_names([lens])}" for lens, field in better.items()
         )
         advice = f"Try {settings}: the estimate is then {_estimate(left, uncertainty)}."
-        if left - uncertainty > self.tolerance and not by_spline:
+        if uncertainty > self.tolerance >= left - uncertainty:
+            return f"{advice} {_BETTER_SAMPLES}"
+        if left > self.tolerance and not by_spline:
             return (
                 f"{advice} What is left is mostly because the expansion stops at order "
                 f"{self.order}. {self._other_expansion(z_worst)}"
             )
-        return f"{advice} {_BETTER_SAMPLES}" if uncertainty > self.tolerance else advice
+        return advice
 
     def _other_expansion(self, z: float) -> str:
         """What to do about the terms left out, for an error that is largest at ``z`` [m]."""
