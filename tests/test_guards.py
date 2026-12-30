@@ -178,12 +178,12 @@ def test_the_taper_is_named_where_it_causes_the_error():
     assert "'short' is tapered to zero there" in message
 
 
-def crossing(*lenses, height, start):
+def crossing(*lenses, height, start, **settings):
     system = OpticalSystem.from_components(*lenses, Plane(z=30 * A, name="end"))
     state = torch.zeros(1, 5)
     state[0, 0] = height
     rays = Rays.from_state(state, z=start, voltage=1e4)
-    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=A / 20))
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=A / 20), **settings)
     return caught(lambda: RayTracer.from_models(system, rays, solver=solver).trace())
 
 
@@ -264,14 +264,14 @@ def test_a_tolerance_is_positive_or_none(tolerance):
         ODESolver.nonparaxial(field_tolerance=tolerance)
 
 
-def multipole(strengths, half_extent=10 * A, **kwargs):
+def multipole(strengths, half_extent=10 * A, z=0.0, **kwargs):
     """Bells of half-width A, for each harmonic m of the given strength / A^(m - 1) [T] on their
     axis. The fields are too weak to move a ray."""
     profiles = {
         m: (lambda z, peak=peak / A ** (m - 1): bell(z, peak)) for m, peak in strengths.items()
     }
     return MultipoleFieldLens.from_axial_analytical(
-        profiles, "magnetic", z=0.0, half_extent=half_extent, **kwargs
+        profiles, "magnetic", z=z, half_extent=half_extent, **kwargs
     )
 
 
@@ -326,6 +326,20 @@ def test_the_taper_of_a_multipole_is_named_where_it_causes_the_error():
 def test_a_weak_tail_of_a_multipole_is_compared_with_the_whole_lens():
     """At z = 4a the first term left out is 3% of the field there, and 0.2% of the peak."""
     assert crossing(multipole({2: 1e-5}), height=1.5 * A, start=4 * A) == []
+
+
+def test_one_tolerance_holds_for_every_kind_of_lens():
+    """Each lens on the way warns for itself, whatever its error is compared with."""
+    lenses = (
+        multipole({2: 1e-5}, z=-20 * A, name="quad"),
+        sampled(name="samples"),
+        analytical(z=20 * A, name="function"),
+    )
+    messages = crossing(*lenses, height=0.6 * A, start=-30 * A)
+    for message, name in zip(messages, ("quad", "samples", "function"), strict=True):
+        assert f"'{name}' is off by an estimated" in message
+    assert crossing(*lenses, height=0.3 * A, start=-30 * A) == []
+    assert crossing(*lenses, height=0.6 * A, start=-30 * A, field_tolerance=None) == []
 
 
 def test_ring_multipoles_warn_within_their_radius():
