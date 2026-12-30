@@ -10,7 +10,9 @@ within r of z in the complex plane (Laplace's integral):
 which uses no derivative and no series. F is B for a magnetic lens and phi' for an electrostatic
 one, whose field is E = -grad(phi)."""
 
+import ast
 import math
+import re
 
 import pytest
 import torch
@@ -20,6 +22,7 @@ from em_ray_tracer.fields.analytic import AxialAnalytical, GlaserField, SchiskeF
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.rings import RingAxialField, Rings
 from em_ray_tracer.fields.sampled import SampledAxialField
+from em_ray_tracer.solvers.ode import _ExpansionError
 from em_ray_tracer.system import FieldSpan
 
 pytestmark = pytest.mark.float64
@@ -162,16 +165,20 @@ SAMPLES = {
 }
 
 
-def sampled_errors(name, samples, order, r, **B_kwargs):
-    """The largest estimated error, its uncertainty and the largest true error over the lens, all
-    over the peak of the field, for rays that stay at the distance ``r`` from the axis."""
+def sampled_lens(name, samples, B_kwargs={}):
     field, kind, _ = PROFILES[name]
     step, sample = SAMPLES[samples]
     zs = torch.arange(-round(8 * A / step), round(8 * A / step) + 1, **DOUBLE) * step
     values = sample(lambda z: field.derivative(0, z)[kind].detach(), zs)
-    lens = RoundFieldLens(
+    return RoundFieldLens(
         SampledAxialField(zs, values, kind, grounded_check=False, **B_kwargs), z=0.0, taper=0.0
     )
+
+
+def sampled_errors(name, samples, order, r, B_kwargs={}):
+    """The largest estimated error, its uncertainty and the largest true error over the lens, all
+    over the peak of the field, for rays that stay at the distance ``r`` from the axis."""
+    kind, lens = PROFILES[name][1], sampled_lens(name, samples, B_kwargs)
     expansion = LaplaceExpansion(FieldSpan.of(lens), order=order)
     z = torch.linspace(-2.5 * A, 2.5 * A, 51, **DOUBLE)
     r = torch.full_like(z, r)
@@ -198,6 +205,30 @@ def test_the_error_of_a_sampled_field_is_known_to_its_uncertainty(samples, name,
             assert true > 0.01
         if true > 0.02:
             assert estimate + uncertainty > 0.01  # warns, or says that it can't tell
+
+
+@pytest.mark.parametrize("order", [3, 5])
+@pytest.mark.parametrize("name", ["glaser", "schiske", "flat top"])
+def test_a_recommended_spline_lowers_the_true_error(name, order):
+    """To about what the warning says, but for the mesh, whose samples share an error. The true
+    error can be somewhat above the estimate, by the terms after the first ones left out."""
+    recommended = []
+    for samples in SAMPLES:
+        lens = sampled_lens(name, samples)
+        check = _ExpansionError((lens,), FieldSpan.of(lens), order, 0.01)
+        z = torch.linspace(-2.5 * A, 2.5 * A, 51, **DOUBLE)
+        for r in [0.05 * A, 0.15 * A, 0.3 * A]:
+            message = check.message(torch.full_like(z, r), z) or ""
+            found = re.search(r"Try B_kwargs=(\{.*?\})", message)
+            if found:
+                recommended.append(samples)
+                before = sampled_errors(name, samples, order, r)[2]
+                better = ast.literal_eval(found[1])
+                estimate, uncertainty, after = sampled_errors(name, samples, order, r, better)
+                assert after < before
+                if samples != "mesh":
+                    assert after < 1.5 * (estimate + uncertainty)
+    assert recommended.count("coarse") == 3  # at every distance
 
 
 def test_an_exact_profile_leaves_only_the_omitted_terms():

@@ -15,10 +15,11 @@ axis, all in T or V/m, and the maxima taken over the points where the rays pass,
 E is the estimated error and U how much that estimate depends on the spline. Then
 
   terms     : E - U > field_tolerance, mostly from the terms left out;
-  spline    : E - U > field_tolerance, mostly from the spline;
+  spline    : E - U > field_tolerance, mostly from the spline. The warning recommends B_kwargs for
+              the spline behind R_k, if the estimate with it is clearly lower;
   unsettled : otherwise, if U > field_tolerance. Splines that fit the samples equally well give
               fields that differ by more than the tolerance, so the samples do not tell whether
-              the field is accurate. It may be;
+              the field is accurate. It may be. No other spline in the trace changes that;
   too few   : there are not enough samples for two splines to compare.
 
 This script traces a parallel ray through lenses made from samples of known profiles, and stops
@@ -126,11 +127,11 @@ CASES = (
     ("  with 0.02% noise, far", lambda: sampled(bell, 0.05, 2e-4), bell, 0.5, {}, "unsettled"),
     ("  the same, check off", lambda: sampled(bell, 0.05, 2e-4), bell, 0.5, {"field_tolerance": None}, "none"),
     ("Bell every 0.1 a", lambda: sampled(bell, 0.1), bell, 0.1, {}, "spline"),
-    ("  the same, interpolate=True", lambda: sampled(bell, 0.1, interpolate=True), bell, 0.1, {}, "none"),
+    ("  the same, as recommended", lambda: sampled(bell, 0.1, order=7, n_spans=73), bell, 0.1, {}, "none"),
     ("Bell every 2.5 a", lambda: sampled(bell, 2.5, window_size=6), bell, 0.1, {}, "too few"),
     ("Gaussian, 0.1% noise, close", lambda: sampled(gaussian, 0.02, 1e-3), gaussian, 0.2, {}, "none"),
     ("  the same, far from the axis", lambda: sampled(gaussian, 0.02, 1e-3), gaussian, 0.5, {}, "spline"),
-    ("  the same, window_size=20", lambda: sampled(gaussian, 0.02, 1e-3, window_size=20), gaussian, 0.5, {}, "none"),
+    ("  the same, as recommended", lambda: sampled(gaussian, 0.02, 1e-3, order=7, n_spans=20), gaussian, 0.5, {}, "none"),
     ("Ring of 100 V, rounded to 1 mV", lambda: rounded_ring(3), ring_slope, 0.2, {}, "none"),
     ("  rounded to 10 mV", lambda: rounded_ring(2), ring_slope, 0.2, {}, "unsettled"),
     ("Missed: bell, 0.1% noise", lambda: sampled(bell, 0.02, 1e-3), bell, 0.5, {}, "none"),

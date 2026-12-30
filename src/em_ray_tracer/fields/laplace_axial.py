@@ -77,6 +77,12 @@ class RefitError(NamedTuple):
     spline: torch.Tensor  # from the terms that are kept: the profile of the trace is not exact
     omitted: torch.Tensor  # the first terms left out
     uncertainty: torch.Tensor  # of the error, the largest over the points
+    refits: list  # the other splines through the samples
+    best: torch.Tensor  # which of them the error is measured from
+
+    def settings(self) -> dict:
+        """The ``B_kwargs`` that give the trace that spline (a host read)."""
+        return self.refits[int(self.best)].settings
 
 
 class LaplaceExpansion(Field3D):
@@ -270,9 +276,12 @@ class LaplaceExpansion(Field3D):
         terms = self._terms(r, omitted=True)
         return self._sum(terms, self.axial.derivatives(self._orders(terms), z))
 
-    def refit_error(self, lens, r: torch.Tensor, z: torch.Tensor) -> dict[str, "RefitError"]:
+    def refit_error(
+        self, lens, r: torch.Tensor, z: torch.Tensor, field=None
+    ) -> dict[str, "RefitError"]:
         """An estimate of the error of the field of ``lens``, whose profile is sampled, at the
-        distances ``r`` [m] from its axis, at ``z`` [m] (same shape), per field kind.
+        distances ``r`` [m] from its axis, at ``z`` [m] (same shape), per field kind. ``field``
+        takes the place of the lens's own, to try another spline through the same samples.
 
         The field B that the trace used, from its own spline, is compared with fields R_k from
         other splines through the same samples (``SampledAxialField.refits``, k = 0, 1, ... from
@@ -289,21 +298,22 @@ class LaplaceExpansion(Field3D):
         """
         kept, omitted = self._terms(r, omitted=False), self._terms(r, omitted=True)
         orders = self._orders(kept + omitted)
-        traced = self._sum(kept, lens.axial_derivatives(orders, z))
-        series = []
-        for refit in lens.field.refits(orders[-1]):
+        traced = self._sum(kept, lens.axial_derivatives(orders, z, field=field))
+        series, refits = [], lens.field.refits(orders[-1])
+        for refit in refits:
             derivatives = lens.axial_derivatives(orders, z, field=refit)
             series.append((self._sum(kept, derivatives), self._sum(omitted, derivatives)))
         errors = {}
-        for kind, field in traced.items():
+        for kind, used in traced.items():
             if len(series) < 2:  # nothing to compare
-                nothing = torch.zeros_like(field)
-                errors[kind] = RefitError(nothing, nothing, field.new_tensor(torch.inf))
+                nothing = torch.zeros_like(used)
+                unknown = used.new_tensor(torch.inf)
+                errors[kind] = RefitError(nothing, nothing, unknown, refits, z.new_zeros(()))
                 continue
             first, last = (torch.stack([s[i][kind] for s in series]) for i in (0, 1))
             change = torch.linalg.vector_norm((first + last).diff(dim=0), dim=1).amax(1)
             k = change.argmin()
-            errors[kind] = RefitError(first[k] - field, last[k], change[k])
+            errors[kind] = RefitError(first[k] - used, last[k], change[k], refits, k)
         return errors
 
     def _terms(self, r: torch.Tensor, omitted: bool) -> list[tuple[str, int, int, torch.Tensor]]:

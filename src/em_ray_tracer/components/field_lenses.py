@@ -187,11 +187,13 @@ class RoundFieldLens(FieldComponent):
         they need not be centred on it).
 
         ``B_kwargs`` go to the B-spline fit of :class:`SampledAxialField` (``order``,
-        ``window_size``, ``lam``, ``extrapolate``; see :meth:`from_file_with_axial_samples`).
+        ``window_size``, ``n_spans``, ``lam``, ``extrapolate``; see
+        :meth:`from_file_with_axial_samples`).
         The defaults suit a smooth export; samples from a coarse grid (a finite-difference
         solve, say) need a wider ``window_size`` or some ``lam`` before the higher derivatives
         that the non-paraxial expansion uses are trustworthy. A non-paraxial trace warns where
-        they are not (``field_tolerance`` of ``ODESolver.nonparaxial``).
+        they are not, and recommends other ``B_kwargs`` if they help (``field_tolerance`` of
+        ``ODESolver.nonparaxial``).
         """
         return cls(
             SampledAxialField(
@@ -245,6 +247,9 @@ class RoundFieldLens(FieldComponent):
             lower the order for fewer sample points
         window_size : int, default 10
             Approximate number of samples per knot span (>= ``order + 1``).
+        n_spans : int, optional
+            The number of knot spans, instead of ``window_size``. A non-paraxial trace that warns
+            of the spline recommends it with an ``order``, if it finds a better one.
         lam : float, default 0
             P-spline smoothing strength (0 = plain regression spline).
         extrapolate : {'error', 'clamp', 'polynomial'}, default error

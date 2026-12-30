@@ -2,7 +2,9 @@
 that no adaptive step is short enough for, an image rotation fitted far from the Larmor angle, and
 an optimizer step to non-finite values."""
 
+import ast
 import math
+import re
 import warnings
 
 import pytest
@@ -204,9 +206,23 @@ def test_overlapping_lenses_are_judged_by_their_summed_field():
     assert "'one', 'three'" in message
 
 
+def test_the_recommended_spline_is_for_the_sampled_lens():
+    """Next to a lens that has none."""
+    exact, few = analytical(name="exact"), sampled(A / 10, name="few")
+    (message,) = crossing(exact, few, height=0.05 * A, start=-10 * A)
+    assert recommended(message)
+    assert "for 'few': the estimate" in message and "for 'exact'" not in message
+
+
+def recommended(message):
+    """The ``B_kwargs`` in a warning."""
+    return ast.literal_eval(re.search(r"Try B_kwargs=(\{.*?\})", message)[1])
+
+
 def test_a_spline_that_misses_the_samples_warns_at_any_height():
     """With ten samples per knot span, a tenth of the half-width apart, the default spline is off
-    by 2.5% of the peak on the axis already. One through every sample is not."""
+    by 2.5% of the peak on the axis already. One through every sample is not, nor is the one that
+    the warning recommends. Farther out that leaves the error of the expansion."""
     few = dict(spacing=A / 10, name="few")
     (message,) = caught(trace_ray(0.05 * A, lens=sampled(**few)))
     assert "estimated 0.026 of" in message and "spline through the samples of 'few'" in message
@@ -216,20 +232,36 @@ def test_a_spline_that_misses_the_samples_warns_at_any_height():
     (message,) = caught(trace_ray(0.5 * A, lens=through))
     assert "stops at order 3" in message and "spline" not in message
 
+    (message,) = caught(trace_ray(0.5 * A, lens=sampled(**few)))
+    better = sampled(**few, B_kwargs=recommended(message))
+    assert "the estimate is then 0.02" in message and "stops at order 3" in message
+    assert caught(trace_ray(0.05 * A, lens=better)) == []
+    (message,) = caught(trace_ray(0.5 * A, lens=better))
+    assert "estimated 0.02" in message and "spline" not in message
+
 
 def test_a_spline_that_follows_the_noise_warns():
-    """Until it has fewer knots."""
+    """Until it has fewer knots, as the warning recommends."""
     noisy = dict(spacing=A / 200, noise=1e-3, extent=8 * A)
     (message,) = caught(trace_ray(0.3 * A, lens=sampled(**noisy)))
     assert "spline through the samples" in message
-    smoother = sampled(**noisy, B_kwargs={"window_size": 50, "order": 7})
-    assert caught(trace_ray(0.3 * A, lens=smoother)) == []
+    better = recommended(message)
+    assert better["n_spans"] < 3201 // 10  # the spans of the default window
+    assert caught(trace_ray(0.3 * A, lens=sampled(**noisy, B_kwargs=better))) == []
+
+
+def test_no_spline_is_recommended_without_a_clear_gain():
+    """The error is too large by any of the splines, but which one is best the noise hides."""
+    (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 50, noise=1e-2)))
+    assert "spline through the samples" in message
+    assert "too much open to recommend another" in message and "Try" not in message
 
 
 def test_samples_that_can_not_tell_warn_of_that():
     """The noise leaves too much open for either verdict; nine samples leave nothing to compare."""
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2, name="vague")))
     assert "samples of 'vague' do not settle" in message
+    assert "Other B_kwargs for its spline do not" in message
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(2.5 * A, B_kwargs={"window_size": 6})))
     assert "too few samples" in message
     assert caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2), field_tolerance=None)) == []

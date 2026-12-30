@@ -225,6 +225,20 @@ def test_refits_are_kept_until_the_field_moves():
     assert field.refits(5)[0].derivatives((0,), z)[0]["magnetic"].dtype == torch.float32
 
 
+@pytest.mark.float64
+def test_the_settings_of_a_refit_give_the_field_its_spline():
+    """What the field does outside its samples stays as it was."""
+    zs = torch.linspace(-0.04, 0.04, 201, dtype=get_default_dtype())
+    values = lens_B.field.derivative(0, zs)["magnetic"].detach()
+    field = SampledAxialField(zs, values, "magnetic", False, window_size=20, extrapolate="clamp")
+    refit = field.refits(5)[1]
+    same = field.with_spline(**refit.settings)
+    assert same.B_kwargs == {"extrapolate": "clamp"} | refit.settings
+    z = torch.linspace(-0.03, 0.03, 50, dtype=get_default_dtype())
+    for n, expected in refit.derivatives((0, 5), z).items():
+        torch.testing.assert_close(same.derivative(n, z), expected)
+
+
 def test_too_few_samples_give_too_few_refits():
     """At least two are needed to compare. Nine samples can hold one spline of degree 7."""
     zs = torch.linspace(-0.04, 0.04, 9, dtype=get_default_dtype())

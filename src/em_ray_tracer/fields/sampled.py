@@ -33,6 +33,8 @@ class _Refit:
     def __init__(self, spline: b_spline, kinds: tuple[FieldKind, ...]):
         self.spline, self.kinds = spline, kinds
         self.size = len(spline.coeff)  # the number of coefficients of each kind
+        # what gives a ``SampledAxialField`` the same spline
+        self.settings = {"order": spline.order, "n_spans": spline.n_spans}
 
     def derivatives(self, orders: Iterable[int], z: torch.Tensor) -> dict[int, dict]:
         """As ``AxialField.derivatives``."""
@@ -182,6 +184,15 @@ class SampledAxialField(AxialField):
                 size /= _GROWTH
             self._refits[highest] = [_Refit(fit, self.kind_set) for fit in reversed(fits)]
         return self._refits[highest]
+
+    def with_spline(self, **settings) -> "SampledAxialField":
+        """The same samples with a spline of these ``B_kwargs``. Of its own, only those for z
+        outside the samples stay."""
+        kept = {k: v for k, v in self.B_kwargs.items() if k in ("extrapolate", "smooth_width")}
+        field = SampledAxialField(
+            self.z_samples, self.values, self.kind_set, grounded_check=False, **kept, **settings
+        )
+        return field.to(self.values)
 
     def _apply(self, fn, *args, **kwargs):
         out = super()._apply(fn, *args, **kwargs)

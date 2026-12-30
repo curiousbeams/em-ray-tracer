@@ -488,6 +488,15 @@ class _Reach:
         )
 
 
+_BETTER_SAMPLES = (
+    "Samples that are closer together or more precise help, and so do rays closer to the axis."
+)
+
+
+def _estimate(error: float, uncertainty: float) -> str:
+    return f"{error:.2g}" + (f" (+-{uncertainty:.1g})" if uncertainty > 0.1 * error else "")
+
+
 class _ExpansionError:
     """The estimated error of the off-axis field of ``lenses``, summed, as a fraction of the
     largest field on their axis (``ODESolver.nonparaxial``).
@@ -525,15 +534,29 @@ class _ExpansionError:
         samples that leave more open than the tolerance. At one z the estimate grows with r, so
         the ray farthest from the axis has the largest."""
         found = self._worst(r, z)
-        error, uncertainty, by_spline, r_worst, z_worst = max(found, key=lambda f: f[0] - f[1])
+        kind = max(found, key=lambda kind: found[kind][0] - found[kind][1])
+        error, uncertainty, by_spline, r_worst, z_worst = found[kind]
         if error - uncertainty > self.tolerance:
-            return self._inaccurate(error, uncertainty, bool(by_spline), r_worst, z_worst)
-        uncertainty = max(f[1] for f in found)
+            if by_spline:
+                cause = "mostly because of the spline through the samples of "
+                cause += _names(self.sampled)
+                advice = self._other_spline(kind, error - uncertainty, r, z)
+            else:
+                cause = f"because its expansion stops at order {self.order}"
+                advice = self._other_expansion(z_worst)
+            return (
+                f"The off-axis field of {_names(self.lenses)} is off by an estimated "
+                f"{_estimate(error, uncertainty)} of its peak on the axis, at the ray "
+                f"{r_worst:.3g} m from the axis at z = {z_worst:.4g} m, {cause}. That is above "
+                f"field_tolerance = {self.tolerance:g}. {advice}"
+            )
+        uncertainty = max(f[1] for f in found.values())
         return self._undecided(uncertainty) if uncertainty > self.tolerance else None
 
-    def _worst(self, r: torch.Tensor, z: torch.Tensor) -> list[list[float]]:
+    def _worst(self, r: torch.Tensor, z: torch.Tensor, instead={}) -> dict[str, list[float]]:
         """Per field kind the largest error, its uncertainty, whether the spline has a larger part
-        in it than the terms left out, and its r and z."""
+        in it than the terms left out, and its r and z. ``instead`` has other fields for some of
+        the sampled lenses."""
         peaks: dict[str, torch.Tensor] = {}
         for lens in self.lenses:  # over the whole lens: the rays may cross only its weak tail
             for kind, peak in lens.peak_field().items():
@@ -545,7 +568,8 @@ class _ExpansionError:
         if self.exact:
             omitted |= self._expansion(*self.exact).omitted_field(r, z)
         for lens in self.sampled:
-            for kind, part in self._expansion(lens).refit_error(lens, r, z).items():
+            parts = self._expansion(lens).refit_error(lens, r, z, field=instead.get(lens))
+            for kind, part in parts.items():
                 spline[kind] = spline[kind] + part.spline
                 omitted[kind] = omitted[kind] + part.omitted
                 uncertainty[kind] = uncertainty[kind] + part.uncertainty
@@ -560,34 +584,56 @@ class _ExpansionError:
             found.append(
                 torch.stack([v.to(size) for v in (size[i], unsure, by_spline, r[i], z[i])])
             )
-        return torch.stack(found).tolist()  # the one host read
+        return dict(zip(peaks, torch.stack(found).tolist()))  # the one host read
 
-    def _inaccurate(self, error, uncertainty, by_spline: bool, r: float, z: float) -> str:
-        if by_spline:
-            cause = f"mostly because of the spline through the samples of {_names(self.sampled)}"
-            advice = (
-                "Other B_kwargs for the spline may help: a smaller window_size, or "
-                "interpolate=True, if the samples are far apart, a larger one if they are noisy, "
-                "and an order above expansion_order + 1. So may better samples."
-            )
+    def _other_spline(self, kind: str, error: float, r: torch.Tensor, z: torch.Tensor) -> str:
+        """What to do about the spline, for an error of ``kind`` of at least ``error``.
+
+        The spline that the estimate relies on is recommended if the largest error it may leave is
+        below that. Its true error was then lower too in 474 of 476 sets of samples of known
+        fields. Without that condition it was higher in 30 of 563: where splines through the same
+        samples differ this much, the one that changes least need not be the best."""
+        better = {}
+        for lens in self.sampled:
+            part = self._expansion(lens).refit_error(lens, r, z).get(kind)
+            if part is not None:
+                better[lens] = lens.field.with_spline(**part.settings())
+        try:
+            found = self._worst(r, z, better)
+        except ValueError:  # its equations can be singular in float32
+            left = uncertainty = by_spline = z_worst = math.inf
         else:
-            cause = f"because its expansion stops at order {self.order}"
-            advice = (
-                "Keep the rays closer to the axis, try a higher expansion_order (which helps only "
-                "where the series converges), or use a 3D field."
+            worst = max(found.values(), key=lambda f: f[0] + f[1])
+            left, uncertainty, by_spline, _, z_worst = worst
+        if left + uncertainty >= error:
+            return (
+                "The samples leave too much open to recommend another spline through them. "
+                f"{_BETTER_SAMPLES}"
             )
-            cut = [lens for lens in self.lenses if lens.in_taper(z)]
-            if cut:
-                advice = (
-                    f"The field of {_names(cut)} is tapered to zero there: a larger extent may "
-                    f"help. {advice}"
-                )
-        margin = f" (+-{uncertainty:.1g})" if uncertainty > 0.1 * error else ""
-        return (
-            f"The off-axis field of {_names(self.lenses)} is off by an estimated {error:.2g}"
-            f"{margin} of its peak on the axis, at the ray {r:.3g} m from the axis at z = {z:.4g} "
-            f"m, {cause}. That is above field_tolerance = {self.tolerance:g}. {advice}"
+        settings = " and ".join(
+            f"B_kwargs={field.B_kwargs} for {_names([lens])}" for lens, field in better.items()
         )
+        advice = f"Try {settings}: the estimate is then {_estimate(left, uncertainty)}."
+        if left - uncertainty > self.tolerance and not by_spline:
+            return (
+                f"{advice} What is left is mostly because the expansion stops at order "
+                f"{self.order}. {self._other_expansion(z_worst)}"
+            )
+        return f"{advice} {_BETTER_SAMPLES}" if uncertainty > self.tolerance else advice
+
+    def _other_expansion(self, z: float) -> str:
+        """What to do about the terms left out, for an error that is largest at ``z`` [m]."""
+        advice = (
+            "Keep the rays closer to the axis, try a higher expansion_order (which helps only "
+            "where the series converges), or use a 3D field."
+        )
+        cut = [lens for lens in self.lenses if lens.in_taper(z)]
+        if cut:
+            return (
+                f"The field of {_names(cut)} is tapered to zero there: a larger extent may "
+                f"help. {advice}"
+            )
+        return advice
 
     def _undecided(self, uncertainty: float) -> str:
         names = _names(self.sampled)
@@ -596,8 +642,8 @@ class _ExpansionError:
         return (
             f"The samples of {names} do not settle how accurate its off-axis field is at the "
             f"rays: other splines through them differ by {uncertainty:.2g} of its peak on the "
-            f"axis, which is above field_tolerance = {self.tolerance:g}. Samples that are closer "
-            "together or more precise help, and so do rays closer to the axis."
+            f"axis, which is above field_tolerance = {self.tolerance:g}. {_BETTER_SAMPLES} Other "
+            "B_kwargs for its spline do not."
         )
 
 
