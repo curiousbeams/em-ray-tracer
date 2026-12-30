@@ -140,7 +140,8 @@ def on_a_mesh(size):
 def noisy(level, seed=0):
     def sampled(profile, z):
         values = profile(z)
-        noise = torch.randn(len(z), generator=torch.Generator().manual_seed(seed), **DOUBLE)
+        gen = torch.Generator().manual_seed(seed)  # drawn on the CPU: the same noise on any device
+        noise = torch.randn(len(z), generator=gen, dtype=torch.float64, device="cpu").to(values)
         return values + level * values.abs().max() * noise
 
     return sampled

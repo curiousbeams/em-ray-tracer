@@ -101,7 +101,8 @@ def sampled(spacing=A / 40, B0=0.05, noise=0.0, extent=10 * A, **kwargs):
     """The bell from samples ``spacing`` apart, with random errors of ``noise`` times its peak."""
     n = round(extent / spacing)
     z = torch.arange(-n, n + 1, dtype=get_default_dtype()) * spacing
-    errors = torch.randn(len(z), generator=torch.Generator(z.device).manual_seed(0)).to(z)
+    gen = torch.Generator().manual_seed(0)  # drawn on the CPU: the same errors on any device
+    errors = torch.randn(len(z), generator=gen, dtype=torch.float32, device="cpu").to(z)
     return RoundFieldLens.from_axial_samples(
         z,
         bell(z, B0=B0) + noise * B0 * errors,
@@ -299,7 +300,11 @@ def test_the_estimate_leaves_rays_and_gradients_as_they_are(checkpoint):
     (warned, final, gradients), (silent, final_off, gradients_off) = run(0.01), run(None)
     assert (warned, silent) == (1, 0)
     assert torch.equal(final, final_off)
-    assert all(torch.equal(g, h) for g, h in zip(gradients, gradients_off, strict=True))
+    # a GPU's backward is not bit-reproducible: two runs without the estimate differ by an ulp
+    exact = final.device.type == "cpu"
+    rtol = 0.0 if exact else 8 * torch.finfo(final.dtype).eps
+    for g, h in zip(gradients, gradients_off, strict=True):
+        torch.testing.assert_close(g, h, rtol=rtol, atol=0.0)
 
 
 @pytest.mark.parametrize("tolerance", [0, -0.01, math.nan])
