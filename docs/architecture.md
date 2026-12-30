@@ -264,6 +264,17 @@ The non-paraxial equations take the field off the axis from a series in the dist
   - For a Glaser lens at order 3, 1% is reached at r = 0.4a at its centre, a being the half-width.
   - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
 - **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
+- **Layout.** All these warnings have the same rows, and Python shows them at the line of your script that led to them, not at one in this package (`utilities.utils.warn`):
+
+  ```
+  UserWarning: Off-axis field error of about 13% (field_tolerance = 1%)
+    Lenses:    RoundFieldLens1, Field lens 1
+    Worst ray: r = 0.86 mm, z = 44.7 mm
+    Cause:     the expansion stops at order 3
+    Try:       rays closer to the axis, a higher expansion_order (if the series converges there), or a 3D field
+  ```
+
+  The error is a fraction of the largest field on the axis, or for a multipole lens of its largest field at the distance r. `Then`, after a recommended spline, is the estimate with that spline.
 
 Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring, analytical and sampled axial fields do, and so do analytical and ring multipoles. A 3D field is not expanded, so there is nothing to check. Except for sampled profiles, the estimate needs up to two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
 

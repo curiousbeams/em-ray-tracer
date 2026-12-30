@@ -50,7 +50,7 @@ COS = torch.cos((torch.arange(400, dtype=torch.float64) + 0.5) * math.pi / 400)
 INK, INK_2, SURFACE = "#121720", "#4a5464", "#ffffff"
 COLOUR = {"none": "#2264bd", "error": "#d98a00", "radius": "#b3261e"}
 LABEL = {"none": "no warning", "error": "field error warning", "radius": "radius warning"}
-KINDS = {"radius": "radius within which", "error": "off by an estimated"}  # what they say
+KINDS = {"radius": "convergence radius", "error": "field error of about"}  # what they say
 
 
 # ------------------------------------------------------- profiles F(z), also for complex z
@@ -174,7 +174,7 @@ def run_cases() -> list[str]:
         if message:
             examples.setdefault(kind, message)
     for kind, message in examples.items():
-        print(f"\nThe {LABEL[kind]}, for example:\n  {message}")
+        print(f"\nThe {LABEL[kind]}, for example:\n{message}")
     return wrong
 
 

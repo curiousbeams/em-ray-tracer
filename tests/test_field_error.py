@@ -219,7 +219,7 @@ def test_a_recommended_spline_lowers_the_true_error(name, order):
         z = torch.linspace(-2.5 * A, 2.5 * A, 51, **DOUBLE)
         for r in [0.05 * A, 0.15 * A, 0.3 * A]:
             message = check.message(torch.full_like(z, r), z) or ""
-            found = re.search(r"Try B_kwargs=(\{.*?\})", message)
+            found = re.search(r"B_kwargs=(\{.*?\})", message)
             if found:
                 recommended.append(samples)
                 before = sampled_errors(name, samples, order, r)[2]

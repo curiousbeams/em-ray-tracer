@@ -139,7 +139,8 @@ def test_snapshots_match_eager():
 
 
 @pytest.mark.parametrize(
-    "height, match", [(4e-3, "radius within which"), (1.6e-3, "off by an estimated")]
+    "height, match",
+    [(4e-3, "times the convergence radius"), (1.6e-3, "field error of about 1.5%")],
 )
 def test_the_convergence_warnings_still_fire(height, match):
     """Rays 4 mm off the axis of a lens of half-width 2 mm, beyond the radius of convergence, and

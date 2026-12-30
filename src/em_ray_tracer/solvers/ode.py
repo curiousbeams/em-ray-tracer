@@ -18,7 +18,6 @@ A system of thin elements traces identically under either solver.
 
 import copy
 import math
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from itertools import pairwise
@@ -47,7 +46,7 @@ from em_ray_tracer.solvers.integrators import (
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
 from em_ray_tracer.system import FieldPiece, FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
-from em_ray_tracer.utilities.utils import as_tensor, device_of
+from em_ray_tracer.utilities.utils import as_tensor, device_of, warn
 
 
 def state_derivative(xp, xpp, yp, ypp) -> torch.Tensor:
@@ -464,37 +463,86 @@ class _Reach:
         the expansion is less accurate at the rays than it should be."""
         self.warned = True
         message = None
-        with torch.no_grad():  # not as a decorator, whose frame ``stacklevel`` would count
+        with torch.no_grad():
             z, farthest = torch.stack(self.z), torch.stack(self.farthest)
             if self.radius is not None:
-                message = self._beyond_radius(farthest / self.radius(z))
+                message = self._beyond_radius(farthest, z)
             if message is None and self.error is not None:  # beyond the radius it means nothing
                 message = self.error.message(farthest, z)
         if message is not None:
-            warnings.warn(message, stacklevel=4)
+            warn(message)
 
-    def _beyond_radius(self, ratio: torch.Tensor) -> str | None:
+    def _beyond_radius(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        radius = self.radius(z).expand_as(r)
+        ratio = r / radius
         ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
-        worst = float(ratio.max())  # the one host read
+        i = ratio.argmax()
+        # the one host read
+        worst, r_worst, z_worst, within = torch.stack(
+            [v[i].to(ratio) for v in (ratio, r, z, radius)]
+        ).tolist()
         if worst <= 1:
             return None
-        return (
-            f"Rays reach {worst:.2g} times the radius within which the off-axis expansion of "
-            f"{_names(_components(self.fields))} converges: the distance from the axis point to "
-            "the nearest singularity of the axial profile, which is a at the centre of a Glaser "
-            "or Schiske lens of half-width a. Beyond it the series diverges, and a higher "
-            "expansion order makes the field there worse, not better. Keep the rays closer to "
-            "the axis, or use a 3D field."
+        return _table(
+            f"Rays at {worst:.2g} times the convergence radius of the off-axis field",
+            _lenses(_components(self.fields)),
+            ("Worst ray", _place(r_worst, z_worst)),
+            ("Cause", f"the expansion only converges within r = {1e3 * within:.3g} mm there"),
+            (
+                "Try",
+                f"{_CLOSER}, or a 3D field (a higher expansion_order makes the error larger)",
+            ),
         )
 
 
-_BETTER_SAMPLES = (
-    "Samples that are closer together or more precise help, and so do rays closer to the axis."
-)
+# --- the text of the warnings about the off-axis field ---
+_CLOSER = "rays closer to the axis"
+_BETTER_SAMPLES = f"closer or more precise samples, or {_CLOSER}"
+_HIGHER = "a higher expansion_order (if the series converges there)"
 
 
-def _estimate(error: float, uncertainty: float) -> str:
-    return f"{error:.2g}" + (f" (+-{uncertainty:.1g})" if uncertainty > 0.1 * error else "")
+def _table(title: str, *rows: tuple[str, str]) -> str:
+    """The title and a line for each (label, text)."""
+    return "\n".join([title, *(f"  {label + ':':<11}{text}" for label, text in rows)])
+
+
+def _percent(fraction: float, digits: int = 2) -> str:
+    return f"{float(f'{100 * fraction:.{digits}g}'):g}%"
+
+
+def _estimate(error: float, uncertainty: float = 0.0) -> str:
+    margin = f" ± {_percent(uncertainty, 1)}" if uncertainty > 0.1 * error else ""
+    return f"about {_percent(error)}{margin}"
+
+
+def _off_by(estimate: str, tolerance: float) -> str:
+    return f"Off-axis field error of {estimate} (field_tolerance = {100 * tolerance:g}%)"
+
+
+def _place(r: float, z: float) -> str:
+    """Of ``r`` and ``z`` in m, in mm. Adding 0 makes 0 of -0."""
+    return f"r = {1e3 * r:.3g} mm, z = {round(1e3 * z, 4) + 0.0:.4g} mm"
+
+
+def _names(components: Sequence[FieldComponent]) -> str:
+    # a lens has no name until it is part of a system
+    return ", ".join(getattr(c, "name", None) or type(c).__name__ for c in components)
+
+
+def _lenses(components: Sequence[FieldComponent]) -> tuple[str, str]:
+    return "Lens" if len(components) == 1 else "Lenses", _names(components)
+
+
+def _stops(order: int, tapered: Sequence[FieldComponent] = (), without: str = "") -> str:
+    """The cause of the terms left out, of a field that is largest off where ``tapered`` are."""
+    taper = f"; {_names(tapered)} is tapered to zero there" if tapered else ""
+    return f"the expansion stops at order {order}{without}{taper}"
+
+
+def _instead(order: str = _HIGHER, tapered: Sequence[FieldComponent] = ()) -> str:
+    """What to do about the terms left out."""
+    extent = "a larger extent, " if tapered else ""
+    return f"{extent}{_CLOSER}, {order}, or a 3D field"
 
 
 class _ExpansionError:
@@ -544,16 +592,17 @@ class _ExpansionError:
                 return None
         error, uncertainty, by_spline, r_worst, z_worst = found[kind]
         if by_spline:
-            cause = f"mostly because of the spline through the samples of {_names(self.sampled)}"
-            advice = self._other_spline(kind, error - uncertainty, r, z)
+            of = f" of {_names(self.sampled)}" if self.exact else ""
+            advice = [("Cause", f"mostly the spline through the samples{of}")]
+            advice += self._other_spline(kind, error - uncertainty, r, z)
         else:
-            cause = f"because its expansion stops at order {self.order}"
-            advice = self._other_expansion(z_worst)
-        return (
-            f"The off-axis field of {_names(self.lenses)} is off by an estimated "
-            f"{_estimate(error, uncertainty)} of its peak on the axis, at the ray "
-            f"{r_worst:.3g} m from the axis at z = {z_worst:.4g} m, {cause}. That is above "
-            f"field_tolerance = {self.tolerance:g}. {advice}"
+            tapered = self._tapered(z_worst)
+            advice = [("Cause", _stops(self.order, tapered)), ("Try", _instead(tapered=tapered))]
+        return _table(
+            _off_by(_estimate(error, uncertainty), self.tolerance),
+            _lenses(self.lenses),
+            ("Worst ray", _place(r_worst, z_worst)),
+            *advice,
         )
 
     def _worst(self, r: torch.Tensor, z: torch.Tensor, instead={}) -> dict[str, list[float]]:
@@ -589,7 +638,12 @@ class _ExpansionError:
             )
         return dict(zip(peaks, torch.stack(found).tolist()))  # the one host read
 
-    def _other_spline(self, kind: str, error: float, r: torch.Tensor, z: torch.Tensor) -> str:
+    def _tapered(self, z: float) -> list[FieldComponent]:
+        return [lens for lens in self.lenses if lens.in_taper(z)]
+
+    def _other_spline(
+        self, kind: str, error: float, r: torch.Tensor, z: torch.Tensor
+    ) -> list[tuple[str, str]]:
         """What to do about the spline, for an error of ``kind`` of at least ``error``.
 
         The spline that the estimate relies on is recommended if the largest error it may leave is
@@ -609,46 +663,37 @@ class _ExpansionError:
             worst = max(found.values(), key=lambda f: f[0] + f[1])
             left, uncertainty, by_spline, _, z_worst = worst
         if left + uncertainty >= error:
-            return (
-                "The samples leave too much open to recommend another spline through them. "
-                f"{_BETTER_SAMPLES}"
-            )
-        settings = " and ".join(
-            f"B_kwargs={field.B_kwargs} for {_names([lens])}" for lens, field in better.items()
-        )
-        advice = f"Try {settings}: the estimate is then {_estimate(left, uncertainty)}."
+            return [("Try", f"{_BETTER_SAMPLES} (no other spline is clearly better)")]
+        rows = []
+        for lens, field in better.items():
+            of = f" for {_names([lens])}" if len(self.lenses) > 1 else ""
+            rows.append(("Try", f"B_kwargs={field.B_kwargs}{of}"))
+        then = f"an error of {_estimate(left, uncertainty)}"
         if uncertainty > self.tolerance >= left - uncertainty:
-            return f"{advice} {_BETTER_SAMPLES}"
+            return [*rows, ("Then", then), ("Also try", _BETTER_SAMPLES)]
         if left > self.tolerance and not by_spline:
-            return (
-                f"{advice} What is left is mostly because the expansion stops at order "
-                f"{self.order}. {self._other_expansion(z_worst)}"
-            )
-        return advice
-
-    def _other_expansion(self, z: float) -> str:
-        """What to do about the terms left out, for an error that is largest at ``z`` [m]."""
-        advice = (
-            "Keep the rays closer to the axis, try a higher expansion_order (which helps only "
-            "where the series converges), or use a 3D field."
-        )
-        cut = [lens for lens in self.lenses if lens.in_taper(z)]
-        if cut:
-            return (
-                f"The field of {_names(cut)} is tapered to zero there: a larger extent may "
-                f"help. {advice}"
-            )
-        return advice
+            tapered = self._tapered(z_worst)
+            then += f", as {_stops(self.order, tapered)}"
+            return [*rows, ("Then", then), ("Also try", _instead(tapered=tapered))]
+        return [*rows, ("Then", then)]
 
     def _undecided(self, uncertainty: float) -> str:
-        names = _names(self.sampled)
+        title = f"Off-axis field error unknown (field_tolerance = {100 * self.tolerance:g}%)"
         if math.isinf(uncertainty):
-            return f"There are too few samples of {names} to tell how accurate its field is."
-        return (
-            f"The samples of {names} do not settle how accurate its off-axis field is at the "
-            f"rays: other splines through them differ by {uncertainty:.2g} of its peak on the "
-            f"axis, which is above field_tolerance = {self.tolerance:g}. {_BETTER_SAMPLES} Other "
-            "B_kwargs for its spline do not."
+            return _table(
+                title,
+                _lenses(self.sampled),
+                ("Cause", "too few samples to estimate it"),
+                ("Try", "more samples"),
+            )
+        return _table(
+            title,
+            _lenses(self.sampled),
+            (
+                "Cause",
+                f"other splines through the samples differ by {_percent(uncertainty)} at the rays",
+            ),
+            ("Try", f"{_BETTER_SAMPLES} (other B_kwargs do not help)"),
         )
 
 
@@ -687,28 +732,20 @@ class _MultipoleError:
         if worst <= self.tolerance:
             return None
         order = self.expansion.radial_order
+        without, higher = "", _HIGHER
         missing = [m for m in self.lens.field.harmonics if m > order + 1]
-        left_out = ""
         if missing:
-            noun, them = ("harmonic", "it") if len(missing) == 1 else ("harmonics", "them all")
-            left_out = (
-                f" That leaves out {noun} {', '.join(map(str, missing))} altogether: it takes an "
-                f"expansion_order of {missing[-1] - 1} or more to have {them}."
-            )
-        taper = " The field is tapered to zero there: a larger extent may help."
-        return (
-            f"The off-axis field of {_names([self.lens])} is off by an estimated {worst:.2g} of "
-            f"its largest value at the same distance from the axis, for rays {r_worst:.3g} m from "
-            f"the axis at z = {z_worst:.4g} m, because its expansion stops at order {order}."
-            f"{left_out} The error is above field_tolerance = {self.tolerance:g}."
-            f"{taper if self.lens.in_taper(z[i]) else ''} Keep the rays closer to the axis, try a "
-            "higher expansion_order (which helps only where the series converges), or use a 3D "
-            "field."
+            noun = "harmonic" if len(missing) == 1 else "harmonics"
+            without = f", without {noun} {', '.join(map(str, missing))}"
+            higher = f"an expansion_order of at least {missing[-1] - 1}"
+        tapered = [self.lens] if self.lens.in_taper(z[i]) else []
+        return _table(
+            _off_by(_estimate(worst), self.tolerance),
+            _lenses([self.lens]),
+            ("Worst ray", _place(r_worst, z_worst)),
+            ("Cause", _stops(order, tapered, without)),
+            ("Try", _instead(higher, tapered)),
         )
-
-
-def _names(components: Sequence[FieldComponent]) -> str:
-    return ", ".join(repr(getattr(c, "name", type(c).__name__)) for c in components)
 
 
 def _has_delta(rays: Rays) -> bool:
@@ -871,12 +908,11 @@ class _FoundSteps:
         n = sum(count for _, count in self.given_up)
         first, last = self.given_up[0][0], self.given_up[-1][0]
         where = f"at z = {first:.6g} m" + ("" if first == last else f" and up to {last:.6g} m")
-        warnings.warn(
+        warn(
             f"{n} ray{'s' if n > 1 else ''} given up {where}, and NaN from there on: even the "
             "shortest step had a large error, as happens where a ray diverges or turns back. The "
             "other rays are not affected. Far from the axis the off-axis expansion of a field "
-            "can diverge: keep the rays closer to it, or stop them with an aperture.",
-            stacklevel=4,
+            "can diverge: keep the rays closer to it, or stop them with an aperture."
         )
 
 

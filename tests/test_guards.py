@@ -38,9 +38,11 @@ A = 1e-3
 
 
 def caught(action) -> list[str]:
+    """The warnings, which name a line in this file and not one in the package."""
     with warnings.catch_warnings(record=True) as found, torch.no_grad():
         warnings.simplefilter("always")
         action()
+    assert all(w.filename == __file__ for w in found)
     return [str(w.message) for w in found]
 
 
@@ -73,7 +75,8 @@ METHODS = pytest.mark.parametrize(
 def test_rays_beyond_the_convergence_radius_warn(method):
     """A Glaser lens's series converges within |z - ia|, a at its centre."""
     (message,) = caught(trace_ray(1.5 * A, method=method))
-    assert "1.5 times the radius" in message and "RoundFieldLens" in message
+    assert "1.5 times the convergence radius" in message and "RoundFieldLens" in message
+    assert "r = 1.5 mm, z = 0 mm" in message and "within r = 1 mm" in message
     assert caught(trace_ray(0.9 * A, method=method, field_tolerance=None)) == []
     assert caught(trace_ray(1.5 * A, paraxial=True, method=method)) == []  # linear in r: no series
 
@@ -128,8 +131,9 @@ def test_an_inaccurate_expansion_warns_with_its_error(make, steps):
         return caught(trace_ray(height * A, lens=lens, integrator=steps, **settings))
 
     (message,) = messages(0.5)  # 3/8 / 16
-    assert "off by an estimated 0.02" in message and "stops at order 3" in message
-    assert ("'bell'" if make else "RoundFieldLens") in message and "tapered" not in message
+    assert "error of about 2.3% (field_tolerance = 1%)" in message
+    assert "stops at order 3" in message and "r = 0.499 mm, z = " in message
+    assert ("bell" if make else "RoundFieldLens") in message and "tapered" not in message
     assert messages(0.35) == []  # 0.56%
     assert messages(0.5, field_tolerance=0.03) == []
     assert len(messages(0.35, field_tolerance=0.005)) == 1
@@ -144,8 +148,8 @@ def test_only_a_known_radius_replaces_the_error():
     """Beyond the radius the estimate means nothing, but a function does not know its radius."""
     (glaser,) = caught(trace_ray(1.5 * A))
     (function,) = caught(trace_ray(1.5 * A, lens=analytical()))
-    assert "radius within which" in glaser and "estimated" not in glaser
-    assert "estimated" in function
+    assert "convergence radius" in glaser and "field error" not in glaser
+    assert "field error" in function
     assert len(caught(trace_ray(1.5 * A, field_tolerance=None))) == 1
     assert caught(trace_ray(1.5 * A, lens=analytical(), field_tolerance=None)) == []
 
@@ -170,14 +174,14 @@ def test_electrostatic_fields_warn_too():
         RoundFieldLens(ring, z=0.0),
     ):
         (message,) = caught(trace_ray(0.7 * A, lens=lens))
-        assert "estimated" in message
+        assert "field error" in message
         assert caught(trace_ray(0.15 * A, lens=lens)) == []
 
 
 def test_the_taper_is_named_where_it_causes_the_error():
     """Cut off at 3a, the bell is tapered from 1.8a on, over little more than its half-width."""
     (message,) = caught(trace_ray(0.35 * A, lens=analytical(half_extent=3 * A, name="short")))
-    assert "'short' is tapered to zero there" in message
+    assert "short is tapered to zero there" in message and "a larger extent" in message
 
 
 def crossing(*lenses, height, start, **settings):
@@ -199,11 +203,11 @@ def test_overlapping_lenses_are_judged_by_their_summed_field():
     also if one is sampled."""
     strong, weaker = analytical(name="one"), analytical(name="two", params={"B0": -0.04})
     (message,) = crossing(strong, height=0.5 * A, start=-10 * A)
-    assert "'one'" in message
+    assert "one" in message
     assert crossing(strong, weaker, height=0.5 * A, start=-10 * A) == []
     assert crossing(strong, sampled(B0=-0.04), height=0.5 * A, start=-10 * A) == []
     (message,) = crossing(strong, sampled(name="three"), height=0.5 * A, start=-10 * A)
-    assert "'one', 'three'" in message
+    assert "one, three" in message
 
 
 def test_the_recommended_spline_is_for_the_sampled_lens():
@@ -211,12 +215,12 @@ def test_the_recommended_spline_is_for_the_sampled_lens():
     exact, few = analytical(name="exact"), sampled(A / 10, name="few")
     (message,) = crossing(exact, few, height=0.05 * A, start=-10 * A)
     assert recommended(message)
-    assert "for 'few': the estimate" in message and "for 'exact'" not in message
+    assert "} for few\n" in message and "for exact" not in message
 
 
 def recommended(message):
     """The ``B_kwargs`` in a warning."""
-    return ast.literal_eval(re.search(r"Try B_kwargs=(\{.*?\})", message)[1])
+    return ast.literal_eval(re.search(r"B_kwargs=(\{.*?\})", message)[1])
 
 
 def test_a_spline_that_misses_the_samples_warns_at_any_height():
@@ -225,7 +229,7 @@ def test_a_spline_that_misses_the_samples_warns_at_any_height():
     the warning recommends. Farther out that leaves the error of the expansion."""
     few = dict(spacing=A / 10, name="few")
     (message,) = caught(trace_ray(0.05 * A, lens=sampled(**few)))
-    assert "estimated 0.026 of" in message and "spline through the samples of 'few'" in message
+    assert "error of about 2.6%" in message and "the spline through the samples\n" in message
     assert "stops at order" not in message
     through = sampled(**few, B_kwargs={"interpolate": True})
     assert caught(trace_ray(0.05 * A, lens=through)) == []
@@ -234,10 +238,10 @@ def test_a_spline_that_misses_the_samples_warns_at_any_height():
 
     (message,) = caught(trace_ray(0.5 * A, lens=sampled(**few)))
     better = sampled(**few, B_kwargs=recommended(message))
-    assert "the estimate is then 0.02" in message and "stops at order 3" in message
+    assert "Then:      an error of about 2.3%, as the expansion stops at order 3" in message
     assert caught(trace_ray(0.05 * A, lens=better)) == []
     (message,) = caught(trace_ray(0.5 * A, lens=better))
-    assert "estimated 0.02" in message and "spline" not in message
+    assert "error of about 2.2%" in message and "spline" not in message
 
 
 def test_a_spline_that_follows_the_noise_warns():
@@ -254,22 +258,22 @@ def test_no_spline_is_recommended_without_a_clear_gain():
     """The error is too large by any of the splines, but which one is best the noise hides."""
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 50, noise=1e-2)))
     assert "spline through the samples" in message
-    assert "too much open to recommend another" in message and "Try" not in message
+    assert "no other spline is clearly better" in message and "B_kwargs" not in message
 
 
 def test_the_estimate_itself_is_compared_with_the_tolerance():
     """1.8% +- 0.8%, so a tolerance of 1.4% warns although the error could be below it."""
     noisy = dict(spacing=A / 50, noise=5e-4)
     (message,) = caught(trace_ray(0.5 * A, lens=sampled(**noisy), field_tolerance=0.014))
-    assert "estimated 0.018 (+-0.008)" in message
+    assert "error of about 1.8% ± 0.8% (field_tolerance = 1.4%)" in message
     assert caught(trace_ray(0.5 * A, lens=sampled(**noisy), field_tolerance=0.022)) == []
 
 
 def test_samples_that_can_not_tell_warn_of_that():
     """The noise leaves too much open for either verdict; nine samples leave nothing to compare."""
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2, name="vague")))
-    assert "samples of 'vague' do not settle" in message
-    assert "Other B_kwargs for its spline do not" in message
+    assert "field error unknown" in message and "vague" in message
+    assert "other B_kwargs do not help" in message
     (message,) = caught(trace_ray(0.4 * A, lens=sampled(2.5 * A, B_kwargs={"window_size": 6})))
     assert "too few samples" in message
     assert caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2), field_tolerance=None)) == []
@@ -325,7 +329,7 @@ def test_an_inaccurate_multipole_warns_with_its_error(steps):
         return caught(trace_ray(height * A, lens=lens, integrator=steps, **settings))
 
     (message,) = messages(0.6)
-    assert "'quad' is off by an estimated 0.024 of its largest value" in message
+    assert "error of about 2.4%" in message and "quad" in message
     assert "stops at order 3" in message
     assert "harmonic" not in message and "tapered" not in message
     assert messages(0.45) == []  # 0.77%
@@ -338,16 +342,16 @@ def test_a_harmonic_that_is_left_out_is_named():
     """At order 3 the transverse field of harmonic 6 is missing altogether, which is all of the
     field if there is no other harmonic, at any height but zero."""
     (message,) = caught(trace_ray(1e-3 * A, lens=multipole({6: 1e-5})))
-    assert "estimated 1 of" in message
-    assert "leaves out harmonic 6 altogether: it takes an expansion_order of 5" in message
+    assert "error of about 100%" in message
+    assert "without harmonic 6" in message and "expansion_order of at least 5" in message
     assert caught(trace_ray(0.0, lens=multipole({6: 1e-5}))) == []
     # next to a quadrupole it is 3 (r/a)^4 of the field
     both = {2: 1e-5, 6: 1e-5}
     assert caught(trace_ray(0.2 * A, lens=multipole(both))) == []  # 0.5%
     (message,) = caught(trace_ray(0.3 * A, lens=multipole(both)))
-    assert "harmonic 6 altogether" in message
+    assert "without harmonic 6" in message
     (message,) = caught(trace_ray(0.3 * A, lens=multipole(both | {5: 1e-5})))
-    assert "harmonics 5, 6 altogether" in message
+    assert "without harmonics 5, 6" in message
     assert caught(trace_ray(0.3 * A, lens=multipole(both), expansion_order=5)) == []
 
 
@@ -377,7 +381,7 @@ def test_one_tolerance_holds_for_every_kind_of_lens():
     )
     messages = crossing(*lenses, height=0.6 * A, start=-30 * A)
     for message, name in zip(messages, ("quad", "samples", "function"), strict=True):
-        assert f"'{name}' is off by an estimated" in message
+        assert "field error of about" in message and f"Lens:      {name}\n" in message
     assert crossing(*lenses, height=0.3 * A, start=-30 * A) == []
     assert crossing(*lenses, height=0.6 * A, start=-30 * A, field_tolerance=None) == []
 
@@ -394,9 +398,9 @@ def test_ring_multipoles_warn_within_their_radius():
 
     assert messages(0.25) == []
     (message,) = messages(0.6)
-    assert "off by an estimated" in message
+    assert "field error of about" in message
     (message,) = messages(1.2)
-    assert "radius within which" in message and "estimated" not in message
+    assert "convergence radius" in message and "field error" not in message
 
 
 def test_radii_of_the_analytic_fields():

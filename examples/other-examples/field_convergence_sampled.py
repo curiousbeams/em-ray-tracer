@@ -64,9 +64,9 @@ from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.system import FieldSpan
 
 KINDS = {  # what each warning says
-    "terms": "because its expansion stops",
-    "spline": "mostly because of the spline",
-    "unsettled": "do not settle",
+    "spline": "the spline through the samples",
+    "terms": "the expansion stops",
+    "unsettled": "other splines through the samples differ",
     "too few": "too few samples",
 }
 STYLE = {  # kind: colour, marker, name
@@ -160,7 +160,7 @@ def run_cases() -> list[str]:
         if message:
             examples.setdefault(kind, message)
     for kind, message in examples.items():
-        print(f"\n{kind}, for example:\n  {message}")
+        print(f"\n{kind}, for example:\n{message}")
     return wrong
 
 
