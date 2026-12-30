@@ -189,3 +189,44 @@ def test_off_centre_taper_derivatives_match_autograd(side):
         scale = float(expected.detach().abs().max())
         got = lens.axial_derivative(n, z)["magnetic"]
         torch.testing.assert_close(got, expected, rtol=1e-7, atol=1e-7 * scale)
+
+
+# --- the splines that judge the one of the trace ---
+
+
+@pytest.mark.float64
+def test_refits_get_closer_to_the_derivatives_of_the_profile():
+    zs = torch.linspace(-0.04, 0.04, 801, dtype=get_default_dtype())  # 0.025 a apart
+    profiles = [
+        lens_B.field.derivative(0, zs)["magnetic"].detach(),
+        500 * torch.exp(-((zs / 6e-3) ** 2)),
+    ]
+    field = SampledAxialField(zs, profiles, KINDS, grounded_check=False)
+    refits = field.refits(5)
+    sizes = [refit.size for refit in refits]
+    assert all(1.5 < b / a < 2.4 for a, b in zip(sizes, sizes[1:])), sizes
+    z = torch.linspace(-0.02, 0.02, 101, dtype=get_default_dtype())
+    exact = lens_B.field.derivative(5, z)["magnetic"]
+    errors = [(r.derivatives((0, 5), z)[5]["magnetic"] - exact).abs().max() for r in refits]
+    assert errors[0] > 0.5 * exact.abs().max()  # too coarse to see the lens
+    assert min(errors) < 1e-3 * exact.abs().max()
+    # both kinds come from one fit
+    phi = refits[-1].derivatives((0,), z)[0]["electrostatic"]
+    torch.testing.assert_close(phi, 500 * torch.exp(-((z / 6e-3) ** 2)))
+
+
+def test_refits_are_kept_until_the_field_moves():
+    field = off_centre_lens(0.0).field
+    refits = field.refits(5)
+    assert field.refits(5) is refits
+    field.to(torch.float32)
+    z = torch.zeros(1, dtype=torch.float32)
+    assert field.refits(5) is not refits
+    assert field.refits(5)[0].derivatives((0,), z)[0]["magnetic"].dtype == torch.float32
+
+
+def test_too_few_samples_give_too_few_refits():
+    """At least two are needed to compare. Nine samples can hold one spline of degree 7."""
+    zs = torch.linspace(-0.04, 0.04, 9, dtype=get_default_dtype())
+    field = SampledAxialField(zs, torch.exp(-((zs / 0.01) ** 2)), "magnetic", window_size=6)
+    assert len(field.refits(5)) < 2

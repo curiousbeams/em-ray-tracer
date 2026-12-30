@@ -70,6 +70,15 @@ class _Plan(NamedTuple):
     cmat: torch.Tensor  # (K, S): constant of coefficient (k, s), 0 for padding
 
 
+class RefitError(NamedTuple):
+    """``LaplaceExpansion.refit_error`` for one field kind, in T or V/m. The error is the sum of
+    the first two, (2, points) each: the longitudinal and the transverse field."""
+
+    spline: torch.Tensor  # from the terms that are kept: the profile of the trace is not exact
+    omitted: torch.Tensor  # the first terms left out
+    uncertainty: torch.Tensor  # of the error, the largest over the points
+
+
 class LaplaceExpansion(Field3D):
     """The 3D field of ``axial`` expanded to ``order`` (transverse) and
     ``longitudinal_order`` (defaults to ``order``); the module docstring gives the truncation.
@@ -252,19 +261,75 @@ class LaplaceExpansion(Field3D):
         (``tests/test_field_error.py``); near that radius and beyond it only says that the error
         is large.
         """
+        terms = self._terms(r, omitted=True)
+        derivatives = self.axial.derivatives(self._orders(terms), z)
+        return {
+            kind: torch.linalg.vector_norm(field, dim=0)
+            for kind, field in self._sum(terms, derivatives).items()
+        }
+
+    def refit_error(self, lens, r: torch.Tensor, z: torch.Tensor) -> dict[str, "RefitError"]:
+        """An estimate of the error of the field of ``lens``, whose profile is sampled, at the
+        distances ``r`` [m] from its axis, at ``z`` [m] (same shape), per field kind.
+
+        The field B that the trace used, from its own spline, is compared with fields R_k from
+        other splines through the same samples (``SampledAxialField.refits``, k = 0, 1, ... from
+        coarse to fine). R_k has one term more in its longitudinal and in its transverse series:
+
+            U_k = max |R_(k + 1) - R_k|  over the points (r, z),
+            error = R_k - B,  uncertainty = U_k,  for the k with the smallest U_k.
+
+        A spline that is too coarse changes with more coefficients because it misses the profile,
+        one that is too fine because it follows the noise, so U_k is smallest in between. This
+        needs no noise level, and the noise need not be random: it may be the kinks of a mesh.
+        For an exact profile R_k - B would be the first terms left out (``first_omitted``). An
+        error that all samples share, such as that of a coarse mesh, does not show.
+        """
+        kept, omitted = self._terms(r, omitted=False), self._terms(r, omitted=True)
+        orders = self._orders(kept + omitted)
+        traced = self._sum(kept, lens.axial_derivatives(orders, z))
+        series = []
+        for refit in lens.field.refits(orders[-1]):
+            derivatives = lens.axial_derivatives(orders, z, field=refit)
+            series.append((self._sum(kept, derivatives), self._sum(omitted, derivatives)))
+        errors = {}
+        for kind, field in traced.items():
+            if len(series) < 2:  # nothing to compare
+                nothing = torch.zeros_like(field)
+                errors[kind] = RefitError(nothing, nothing, field.new_tensor(torch.inf))
+                continue
+            first, last = (torch.stack([s[i][kind] for s in series]) for i in (0, 1))
+            change = torch.linalg.vector_norm((first + last).diff(dim=0), dim=1).amax(1)
+            k = change.argmin()
+            errors[kind] = RefitError(first[k] - field, last[k], change[k])
+        return errors
+
+    def _terms(self, r: torch.Tensor, omitted: bool) -> list[tuple[str, int, int, torch.Tensor]]:
+        """The terms of the field at the distances ``r`` from the axis, as ``(kind, row, n,
+        factor)``: ``factor`` times the n-th derivative of the profile of that kind, in the
+        longitudinal field (``row`` 0) or the transverse one (1). Either the terms that are kept,
+        or the first one left out of each series."""
         counts, terms = self._counts(), []
         for kind in self._present_kinds():
             # the longitudinal field, and the transverse one, which is x or y times its series
-            for power, name in enumerate(self._KIND_SERIES[kind][:2]):
-                k = counts[name]
+            for row, name in enumerate(self._KIND_SERIES[kind][:2]):
                 _, order_of, constant = self._SERIES[name]
-                terms.append((kind, order_of(k), constant(k) * r ** (2 * k + power)))
-        derivatives = self.axial.derivatives(sorted({n for _, n, _ in terms}), z)
-        out: dict[str, torch.Tensor] = {}
-        for kind, n, factor in terms:
-            term = factor * derivatives[n][kind]
-            out[kind] = torch.hypot(out.get(kind, torch.zeros_like(term)), term)
-        return out
+                ks = (counts[name],) if omitted else range(counts[name])
+                terms += [(kind, row, order_of(k), constant(k) * r ** (2 * k + row)) for k in ks]
+        return terms
+
+    @staticmethod
+    def _orders(terms) -> list[int]:
+        return sorted({n for _, _, n, _ in terms})
+
+    @staticmethod
+    def _sum(terms, derivatives: dict[int, dict]) -> dict[str, torch.Tensor]:
+        """``{kind: (2, points)}``, the longitudinal and the transverse field of ``terms``."""
+        rows: dict[str, list] = {}
+        for kind, row, n, factor in terms:
+            parts = rows.setdefault(kind, [0.0, 0.0])
+            parts[row] = parts[row] + factor * derivatives[n][kind]
+        return {kind: torch.stack(parts) for kind, parts in rows.items()}
 
     # ------------------------------------------------------- fused evaluation
     @staticmethod

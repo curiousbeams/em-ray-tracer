@@ -1,5 +1,5 @@
-"""The estimated error of the off-axis expansion (``LaplaceExpansion.first_omitted``), against
-the exact field.
+"""The estimated error of the off-axis expansion (``LaplaceExpansion.first_omitted``, and
+``LaplaceExpansion.refit_error`` for sampled profiles), against the exact field.
 
 The exact field at a distance r from the axis follows from the profile F(z) on it, for F analytic
 within r of z in the complex plane (Laplace's integral):
@@ -15,9 +15,12 @@ import math
 import pytest
 import torch
 
+from em_ray_tracer.components.field_lenses import RoundFieldLens
 from em_ray_tracer.fields.analytic import AxialAnalytical, GlaserField, SchiskeField
 from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.rings import RingAxialField, Rings
+from em_ray_tracer.fields.sampled import SampledAxialField
+from em_ray_tracer.system import FieldSpan
 
 pytestmark = pytest.mark.float64
 A = 1e-3  # half-width of the profiles [m]
@@ -52,9 +55,18 @@ PROFILES = {
 
 def errors(name, order, r, z):
     """The estimated and the true error of the field at ``r`` and ``z``, over its peak."""
-    field, kind, profile = PROFILES[name]
-    peak = profile(torch.linspace(-5 * A, 5 * A, 2001, **DOUBLE)).abs().max()
+    field, kind, _ = PROFILES[name]
     expansion = LaplaceExpansion(field, order=order)
+    return expansion.first_omitted(r, z)[kind] / peak(name), true_error(expansion, name, r, z)
+
+
+def peak(name):
+    return PROFILES[name][2](torch.linspace(-5 * A, 5 * A, 2001, **DOUBLE)).abs().max()
+
+
+def true_error(expansion, name, r, z):
+    """Of the field of ``expansion``, over the peak of the exact one."""
+    _, kind, profile = PROFILES[name]
     cos = torch.cos((torch.arange(2000, **DOUBLE) + 0.5) * math.pi / 2000)
     true = []
     for ri, zi in zip(r, z, strict=True):
@@ -63,7 +75,7 @@ def errors(name, order, r, z):
         e, b, _ = expansion.evaluate(ri.reshape(1), torch.zeros(1, **DOUBLE), zi)
         kept = (b if kind == "magnetic" else -e)[0, [0, 2]]
         true.append(torch.linalg.vector_norm(kept - exact))
-    return expansion.first_omitted(r, z)[kind] / peak, torch.stack(true) / peak
+    return torch.stack(true) / peak(name)
 
 
 @pytest.mark.parametrize("order", [1, 2, 3, 4, 5])
@@ -106,3 +118,102 @@ def test_the_estimate_is_slightly_low_at_the_centre_of_a_glaser_lens():
     assert float(estimate) == pytest.approx(3 / 8 * 0.4**4)
     assert float(true) == pytest.approx(1 / math.sqrt(1 - 0.4**2) - 1 - 0.4**2 / 2)
     assert estimate < true
+
+
+# --- sampled profiles ---
+
+
+def on_a_mesh(size):
+    """Samples of a field that is linear between the nodes of a mesh, ``size`` apart."""
+
+    def sampled(profile, z):
+        node = torch.floor(z / size)
+        lower, upper = profile(node * size), profile((node + 1) * size)
+        return lower + (upper - lower) * (z / size - node)
+
+    return sampled
+
+
+def noisy(level, seed=0):
+    def sampled(profile, z):
+        values = profile(z)
+        noise = torch.randn(len(z), generator=torch.Generator().manual_seed(seed), **DOUBLE)
+        return values + level * values.abs().max() * noise
+
+    return sampled
+
+
+def rounded(digits):
+    def sampled(profile, z):
+        return torch.tensor([float(f"{v:.{digits - 1}e}") for v in profile(z).tolist()], **DOUBLE)
+
+    return sampled
+
+
+# name -> (distance between the samples, how they come from the profile)
+SAMPLES = {
+    "fine": (0.02 * A, lambda profile, z: profile(z)),
+    "coarse": (0.1 * A, lambda profile, z: profile(z)),
+    "six digits": (0.005 * A, rounded(6)),
+    "noisy": (0.02 * A, noisy(1e-4)),
+    "noisier": (0.02 * A, noisy(1e-3)),
+    "few and noisy": (0.05 * A, noisy(1e-3)),
+    "mesh": (0.013 * A, on_a_mesh(0.1 * A)),
+}
+
+
+def sampled_errors(name, samples, order, r, **B_kwargs):
+    """The largest estimated error, its uncertainty and the largest true error over the lens, all
+    over the peak of the field, for rays that stay at the distance ``r`` from the axis."""
+    field, kind, _ = PROFILES[name]
+    step, sample = SAMPLES[samples]
+    zs = torch.arange(-round(8 * A / step), round(8 * A / step) + 1, **DOUBLE) * step
+    values = sample(lambda z: field.derivative(0, z)[kind].detach(), zs)
+    lens = RoundFieldLens(
+        SampledAxialField(zs, values, kind, grounded_check=False, **B_kwargs), z=0.0, taper=0.0
+    )
+    expansion = LaplaceExpansion(FieldSpan.of(lens), order=order)
+    z = torch.linspace(-2.5 * A, 2.5 * A, 51, **DOUBLE)
+    r = torch.full_like(z, r)
+    error = expansion.refit_error(lens, r, z)[kind]
+    estimate = torch.linalg.vector_norm(error.spline + error.omitted, dim=0).max() / peak(name)
+    true = true_error(expansion, name, r, z).max()
+    return float(estimate), float(error.uncertainty / peak(name)), float(true)
+
+
+@pytest.mark.parametrize("order", [3, 5])
+@pytest.mark.parametrize("name", ["glaser", "schiske", "flat top"])
+@pytest.mark.parametrize("samples", SAMPLES)
+def test_the_error_of_a_sampled_field_is_known_to_its_uncertainty(samples, name, order):
+    """Whether it comes from the terms left out, from a spline that is too coarse or from one
+    that follows the noise. On a mesh the estimate may be too low, because the error that all
+    samples share does not show: size^2 / 12 times the second derivative, on average 0.6% of the
+    peak for the Schiske field. It must not be too high there because of the kinks."""
+    lowest = 0.0 if samples == "mesh" else 0.6
+    for r in [0.05 * A, 0.15 * A, 0.3 * A]:
+        estimate, uncertainty, true = sampled_errors(name, samples, order, r)
+        if uncertainty < 0.3 * estimate and 0.005 < true < 0.05:
+            assert lowest < estimate / true < 1.2
+        if estimate - uncertainty > 0.01:  # warns
+            assert true > 0.01
+        if true > 0.02:
+            assert estimate + uncertainty > 0.01  # warns, or says that it can't tell
+
+
+def test_an_exact_profile_leaves_only_the_omitted_terms():
+    """With fine samples of a smooth profile the estimate is that of the profile itself, but for
+    the small error of the trace's spline."""
+    r = 0.3 * A
+    estimate, uncertainty, _ = sampled_errors("glaser", "fine", 3, r)
+    z = torch.linspace(-2.5 * A, 2.5 * A, 51, **DOUBLE)
+    analytic, _ = errors("glaser", 3, torch.full_like(z, r), z)
+    assert estimate == pytest.approx(float(analytic.max()), rel=0.03)
+    assert uncertainty < 1e-3 * estimate
+
+
+def test_the_estimate_does_not_come_from_the_spline_of_the_trace():
+    """At order 5 the first terms left out need derivatives 6 and 7, which are zero for a spline
+    of degree 5: judged by itself it would never have an error."""
+    estimate, _, true = sampled_errors("glaser", "fine", 5, 0.6 * A)
+    assert true > 0.01
+    assert 0.7 < estimate / true < 1
