@@ -345,9 +345,20 @@ def test_an_adaptive_step_reads_the_device_once(monkeypatch):
         def tabulate(self, z):
             Uniform.steps += 1
 
-    reads = []  # ``tolist`` copies a whole tensor to the host at once, unseen by HostReads
+    reads, inside = [], []  # ``tolist`` copies a whole tensor at once, unseen by HostReads
     tolist = torch.Tensor.tolist
-    monkeypatch.setattr(torch.Tensor, "tolist", lambda t: reads.append(t) or tolist(t))
+
+    def counted(t):
+        if inside:  # a default device's TorchFunctionMode calls it again for the same read
+            return tolist(t)
+        inside.append(t)
+        try:
+            reads.append(t)
+            return tolist(t)
+        finally:
+            inside.pop()
+
+    monkeypatch.setattr(torch.Tensor, "tolist", counted)
     lens, counts = RoundFieldLens.glaser(**GLASER), []
     rays = Rays.from_disk(1e-3, 5, z=float(lens.z_start), voltage=VOLTAGE)
     for rtol in (1e-2, 1e-4):
