@@ -9,6 +9,7 @@
   potential those equations need from the sampled E.
 """
 
+from collections.abc import Iterable
 from typing import Any, Self, Tuple
 
 import numpy as np
@@ -20,11 +21,33 @@ from em_ray_tracer.interpolation import b_spline
 from em_ray_tracer.utilities.utils import as_tensor, plain
 
 _TOL = 1e-3
+# The splines of ``SampledAxialField.refits``: how much their number of coefficients grows from
+# one to the next, the samples per knot span of the finest, and the most coefficients it gets.
+_GROWTH, _PER_SPAN, _MOST = 1.7, 1.5, 1000
+
+
+class _Refit:
+    """One of ``SampledAxialField.refits``. The kinds of the field are the channels of its one
+    spline, which is in float64 on the CPU; the derivatives come out as ``z`` goes in."""
+
+    def __init__(self, spline: b_spline, kinds: tuple[FieldKind, ...]):
+        self.spline, self.kinds = spline, kinds
+        self.size = len(spline.coeff)  # the number of coefficients of each kind
+
+    def derivatives(self, orders: Iterable[int], z: torch.Tensor) -> dict[int, dict]:
+        """As ``AxialField.derivatives``."""
+        at = z.detach().to("cpu", torch.float64)
+        values = {n: self.spline(n, at) for n in orders}
+        return {
+            n: {k: v[..., i].to(z) for i, k in enumerate(self.kinds)} for n, v in values.items()
+        }
 
 
 class SampledAxialField(AxialField):
     """An axial profile sampled at ``z_samples`` [m], ascending. Their z = 0 is the component's ``z``;
     it doesn't need to be the middle of the samples, or even among the samples."""
+
+    estimates_error = True
 
     def __init__(
         self,
@@ -76,6 +99,7 @@ class SampledAxialField(AxialField):
         # --- setup dictionaries for easy indexing and field derivatives ---
         self._row = {kind: index for index, kind in enumerate(kind_set)}
         self.smoothed = {}
+        self._refits: dict[int, list[_Refit]] = {}
 
         self.register_buffer("z_samples", z_samples)
         self.register_buffer("values", values)
@@ -133,9 +157,35 @@ class SampledAxialField(AxialField):
 
         return {key: val(n, z) for key, val in self.smoothed.items()}
 
+    def refits(self, highest: int) -> list[_Refit]:
+        """More splines through the same samples, from coarse to fine, to judge the one of the
+        trace by. No single one can be trusted: with few coefficients a spline misses the profile,
+        with many it follows the noise in the samples, and derivative n magnifies an error that
+        varies over a length l by about l^-n. Where two of them agree, neither happens.
+
+        Each has about 1.7 times as many coefficients as the one before, up to two for every
+        three samples. A smaller change can leave two splines alike that both miss the profile.
+        Their degree is ``highest`` + 2, for derivatives up to ``highest``. There are fewer than
+        two if there are too few samples to compare, and one whose equations are singular, as
+        very uneven samples can make them, is left out."""
+        if highest not in self._refits:
+            degree, n = highest + 2, len(self.z_samples)
+            z = self.z_samples.detach().to("cpu", torch.float64)
+            values = self.values.detach().to("cpu", torch.float64).T
+            size, fits = min(_MOST, degree + (n - degree) / _PER_SPAN), []
+            while size >= degree + 1:
+                spans = int(size) - degree
+                try:
+                    fits.append(b_spline(z, values, degree, extrapolate="clamp", n_spans=spans))
+                except ValueError:  # singular: the trace's own spline is fine, so go on without
+                    pass
+                size /= _GROWTH
+            self._refits[highest] = [_Refit(fit, self.kind_set) for fit in reversed(fits)]
+        return self._refits[highest]
+
     def _apply(self, fn, *args, **kwargs):
         out = super()._apply(fn, *args, **kwargs)
-        self.smoothed = {}  # splines are rebuilt from the moved samples at the next call
+        self.smoothed, self._refits = {}, {}  # rebuilt from the moved samples at the next call
         return out
 
 

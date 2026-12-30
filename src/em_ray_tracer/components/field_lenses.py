@@ -190,7 +190,8 @@ class RoundFieldLens(FieldComponent):
         ``window_size``, ``lam``, ``extrapolate``; see :meth:`from_file_with_axial_samples`).
         The defaults suit a smooth export; samples from a coarse grid (a finite-difference
         solve, say) need a wider ``window_size`` or some ``lam`` before the higher derivatives
-        that the non-paraxial expansion uses are trustworthy.
+        that the non-paraxial expansion uses are trustworthy. A non-paraxial trace warns where
+        they are not (``field_tolerance`` of ``ODESolver.nonparaxial``).
         """
         return cls(
             SampledAxialField(
@@ -294,22 +295,27 @@ class RoundFieldLens(FieldComponent):
         ``z``."""
         return self.axial_derivatives((n,), z)[n]
 
-    def axial_derivatives(self, orders: Sequence[int], z: torch.Tensor | float) -> dict[int, dict]:
+    def axial_derivatives(
+        self, orders: Sequence[int], z: torch.Tensor | float, field=None
+    ) -> dict[int, dict]:
         """``axial_derivative`` for several n at once, ``{n: axial_derivative(n, z)}``. In the
-        taper the n-th one needs all lower derivatives of the profile, which they share."""
+        taper the n-th one needs all lower derivatives of the profile, which they share.
+        ``field`` takes the place of the lens's own, in the same window (one of
+        ``SampledAxialField.refits``)."""
+        field = self.field if field is None else field
         zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
         core, inside, t, slope = self._edges(zeta)
         if core:
-            return self.field.derivatives(orders, zeta)  # all in the core: the window is 1
+            return field.derivatives(orders, zeta)  # all in the core: the window is 1
         if self.taper == 0:  # a hard cut: the profile inside the extent, nothing outside
             return {
                 n: {k: torch.where(inside, v, torch.zeros_like(v)) for k, v in values.items()}
-                for n, values in self.field.derivatives(orders, zeta).items()
+                for n, values in field.derivatives(orders, zeta).items()
             }
         # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t)
         every = range(max(orders) + 1)
         window = [smoothstep(m, t) * slope**m for m in every]
-        parts = self.field.derivatives(every, zeta)
+        parts = field.derivatives(every, zeta)
         return {
             n: {
                 kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))

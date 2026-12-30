@@ -92,6 +92,21 @@ def analytical(half_extent=10 * A, z=0.0, **kwargs):
     )
 
 
+def sampled(spacing=A / 40, B0=0.05, noise=0.0, extent=10 * A, **kwargs):
+    """The bell from samples ``spacing`` apart, with random errors of ``noise`` times its peak."""
+    n = round(extent / spacing)
+    z = torch.arange(-n, n + 1, dtype=get_default_dtype()) * spacing
+    errors = torch.randn(len(z), generator=torch.Generator(z.device).manual_seed(0)).to(z)
+    return RoundFieldLens.from_axial_samples(
+        z,
+        bell(z, B0=B0) + noise * B0 * errors,
+        kind_set="magnetic",
+        z=0.0,
+        grounded_check=False,
+        **kwargs,
+    )
+
+
 STEPS = [
     IntegratorParams.RK4(dz=A / 20),
     IntegratorParams.DormandPrince45(dz=A / 20),
@@ -100,7 +115,9 @@ STEPS = [
 
 
 @pytest.mark.parametrize("steps", STEPS, ids=["rk4", "dopri45", "adaptive"])
-@pytest.mark.parametrize("make", [None, analytical], ids=["glaser", "analytical"])
+@pytest.mark.parametrize(
+    "make", [None, analytical, sampled], ids=["glaser", "analytical", "sampled"]
+)
 def test_an_inaccurate_expansion_warns_with_its_error(make, steps):
     """At the centre of the lens the first term left out at order 3 is 3/8 (r/a)^4 of B0."""
 
@@ -176,19 +193,46 @@ def test_a_weak_tail_is_compared_with_the_whole_lens():
 
 
 def test_overlapping_lenses_are_judged_by_their_summed_field():
-    """Two bells on top of each other with opposite fields leave a weak field and a small error;
-    a sampled profile takes no part."""
+    """Two bells on top of each other with opposite fields leave a weak field and a small error,
+    also if one is sampled."""
     strong, weaker = analytical(name="one"), analytical(name="two", params={"B0": -0.04})
     (message,) = crossing(strong, height=0.5 * A, start=-10 * A)
     assert "'one'" in message
     assert crossing(strong, weaker, height=0.5 * A, start=-10 * A) == []
-    z = torch.linspace(-10 * A, 10 * A, 401, dtype=get_default_dtype())
-    sampled = RoundFieldLens.from_axial_samples(
-        z, bell(z), kind_set="magnetic", z=0.0, grounded_check=False, name="sampled"
-    )
-    assert crossing(sampled, height=0.5 * A, start=-10 * A) == []
-    (message,) = crossing(strong, sampled, height=0.5 * A, start=-10 * A)
-    assert "'one'" in message and "'sampled'" not in message
+    assert crossing(strong, sampled(B0=-0.04), height=0.5 * A, start=-10 * A) == []
+    (message,) = crossing(strong, sampled(name="three"), height=0.5 * A, start=-10 * A)
+    assert "'one', 'three'" in message
+
+
+def test_a_spline_that_misses_the_samples_warns_at_any_height():
+    """With ten samples per knot span, a tenth of the half-width apart, the default spline is off
+    by 2.5% of the peak on the axis already. One through every sample is not."""
+    few = dict(spacing=A / 10, name="few")
+    (message,) = caught(trace_ray(0.05 * A, lens=sampled(**few)))
+    assert "estimated 0.026 of" in message and "spline through the samples of 'few'" in message
+    assert "stops at order" not in message
+    through = sampled(**few, B_kwargs={"interpolate": True})
+    assert caught(trace_ray(0.05 * A, lens=through)) == []
+    (message,) = caught(trace_ray(0.5 * A, lens=through))
+    assert "stops at order 3" in message and "spline" not in message
+
+
+def test_a_spline_that_follows_the_noise_warns():
+    """Until it has fewer knots."""
+    noisy = dict(spacing=A / 200, noise=1e-3, extent=8 * A)
+    (message,) = caught(trace_ray(0.3 * A, lens=sampled(**noisy)))
+    assert "spline through the samples" in message
+    smoother = sampled(**noisy, B_kwargs={"window_size": 50, "order": 7})
+    assert caught(trace_ray(0.3 * A, lens=smoother)) == []
+
+
+def test_samples_that_can_not_tell_warn_of_that():
+    """The noise leaves too much open for either verdict; nine samples leave nothing to compare."""
+    (message,) = caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2, name="vague")))
+    assert "samples of 'vague' do not settle" in message
+    (message,) = caught(trace_ray(0.4 * A, lens=sampled(2.5 * A, B_kwargs={"window_size": 6})))
+    assert "too few samples" in message
+    assert caught(trace_ray(0.4 * A, lens=sampled(A / 10, noise=1e-2), field_tolerance=None)) == []
 
 
 @pytest.mark.parametrize("checkpoint", [False, True])
