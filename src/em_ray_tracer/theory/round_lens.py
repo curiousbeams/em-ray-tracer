@@ -5,12 +5,12 @@ axial flux density, B^(n)(z) [T/m^n], at z [m], and zero where there is no field
 ``GlaserProfile`` is one. An electrostatic field is a function ``potential(n, z)`` that returns
 the n-th z-derivative of the lens's axial potential [V/m^n], zero far from the lens, so that an
 electron of the beam ``voltage`` has the kinetic potential voltage + potential(0, z), as in the
-package. ``SchiskeProfile`` is one. To check a lens of the package, wrap the tapered profile it
-traces::
+package. ``SchiskeProfile`` is one. A profile may return a numpy array or a torch tensor on any
+device. To check a lens of the package, wrap the tapered profile it traces::
 
     def field(n, z):
         with torch.no_grad():
-            return lens.axial_derivative(n, torch.as_tensor(z))["magnetic"].numpy()
+            return lens.axial_derivative(n, torch.as_tensor(z))["magnetic"]
 
 Lengths are in metres, B in tesla and voltages in volts. The object point is on the axis at
 ``z_obj`` (off it for the eikonal), and its rays leave with slope alpha.
@@ -112,6 +112,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 
 from em_ray_tracer.constants import ETA, REST_ENERGY_EV, relativistic_potential
 
@@ -222,12 +223,19 @@ def _evaluate(profile, n: int, z: np.ndarray) -> np.ndarray:
     if profile is None:
         return np.zeros_like(z)
     try:
-        values = np.asarray(profile(n, z), dtype=float)
+        values = _host(profile(n, z))
         if values.shape == z.shape:
             return values
     except (TypeError, ValueError):
         pass
     return np.array([float(profile(n, float(zi))) for zi in z.ravel()]).reshape(z.shape)
+
+
+def _host(values) -> np.ndarray:
+    """values as a float array; a tensor is detached and copied from its device first."""
+    if isinstance(values, torch.Tensor):
+        values = values.detach().cpu()
+    return np.asarray(values, dtype=float)
 
 
 def _axial(z, voltage, field, potential) -> dict:
