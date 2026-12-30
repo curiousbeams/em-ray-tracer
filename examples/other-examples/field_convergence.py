@@ -50,6 +50,7 @@ COS = torch.cos((torch.arange(400, dtype=torch.float64) + 0.5) * math.pi / 400)
 INK, INK_2, SURFACE = "#121720", "#4a5464", "#ffffff"
 COLOUR = {"none": "#2264bd", "error": "#d98a00", "radius": "#b3261e"}
 LABEL = {"none": "no warning", "error": "field error warning", "radius": "radius warning"}
+KINDS = {"radius": "radius within which", "error": "off by an estimated"}  # what they say
 
 
 # ------------------------------------------------------- profiles F(z), also for complex z
@@ -111,9 +112,10 @@ CASES = (
 )  # fmt: skip
 
 
-def trace(lens, height, settings):
-    """Trace one ray parallel to the axis, at ``height`` [a]. Returns the kind of warning, its
-    text, and the z [m] and r [m] of the ray at every step."""
+def trace(lens, height, settings, kinds=KINDS):
+    """Trace one ray parallel to the axis, at ``height`` [a]. Returns the kind of warning, which
+    is the first of ``kinds`` whose text is in it, the warning, and the z [m] and r [m] of the ray
+    at every step."""
     system = OpticalSystem.from_components(lens, Plane(z=HALF_EXTENT, name="end"))
     state = torch.tensor([[height * A, 0.0, 0.0, 0.0]], dtype=torch.float64)
     rays = Rays.from_state(state, z=-HALF_EXTENT, voltage=VOLTAGE)
@@ -126,14 +128,10 @@ def trace(lens, height, settings):
         warnings.simplefilter("always")
         path = tracer.trace(record=True).trajectory
     messages = [str(w.message) for w in found]
-    if not messages:
-        kind = "none"
-    elif len(messages) == 1 and "radius within which" in messages[0]:
-        kind = "radius"
-    elif len(messages) == 1 and "off by an estimated" in messages[0]:
-        kind = "error"
-    else:
+    found_kinds = [kind for kind, text in kinds.items() if text in "".join(messages)]
+    if len(messages) > 1 or (messages and not found_kinds):
         raise RuntimeError(f"unexpected warnings: {messages}")
+    kind = found_kinds[0] if found_kinds else "none"
     r = torch.hypot(path.state[:, 0, 0], path.state[:, 0, 2])
     return kind, "".join(messages), path.z, r
 
