@@ -1,6 +1,6 @@
 # Comparison with TEMGYM Advanced
 
-The same rays traced through the same field with em-ray-tracer (commit `4f19789`; the [tests](#reproduce) keep checking later versions) and [TEMGYM Advanced](https://github.com/AMCLab/TEMGYMAdvanced) (commit `7977e7b`; Landers et al., [Ultramicroscopy 250 (2023) 113738](https://doi.org/10.1016/j.ultramic.2023.113738)). No theory is involved: the two tracers are compared only with each other.
+The same rays traced through the same field with em-ray-tracer (commit `d0a4fae`, which gives the same rays as `4f19789`, where the comparison was first run; the [tests](#reproduce) keep checking later versions) and [TEMGYM Advanced](https://github.com/AMCLab/TEMGYMAdvanced) (commit `7977e7b`; Landers et al., [Ultramicroscopy 250 (2023) 113738](https://doi.org/10.1016/j.ultramic.2023.113738)). No theory is involved: the two tracers are compared only with each other.
 
 **Result:** with both converged, the largest differences over 48 rays are:
 
@@ -9,8 +9,9 @@ The same rays traced through the same field with em-ray-tracer (commit `4f19789`
 | Two misaligned coils, as a 3D map | 8·10⁻¹³ m | 3·10⁻¹¹ |
 | Shifted round lens and multipole, expanded from their axes | 2·10⁻¹² m | 3·10⁻¹¹ |
 | The same, with the round lens tilted by 11 mrad | 3·10⁻⁷ m | 3·10⁻⁶ |
+| The same, with TEMGYM Advanced given em-ray-tracer's frame for the tilt | 3·10⁻¹² m | 3·10⁻¹¹ |
 
-The last difference is em-ray-tracer's small-angle treatment of a tilt, see [below](#a-tilted-lens).
+The difference with the tilt is em-ray-tracer's small-angle treatment of it, see [below](#a-tilted-lens).
 
 ## Two misaligned coils
 
@@ -72,30 +73,30 @@ Its second tracer, the parallel `euler_dz_simultaneous_rays`, is first order. It
 
 ### Time and work
 
-All 48 rays, float64, no gradients, one thread, on a Ryzen 7 7730U laptop CPU. "Error" is the largest distance from TEMGYM Advanced's rays at a tolerance of 10⁻¹². "Evaluations" counts the evaluations of the ray equation, and so of the field, per ray, including those of rejected steps.
+All 48 rays, float64, no gradients, one thread, on an Apple M4 Pro. "Error" is the largest distance from TEMGYM Advanced's rays at a tolerance of 10⁻¹². "Evaluations" counts the evaluations of the ray equation, and so of the field, per ray, including those of rejected steps.
 
 em-ray-tracer is timed with both the [direct field and the 3D map](#direct-field-and-3d-map), TEMGYM Advanced with the direct field. The two em-ray-tracer columns differ only in where the field comes from, so their difference is the cost of the map.
 
 | Error | em-ray-tracer: steps, evaluations | Time, direct field | Time, 3D map | TEMGYM: tolerance, steps accepted + rejected, evaluations | Time (TEMGYM) |
 |---|---|---|---|---|---|
-| 6·10⁻⁸ / 2·10⁻⁸ m | 70, 280 | 0.08 s | 1.2 s | 10⁻⁴, 27 + 8, 246 | 0.16 s |
-| 4·10⁻⁹ / 1·10⁻⁹ m | 140, 560 | 0.16 s | 2.1 s | 10⁻⁵, 45 + 9, 375 | 0.24 s |
-| 9·10⁻¹¹ / 5·10⁻¹¹ m | 350, 1400 | 0.39 s | 5.0 s | 10⁻⁶, 77 + 7, 589 | 0.38 s |
-| 6·10⁻¹² / 5·10⁻¹² m | 700, 2800 | 0.80 s | 9.8 s | 10⁻⁷, 135 + 6, 981 | 0.67 s |
-| 4·10⁻¹³ / 2·10⁻¹³ m | 1400, 5600 | 1.58 s | 21 s | 10⁻⁸, 239 + 3, 1695 | 1.18 s |
+| 6·10⁻⁸ / 2·10⁻⁸ m | 70, 280 | 0.034 s | 0.30 s | 10⁻⁴, 27 + 8, 246 | 0.085 s |
+| 4·10⁻⁹ / 1·10⁻⁹ m | 140, 560 | 0.067 s | 0.60 s | 10⁻⁵, 45 + 9, 375 | 0.13 s |
+| 9·10⁻¹¹ / 5·10⁻¹¹ m | 350, 1400 | 0.17 s | 1.5 s | 10⁻⁶, 77 + 7, 589 | 0.20 s |
+| 6·10⁻¹² / 5·10⁻¹² m | 700, 2800 | 0.35 s | 3.2 s | 10⁻⁷, 135 + 6, 981 | 0.34 s |
+| 4·10⁻¹³ / 2·10⁻¹³ m | 1400, 5600 | 0.69 s | 5.9 s | 10⁻⁸, 239 + 3, 1695 | 0.59 s |
 
 The rows pair the nearest errors (em-ray-tracer with the direct field / TEMGYM). The errors with the map are the same down to 6·10⁻¹² m and stop at 8·10⁻¹³ m. em-ray-tracer's default step of 0.1 mm is the fourth row.
 
-- **With the same field source the two take about equally long.** em-ray-tracer is faster at low accuracy, TEMGYM at high accuracy, by at most a factor of 2.
-- **The 3D map is what costs time in em-ray-tracer:** 12 to 15 times the direct sum on this laptop, and 8 to 9 times on an Apple M4 Pro. Every evaluation gathers 512 spline coefficients for each of seven channels, of which E and the potential are zero here. At 350 steps a spline of order 5 takes 4.0 s and one of order 3 takes 2.8 s, the latter with four times the error.
-- **Batching:** em-ray-tracer advances all rays together, TEMGYM's adaptive integrator one ray at a time from Python. An evaluation costs em-ray-tracer 6 µs per ray with 48 rays and 4 µs with 960; it costs TEMGYM 14 µs, of which the field is 4 µs. Compiling TEMGYM's loop would change its times, not its evaluations.
-- **Threads:** four instead of one change nothing for the direct field and save 20 % with the map, at this number of rays.
-- **Not in the times:** the spline fit (0.04 s, once per map) and the compilation of TEMGYM's field by numba.
-- TEMGYM's parallel Euler tracer takes 2.0 s on four threads for 40 000 steps and an error of 0.8 µm, so it does not reach these accuracies.
+- **With the same field source the two take about equally long.** em-ray-tracer is faster at low accuracy and TEMGYM at high accuracy: 2.5 times faster at the lowest here, 1.2 times slower at the highest.
+- **The 3D map is what costs time in em-ray-tracer:** 9 times the direct sum (12 to 15 times on the Ryzen 7 7730U laptop on which the comparison was first timed). Every evaluation gathers 512 spline coefficients for each of seven channels, of which E and the potential are zero here. At 350 steps a spline of order 5 takes 1.1 s and one of order 3 takes 0.77 s, the latter with four times the error.
+- **Batching:** em-ray-tracer advances all rays together, TEMGYM's adaptive integrator one ray at a time from Python. An evaluation costs em-ray-tracer 2.5 µs per ray with 48 rays and 1.2 µs with 960; it costs TEMGYM 7 µs, of which the field is 2.2 µs. Compiling TEMGYM's loop would change its times, not its evaluations.
+- **Threads:** four instead of one change nothing for the direct field and save 27 % with the map, at this number of rays.
+- **Not in the times:** the spline fit (0.02 s, once per map) and the compilation of TEMGYM's field by numba.
+- TEMGYM's parallel Euler tracer takes 1.1 s on four threads for 40 000 steps and an error of 0.8 µm, so it does not reach these accuracies.
 
 ### Adaptive Dormand–Prince against fixed-step RK4
 
-TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-order result and sets the step from it. em-ray-tracer's RK4 takes equal steps of `dz`. Two things differ, the order (5 against 4) and the adaptivity. Running `odedopri` with an unreachable tolerance and a step limit makes its steps equal, which separates them:
+TEMGYM's `odedopri` estimates the error of each step from an embedded fourth-order result and sets the step from it. em-ray-tracer's RK4 takes equal steps of `dz`. Two things differ, the order (5 against 4) and the adaptivity. Running `odedopri` with a tolerance so loose that every step is accepted, and a step limit, makes its steps equal, which separates them:
 
 | Evaluations | RK4, fixed | Dormand–Prince, fixed | Dormand–Prince, adaptive |
 |---|---|---|---|
@@ -145,7 +146,7 @@ TEMGYM Advanced with 1, 2 and 3 correction terms is 6.0·10⁻⁷, 4.4·10⁻⁹
 
 Tilting the round lens by slopes of (10, −5) mrad moves the rays by up to 0.57 mm. The tracers then differ by up to 2.6·10⁻⁷ m, 0.05 % of that.
 
-The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − z₀), and neglects the change of the axial coordinate, of order t·x (`EquationsOfMotion.misalign`). In TEMGYM Advanced the field was rotated exactly. With em-ray-tracer's sheared frame put into TEMGYM Advanced, the two agree to 2.6·10⁻¹² m again. The error is 8.1·10⁻⁸ m at half the tilt and 3.7·10⁻⁸ m at a quarter. Halving the tilt thus divides it by 3.2 and halving it again by 2.2: at 11 mrad a part quadratic in the tilt dominates, and only at smaller tilts does the error fall in proportion to the tilt.
+The cause is known. em-ray-tracer integrates in a sheared frame, x − t (z − z₀), and neglects the change of the axial coordinate, of order t·x (`EquationsOfMotion.misalign`). In TEMGYM Advanced the field was rotated exactly. With em-ray-tracer's sheared frame put into TEMGYM Advanced, the two agree to 2.6·10⁻¹² m again: there the round lens is traced in that frame up to the gap between the two elements, and the multipole after it, in the laboratory. The error is 8.1·10⁻⁸ m at half the tilt and 3.7·10⁻⁸ m at a quarter. Halving the tilt thus divides it by 3.2 and halving it again by 2.2: at 11 mrad a part quadratic in the tilt dominates, and only at smaller tilts does the error fall in proportion to the tilt.
 
 ## Limits
 
@@ -177,13 +178,21 @@ git clone https://github.com/AMCLab/TEMGYMAdvanced.git
 uv run --no-project --with numpy,scipy,sympy,numba,tqdm,daceypy python tests/temgym_advanced/temgym_advanced_rays.py TEMGYMAdvanced coils
 ```
 
-`lenses` in place of `coils` runs the second system, and `time` prints the times and evaluations. The times of em-ray-tracer (half a minute to two minutes):
+`lenses` in place of `coils` runs the second system, with the tilts. `time` prints the times and evaluations, and `fixed` the errors with equal steps. TEMGYM's rays are stored in `tests/temgym_advanced/*_temgym_advanced.csv`, next to the systems and the scripts. On another CPU they come out the same but for rounding, at most 2·10⁻¹⁷ m in position and 2·10⁻¹⁵ in slope.
+
+em-ray-tracer's convergence, its distance from TEMGYM's rays and the summary at the top (half a minute):
+
+```bash
+uv run python -m tests.temgym_advanced.convergence
+```
+
+The times of em-ray-tracer (half a minute):
 
 ```bash
 uv run python tests/temgym_advanced/coil_pair_timing.py
 ```
 
-TEMGYM's rays are stored in `tests/temgym_advanced/*_temgym_advanced.csv`, next to the systems and the scripts. This compares em-ray-tracer with them for all three cases, and runs with the rest of the test suite:
+This compares em-ray-tracer with TEMGYM's rays for every system, and runs with the rest of the test suite:
 
 ```bash
 uv run pytest -n 0 tests/temgym_advanced

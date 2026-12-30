@@ -2,10 +2,10 @@
 
 * Two overlapping, misaligned current loops (``coil_pair.py``), as a 3D map.
 * A shifted round lens and a multipole on another axis (``misaligned_lenses.py``), where each
-  tracer expands the off-axis field itself.
+  tracer expands the off-axis field itself, also with the round lens tilted.
 
 The rays in ``*_temgym_advanced.csv`` come from ``temgym_advanced_rays.py``, all in this folder;
-docs/comparison-temgym-advanced.md shows that both tracers have converged.
+docs/comparison-temgym-advanced.md shows that both tracers have converged (``convergence.py``).
 """
 
 from pathlib import Path
@@ -92,3 +92,7 @@ def test_tilted_lens_matches_temgym_advanced_to_the_small_angle_error():
     theirs = np.loadtxt(HERE / "tilted_lens_temgym_advanced.csv", delimiter=",")
     # the tilt moves the rays by 0.6 mm; its small-angle frame is off by at most 0.26 um
     np.testing.assert_allclose(ours[:, [0, 2]], theirs[:, [0, 2]], rtol=0, atol=3e-7)  # m
+    # in that same sheared frame, TEMGYM Advanced agrees as closely as without the tilt
+    sheared = np.loadtxt(HERE / "sheared_lens_temgym_advanced.csv", delimiter=",")
+    np.testing.assert_allclose(ours[:, [0, 2]], sheared[:, [0, 2]], rtol=0, atol=2e-9)  # m
+    np.testing.assert_allclose(ours[:, [1, 3]], sheared[:, [1, 3]], rtol=0, atol=2e-8)
