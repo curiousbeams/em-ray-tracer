@@ -120,11 +120,17 @@ class EquationsOfMotion(ABC):
         ``dopri45_step``)."""
         return self.f(z, state, index)
 
-    @abstractmethod
     def tabulate(self, z: torch.Tensor) -> None:
         """Tabulate the coefficients of the bound equations at the absolute positions ``z`` [m]
         (1-D, any spacing): evaluating with ``index=row`` then reads them at ``z[row]``. The
-        table keeps its graph to the fields and to ``z``, and replaces the one before it."""
+        table keeps its graph to the fields and to ``z``, and replaces the one before it.
+
+        Only ``IntegratorParams.DormandPrince45`` calls it, so equations that only take RK4
+        steps need not define it."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not define tabulate, which "
+            "IntegratorParams.DormandPrince45 needs: define it, or use IntegratorParams.RK4"
+        )
 
     def misalign(self, shift: torch.Tensor, tilt: torch.Tensor, pivot: torch.Tensor) -> None:
         """Evaluate the bound equations in the frame of a field shifted by ``shift`` and tilted
