@@ -304,6 +304,8 @@ class MultipoleAnalytical(MultipoleField):
     A config refers to the callables by name, as for :class:`AxialAnalytical`.
     """
 
+    estimates_error = True
+
     def __init__(
         self,
         multipole: dict[int, Callable[[torch.Tensor], torch.Tensor]],

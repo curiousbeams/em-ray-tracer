@@ -99,15 +99,17 @@ class MultipoleExpansion(Field3D):
 
     # ------------------------------------------------------------------ plan
 
-    def _build_plan(self) -> _Plan:
+    def _count(self, m: int, name: str) -> int:
+        """The number of terms k kept of the series ``name`` of harmonic m."""
         N, L = self.radial_order, self.longitudinal_order
+        if name.startswith("Pz"):
+            return max(0, (L - m) // 2 + 1)  # force order m+2k <= L
+        if name[0] == "P":
+            return max(0, (N + 1 - m) // 2 + 1)  # potential order m+2k <= N+1
+        return max(0, (N + 1 - m) // 2)  # Q_k is P_{k+1}'s u-derivative
 
-        def count(m, nm):  # number of terms k of series nm for harmonic m
-            if nm.startswith("Pz"):
-                return max(0, (L - m) // 2 + 1)  # force order m+2k <= L
-            if nm[0] == "P":
-                return max(0, (N + 1 - m) // 2 + 1)  # potential order m+2k <= N+1
-            return max(0, (N + 1 - m) // 2)  # Q_k is P_{k+1}'s u-derivative
+    def _build_plan(self) -> _Plan:
+        count = self._count
 
         names = tuple(
             (kd, m, nm)
@@ -229,6 +231,38 @@ class MultipoleExpansion(Field3D):
         self.z0, self.z_step = float(z0.detach()), float(half.detach())
         # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
         self._index_tol = max(1e-8, 1e5 * torch.finfo(z_space.dtype).eps)
+
+    # ------------------------------------------------------ truncation error
+    def first_omitted(self, r: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
+        """An estimate of the error of the field at the distances ``r`` [m] from the axis, at
+        ``z`` [m] (same shape), in the direction around the axis where it is largest. One entry
+        per field kind, in T for "magnetic" and in V/m for "electrostatic".
+
+        It is the size of the first term left out of the transverse field, for each harmonic m
+
+            (m + 2q) |c(m, q)| r^(m + 2q - 1) |S_m^(2q)(z)|,    |S_m| = sqrt(a_m^2 + b_m^2),
+
+        with q the first k for which m + 2k > N + 1. The error of one harmonic has this size
+        where cos(m theta - atan2(b_m, a_m)) is +-1, and m / (m + 2q) of it halfway between.
+        The sum over the harmonics is an upper bound: they need not be largest in one direction.
+
+        The longitudinal field left out counts for m = 0 only, as in
+        ``LaplaceExpansion.first_omitted``. That of a higher harmonic is of a lower order in r
+        than the transverse one if N - m is odd, but it acts on a ray only times its slope. An
+        octupole at order 3 lacks all of it: for a_4 = 1 / (1 + (z/w)^2) that is 1% of the field
+        at r = 0.06 w, where the force on rays with slopes up to 0.1 is off by 0.1%.
+        """
+        size: dict[str, torch.Tensor] = {}
+        for m in self.multipole.harmonics:
+            k = self._count(m, "Pa")
+            factor = (m + 2 * k) * abs(_c(m, k)) * r ** (m + 2 * k - 1)
+            for kind, (a, b) in self.multipole.derivative(m, 2 * k, z).items():
+                size[kind] = size.get(kind, 0) + factor * torch.hypot(a, b)
+        if 0 in self.multipole.harmonics:
+            k = self._count(0, "Pza")
+            for kind, (a, _) in self.multipole.derivative(0, 2 * k + 1, z).items():
+                size[kind] = torch.hypot(size[kind], _c(0, k) * r ** (2 * k) * a)
+        return size
 
     # ------------------------------------------------------- fused evaluation
     @staticmethod

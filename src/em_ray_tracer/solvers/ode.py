@@ -407,7 +407,7 @@ class _Reach:
     """How far the rays get from the axis of a field, tracked over a crossing without reading
     anything back until ``warn``. That compares the distance with the radius within which the
     off-axis expansion converges, where the field knows it (``Field.convergence_radius``), and
-    estimates the error of the expansion (``_ExpansionError``).
+    estimates the error of the expansion (``_ExpansionError``, ``_MultipoleError``).
 
     ``record`` takes the z where each step ends, so the steps need not be equal or known in
     advance. The radius and the error at all of them are computed at once, in ``warn``."""
@@ -417,7 +417,7 @@ class _Reach:
         fields,
         frame,
         radius: Callable | None,
-        error: "_ExpansionError | None",
+        error: "_ExpansionError | _MultipoleError | None",
         alive: torch.Tensor,
     ):
         self.fields, self.frame, self.alive = fields, frame, alive
@@ -442,7 +442,7 @@ class _Reach:
             with torch.no_grad():
                 if radius(z0.detach().reshape(1)) is None:
                     radius = None
-        error = _ExpansionError.of(f)
+        error = _ExpansionError.of(f) or _MultipoleError.of(f)
         if radius is None and error is None:
             return None
         return cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
@@ -534,6 +534,61 @@ class _ExpansionError:
             f"field_tolerance = {self.tolerance:g}.{taper if cut else ''} Keep the rays closer to "
             "the axis, try a higher expansion_order (which helps only where the series "
             "converges), or use a 3D field."
+        )
+
+
+class _MultipoleError:
+    """The estimated error of the off-axis expansion of a multipole lens, as a fraction of the
+    largest field of the lens at the same distance from its axis (``ODESolver.nonparaxial``)."""
+
+    def __init__(self, lens: MultipoleFieldLens, expansion: MultipoleExpansion, tol: float):
+        self.lens, self.expansion, self.tolerance = lens, expansion, tol
+
+    @classmethod
+    def of(cls, f: "NonParaxialEquations") -> "_MultipoleError | None":
+        """For the multipole lens bound to ``f``, if its field takes part
+        (``Field.estimates_error``), or None."""
+        piece = f.field_component
+        if f.field_tolerance is None or not isinstance(piece, FieldPiece):
+            return None
+        lens = piece.component
+        if lens.is_field != "multipole" or not lens.field.estimates_error:
+            return None
+        if float((piece.z1 - piece.z0).detach()) < 1e-12:  # as for ``_ExpansionError``
+            return None
+        return cls(lens, f.field, f.field_tolerance)
+
+    def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything. At one
+        z the largest error around the axis grows with r, so no ray has a larger one than the ray
+        farthest from the axis can have."""
+        peaks = self.lens.peak_field(r)
+        errors = self.expansion.first_omitted(r, z)
+        # on the axis there may be no field, and no error either: 0 / 0
+        error = torch.stack([e / peaks[kind] for kind, e in errors.items()])
+        error = torch.where(error.isfinite(), error, torch.zeros_like(error)).amax(0)
+        i = error.argmax()
+        worst, r_worst, z_worst = torch.stack([v[i].to(error) for v in (error, r, z)]).tolist()
+        if worst <= self.tolerance:
+            return None
+        order = self.expansion.radial_order
+        missing = [m for m in self.lens.field.harmonics if m > order + 1]
+        left_out = ""
+        if missing:
+            noun, them = ("harmonic", "it") if len(missing) == 1 else ("harmonics", "them all")
+            left_out = (
+                f" That leaves out {noun} {', '.join(map(str, missing))} altogether: it takes an "
+                f"expansion_order of {missing[-1] - 1} or more to have {them}."
+            )
+        taper = " The field is tapered to zero there: a larger extent may help."
+        return (
+            f"The off-axis field of {_names([self.lens])} is off by an estimated {worst:.2g} of "
+            f"its largest value at the same distance from the axis, for rays {r_worst:.3g} m from "
+            f"the axis at z = {z_worst:.4g} m, because its expansion stops at order {order}."
+            f"{left_out} The error is above field_tolerance = {self.tolerance:g}."
+            f"{taper if self.lens.in_taper(z[i]) else ''} Keep the rays closer to the axis, try a "
+            "higher expansion_order (which helps only where the series converges), or use a 3D "
+            "field."
         )
 
 
@@ -1020,6 +1075,11 @@ class ODESolver(SolverBase):
         the error of the field, not of where the rays land. Glaser, Schiske, ring and analytical
         axial fields take part, sampled ones don't. The estimate leaves the rays and their
         gradients as they are, and None turns it off.
+
+        Multipole lenses take part as well, analytical and ring ones. Their field may vanish on
+        the axis, so their error is a fraction of the largest field of the lens at the same
+        distance from the axis as the ray. It is that of the transverse field, in the direction
+        around the axis where it is largest (``MultipoleExpansion.first_omitted``).
         """
         equations = NonParaxialEquations(expansion_order, field_tolerance)
         return cls(equations, integrator or IntegratorParams.RK4())

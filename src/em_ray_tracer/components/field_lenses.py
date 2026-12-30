@@ -411,6 +411,30 @@ class MultipoleFieldLens(FieldComponent):
 
         return {kind: (tapered(kind, 0), tapered(kind, 1)) for kind in parts[0]}
 
+    def peak_field(self, r: torch.Tensor, points: int = 1001) -> dict[str, torch.Tensor]:
+        """The largest field at the distances ``r`` [m] from the axis, to leading order in r: [T]
+        for "magnetic" and [V/m] for "electrostatic", each shaped like ``r``.
+
+        A harmonic m >= 1 has a transverse field of m r^(m-1) sqrt(a_m^2 + b_m^2) there, the same
+        in every direction, and the round part the longitudinal one |a_0'|, as for a round lens.
+        Each has its own peak over the whole extent, from ``points`` evenly spaced z, and the
+        transverse ones add up, which two harmonics do in some direction."""
+        z0, z1 = self.z_start.detach(), self.z_end.detach()
+        z = z0 + (z1 - z0) * torch.linspace(0, 1, points, dtype=z0.dtype, device=z0.device)
+        longitudinal, transverse = {}, {}
+        for m in self.field.harmonics:
+            for kind, (a, b) in self.axial_derivative(m, 0 if m else 1, z).items():
+                peak = torch.hypot(a, b).max()
+                if m == 0:
+                    longitudinal[kind] = peak
+                else:
+                    transverse[kind] = transverse.get(kind, 0) + m * peak * r ** (m - 1)
+        nothing = torch.zeros_like(r)
+        return {
+            kind: torch.hypot(longitudinal.get(kind, nothing), transverse.get(kind, nothing))
+            for kind in longitudinal | transverse
+        }
+
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """The map from the principal rays traced through the expansion to ``order``. At order 1
         only the round, dipole and quadrupole parts act: a hexapole or higher harmonic has no
