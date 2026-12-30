@@ -5,7 +5,15 @@ import math
 import pytest
 import torch
 
-from em_ray_tracer import ODESolver, OpticalSystem, Plane, Rays, RoundFieldLens
+from em_ray_tracer import (
+    FieldLens,
+    MultipoleFieldLens,
+    ODESolver,
+    OpticalSystem,
+    Plane,
+    Rays,
+    RoundFieldLens,
+)
 from em_ray_tracer.constants import ETA, get_default_dtype, relativistic_potential
 from em_ray_tracer.fields.taper import SMOOTHNESS, smoothstep
 from em_ray_tracer.solvers.params import IntegratorParams
@@ -129,6 +137,62 @@ def test_larmor_angle_ignores_thin_elements_and_is_not_wrapped():
     assert float(theta) > math.pi
     # equal up to the quadrature error of splitting the spans differently
     torch.testing.assert_close(busy.larmor_angle(-0.04, 0.09, VOLTAGE), theta, rtol=1e-9, atol=0)
+
+
+def glaser_map(z=0.0):
+    """A Glaser lens sampled near its axis from its own order-7 expansion, as a 3D map."""
+    from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
+    from em_ray_tracer.system import FieldSpan
+
+    lens = RoundFieldLens.glaser(**GLASER, z=z, extent=40)
+    a, dtype = GLASER["a"], get_default_dtype()
+    axes = [torch.linspace(-a / 2, a / 2, 9, dtype=dtype)] * 2
+    axes.append(torch.linspace(-20 * a, 20 * a, 321, dtype=dtype))
+    x, y = (c.flatten() for c in torch.meshgrid(*axes[:2], indexing="ij"))
+    expansion = LaplaceExpansion(FieldSpan.of(lens), order=7)
+    with torch.no_grad():  # one z at a time, as the expansion takes them
+        B = torch.stack([expansion.evaluate(x, y, zi + z)[1] for zi in axes[2]], dim=1)
+    origin = tuple(float(c[0]) for c in axes)
+    spacing = tuple(float(c[1] - c[0]) for c in axes)
+    return lens, FieldLens.from_3D_samples(None, B.reshape(9, 9, -1, 3), origin, spacing, z=z)
+
+
+def test_larmor_angle_of_a_3d_map_is_that_of_its_field_and_turns_a_traced_ray():
+    lens, mapped = glaser_map()
+    system = OpticalSystem.from_components(mapped, Plane(z=0.09, name="out"))
+    z0, z1 = float(mapped.z_start), float(mapped.z_end)
+    assert system.has_magnetic_field(z0, z1)
+    theta = system.larmor_angle(z0, z1, VOLTAGE)
+    exact = OpticalSystem.from_components(lens).larmor_angle(z0, z1, VOLTAGE)
+    torch.testing.assert_close(theta, exact, rtol=1e-6, atol=0)  # the spline through samples
+    ray = Rays.from_state(
+        torch.tensor([[0, 1e-6, 0, 0]], dtype=get_default_dtype()), z=z0, voltage=VOLTAGE
+    )
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=2e-4))
+    out = solver.trace(system, ray, z_end=z1).final
+    # a ray from the axis stays in a plane that turns by the Larmor angle, also inside a field
+    # (where the slope does not point along it), modulo the crossings
+    azimuth = math.atan2(float(out.y[0]), float(out.x[0]))
+    difference = (azimuth - float(theta) + math.pi / 2) % math.pi - math.pi / 2
+    assert abs(difference) < 1e-6
+
+
+def test_larmor_angle_of_a_multipole_lens_is_that_of_its_round_part():
+    b0, a = GLASER["B0"], GLASER["a"]
+    potential = lambda z: b0 * a * torch.atan(z / a)  # noqa: E731, B = +grad: B_z = b0 / (1 + z²/a²)
+    multipole = MultipoleFieldLens.from_axial_analytical(
+        {0: potential}, "magnetic", z=0.0, half_extent=10 * a
+    )
+    round_ = RoundFieldLens.glaser(**GLASER, z=0.0, extent=10)
+    z0, z1 = float(round_.z_start), float(round_.z_end)
+    as_multipole = OpticalSystem.from_components(multipole)
+    assert as_multipole.has_magnetic_field(z0, z1)
+    torch.testing.assert_close(
+        as_multipole.larmor_angle(z0, z1, VOLTAGE),
+        OpticalSystem.from_components(round_).larmor_angle(z0, z1, VOLTAGE),
+        rtol=1e-12,
+        atol=0,
+    )
 
 
 def test_larmor_angle_is_the_image_rotation_of_a_traced_ray():

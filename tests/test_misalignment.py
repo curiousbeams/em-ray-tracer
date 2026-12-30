@@ -95,6 +95,31 @@ def test_thin_multipole_kicks_about_its_own_axis():
     torch.testing.assert_close(shifted.xp, aligned.xp)
 
 
+def test_overlapping_lenses_learn_one_shared_shift_but_not_two():
+    """The shared frame comes from the first lens's shift: two shifts learned apart would give
+    it the gradient of both, so they are refused, and one shared tensor gets that of both."""
+    a = RoundFieldLens.glaser(B0=0.05, a=2 * MM, z=40 * MM, shift=(1e-5, 0.0)).learn("shift")
+    b = RoundFieldLens.glaser(B0=0.05, a=2 * MM, z=45 * MM, shift=(1e-5, 0.0)).learn("shift")
+    rays = Rays.from_state(torch.zeros(1, 5, dtype=get_default_dtype()), voltage=V)
+
+    def end_x():
+        system = OpticalSystem.from_components(a, b, Plane(z=0.1, name="out"))
+        return ODESolver.paraxial().trace(system, rays).planes["out"].x.sum()
+
+    with pytest.raises(NotImplementedError, match="one tensor they share"):
+        end_x()
+    b.shift = a.shift
+    end_x().backward()
+    with torch.no_grad():  # both lenses moved together, by central differences
+        step = 1e-7
+        a.shift[0] += step
+        ahead = end_x()
+        a.shift[0] -= 2 * step
+        behind = end_x()
+        a.shift[0] += step
+    torch.testing.assert_close(a.shift.grad[0], (ahead - behind) / (2 * step), rtol=1e-6, atol=0.0)
+
+
 def test_overlapping_lenses_with_different_misalignments_are_refused():
     a = RoundFieldLens.glaser(B0=0.05, a=4 * MM, z=50 * MM, shift=(1e-5, 0.0))
     b = RoundFieldLens.glaser(B0=0.05, a=4 * MM, z=60 * MM)

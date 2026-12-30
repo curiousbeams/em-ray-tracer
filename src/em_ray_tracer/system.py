@@ -124,6 +124,40 @@ class FieldSpan:
         return span_transfer_map(self, order=order, voltage=voltage, r_interest=r_interest)
 
 
+def _magnetic(seg) -> bool:
+    """Whether a segment of the schedule has a magnetic field that can turn the image."""
+    if isinstance(seg, FieldSpan):
+        return "magnetic" in seg.kinds
+    if not isinstance(seg, FieldPiece):
+        return False
+    c = seg.component
+    if c.is_field == "multipole":
+        return 0 in c.field.harmonics and "magnetic" in c.field.fieldkind
+    if c.is_field == "3D":
+        sampled = getattr(c.field, "B", None)
+        return not isinstance(sampled, torch.Tensor) or bool(sampled.detach().any())
+    return False
+
+
+def _on_axis(seg, z: torch.Tensor, voltage: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """B_z [T] and the potential [V] on the axis of a magnetic segment (``_magnetic``) at the
+    lab positions ``z``: the superposed profiles of a span, or a component's own axis, in the
+    frame the solver integrates it in."""
+    if isinstance(seg, FieldSpan):
+        profile = seg.axial_derivative(0, z)
+        return profile["magnetic"], voltage + profile.get("electrostatic", torch.zeros_like(z))
+    c = seg.component
+    if c.is_field == "3D":
+        zero = torch.zeros_like(z)
+        _, B, phi = c.evaluate(zero, zero, z, voltage=voltage)
+        return B[..., 2], phi
+    # a multipole's round part: B = +grad of the magnetic scalar potential, so B_z = a_0'
+    bz = c.axial_derivative(0, 1, z)["magnetic"][0]
+    if "electrostatic" in c.field.fieldkind:
+        return bz, voltage + c.axial_derivative(0, 0, z)["electrostatic"][0]
+    return bz, voltage + torch.zeros_like(z)
+
+
 @dataclass(frozen=True, eq=False)
 class FieldPiece:
     """``z0`` to ``z1`` inside one multipole or 3D field component.
@@ -585,8 +619,9 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         theta = integral of eta B / (2 sqrt(phi_hat)) dz over the superposed fields, with
         phi_hat taken at the local potential. The full angle, not wrapped.
 
-        Simpson's rule on ``points`` samples per field span, from the spans' own profiles.
-        Gaps and thin components add nothing.
+        Simpson's rule on ``points`` samples per field span, from the spans' own profiles, and
+        per piece of a 3D map or multipole lens, from B_z on its own axis. Gaps and thin
+        components add nothing.
         """
         from em_ray_tracer.constants import ETA, relativistic_potential
 
@@ -598,23 +633,21 @@ class OpticalSystem(nn.Module, OptimizerMixin):
         steps = torch.linspace(0.0, 1.0, points, **kw)
         theta = torch.zeros((), **kw)
         for seg in self.segments(z_start=z_start, z_end=z_end):
-            if not isinstance(seg, FieldSpan) or "magnetic" not in seg.kinds:
+            if not _magnetic(seg):
                 continue
             z = seg.z0 + (seg.z1 - seg.z0) * steps
-            profile = seg.axial_derivative(0, z)
-            phi = voltage + profile.get("electrostatic", torch.zeros_like(z))
-            rate = ETA * profile["magnetic"] / (2 * torch.sqrt(relativistic_potential(phi)))
+            bz, phi = _on_axis(seg, z, voltage)
+            rate = ETA * bz / (2 * torch.sqrt(relativistic_potential(phi)))
             theta = theta + (seg.z1 - seg.z0) / (3 * (points - 1)) * (weights * rate).sum()
         return theta
 
     def has_magnetic_field(
         self, z_start: torch.Tensor | float, z_end: torch.Tensor | float
     ) -> bool:
-        """Whether any magnetic field acts between ``z_start`` and ``z_end``."""
-        return any(
-            isinstance(seg, FieldSpan) and "magnetic" in seg.kinds
-            for seg in self.segments(z_start=z_start, z_end=z_end)
-        )
+        """Whether any magnetic field acts between ``z_start`` and ``z_end``: a round lens, a
+        multipole lens with a magnetic round part (harmonic 0), or a 3D map whose B is not zero
+        (one whose B is not sampled, as a ``Field3D`` of its own, counts)."""
+        return any(_magnetic(seg) for seg in self.segments(z_start=z_start, z_end=z_end))
 
     # endregion --- fields ---
 
