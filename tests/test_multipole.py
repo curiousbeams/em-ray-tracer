@@ -398,8 +398,9 @@ def test_gradients_flow_through_a_table(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_pre_calc_tabulates_the_half_step_grid(kind):
-    """Bit for bit: a fixed-step RK4 trace depends on these rows. MPS is not bit-reproducible,
-    even for one table made twice (by 1e-8 in float32), so there they agree to rounding."""
+    """Bit for bit on the CPU: a fixed-step RK4 trace depends on these rows. GPUs round the two
+    ways apart by an ulp in float32 (MPS even one table made twice), so there they agree to
+    rounding."""
     n = 7
     z0, z1 = torch.tensor([-0.6, 0.9], dtype=get_default_dtype())
     grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
@@ -408,7 +409,7 @@ def test_pre_calc_tabulates_the_half_step_grid(kind):
     listed.tabulate(grid)
     assert torch.equal(stepped.z_grid, grid)
     scale = float(stepped.coeff_grid.abs().max())
-    exact = grid.device.type != "mps"
+    exact = grid.device.type == "cpu"
     tol = dict(rtol=0.0, atol=0.0 if exact else 8 * torch.finfo(grid.dtype).eps * scale)
     torch.testing.assert_close(stepped.coeff_grid, listed.coeff_grid, **tol)
     for k in range(2 * n + 1):
