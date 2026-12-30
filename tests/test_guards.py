@@ -28,7 +28,7 @@ from em_ray_tracer.constants import (
     relativistic_potential,
     set_default_dtype,
 )
-from em_ray_tracer.fields.rings import RingAxialField, Rings
+from em_ray_tracer.fields.rings import RingAxialField, RingMultipoleField, Rings
 from em_ray_tracer.solvers.ode import _error_ratio
 from em_ray_tracer.solvers.params import IntegratorParams
 
@@ -218,6 +218,87 @@ def test_the_estimate_leaves_rays_and_gradients_as_they_are(checkpoint):
 def test_a_tolerance_is_positive_or_none(tolerance):
     with pytest.raises(ValueError, match="field_tolerance"):
         ODESolver.nonparaxial(field_tolerance=tolerance)
+
+
+def multipole(strengths, half_extent=10 * A, **kwargs):
+    """Bells of half-width A, for each harmonic m of the given strength / A^(m - 1) [T] on their
+    axis. The fields are too weak to move a ray."""
+    profiles = {
+        m: (lambda z, peak=peak / A ** (m - 1): bell(z, peak)) for m, peak in strengths.items()
+    }
+    return MultipoleFieldLens.from_axial_analytical(
+        profiles, "magnetic", z=0.0, half_extent=half_extent, **kwargs
+    )
+
+
+@pytest.mark.parametrize("steps", STEPS, ids=["rk4", "dopri45", "adaptive"])
+def test_an_inaccurate_multipole_warns_with_its_error(steps):
+    """At the centre of the quadrupole the first transverse term left out at order 3 is
+    3/16 (r/a)^4 of its field at r, and at order 5 1/8 (r/a)^6."""
+
+    def messages(height, **settings):
+        lens = multipole({2: 1e-5}, name="quad")
+        return caught(trace_ray(height * A, lens=lens, integrator=steps, **settings))
+
+    (message,) = messages(0.6)
+    assert "'quad' is off by an estimated 0.024 of its largest value" in message
+    assert "stops at order 3" in message
+    assert "harmonic" not in message and "tapered" not in message
+    assert messages(0.45) == []  # 0.77%
+    assert messages(0.6, expansion_order=5) == []  # 0.58%
+    assert messages(0.6, field_tolerance=0.03) == messages(0.6, field_tolerance=None) == []
+    assert len(messages(0.45, field_tolerance=0.005)) == 1
+
+
+def test_a_harmonic_that_is_left_out_is_named():
+    """At order 3 the transverse field of harmonic 6 is missing altogether, which is all of the
+    field if there is no other harmonic, at any height but zero."""
+    (message,) = caught(trace_ray(1e-3 * A, lens=multipole({6: 1e-5})))
+    assert "estimated 1 of" in message
+    assert "leaves out harmonic 6 altogether: it takes an expansion_order of 5" in message
+    assert caught(trace_ray(0.0, lens=multipole({6: 1e-5}))) == []
+    # next to a quadrupole it is 3 (r/a)^4 of the field
+    both = {2: 1e-5, 6: 1e-5}
+    assert caught(trace_ray(0.2 * A, lens=multipole(both))) == []  # 0.5%
+    (message,) = caught(trace_ray(0.3 * A, lens=multipole(both)))
+    assert "harmonic 6 altogether" in message
+    (message,) = caught(trace_ray(0.3 * A, lens=multipole(both | {5: 1e-5})))
+    assert "harmonics 5, 6 altogether" in message
+    assert caught(trace_ray(0.3 * A, lens=multipole(both), expansion_order=5)) == []
+
+
+def test_the_error_of_a_multipole_is_measured_from_its_own_axis():
+    shifted = dict(shift=(0.6 * A, 0.0))
+    assert len(caught(trace_ray(0.0, lens=multipole({2: 1e-5}, **shifted)))) == 1
+    assert caught(trace_ray(0.6 * A, lens=multipole({2: 1e-5}, **shifted))) == []
+
+
+def test_the_taper_of_a_multipole_is_named_where_it_causes_the_error():
+    (message,) = caught(trace_ray(0.4 * A, lens=multipole({2: 1e-5}, half_extent=3 * A)))
+    assert "tapered to zero there" in message
+    assert caught(trace_ray(0.4 * A, lens=multipole({2: 1e-5}))) == []
+
+
+def test_a_weak_tail_of_a_multipole_is_compared_with_the_whole_lens():
+    """At z = 4a the first term left out is 3% of the field there, and 0.2% of the peak."""
+    assert crossing(multipole({2: 1e-5}), height=1.5 * A, start=4 * A) == []
+
+
+def test_ring_multipoles_warn_within_their_radius():
+    """Of a ring of radius a, whose quadrupole strength goes as (a^2 + z^2)^(-5/2)."""
+
+    def messages(height):
+        rings = Rings([A], [0.0], [A**3], power=5)
+        lens = MultipoleFieldLens(
+            RingMultipoleField({2: (None, rings)}, "electrostatic", 10 * A, scale=1.0), z=0.0
+        )
+        return caught(trace_ray(height * A, lens=lens))
+
+    assert messages(0.25) == []
+    (message,) = messages(0.6)
+    assert "off by an estimated" in message
+    (message,) = messages(1.2)
+    assert "radius within which" in message and "estimated" not in message
 
 
 def test_radii_of_the_analytic_fields():

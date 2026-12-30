@@ -242,6 +242,8 @@ class RingMultipoleField(MultipoleField):
     ``RingAxialField``.
     """
 
+    estimates_error = True
+
     def __init__(
         self,
         harmonics: dict[int, Any],
