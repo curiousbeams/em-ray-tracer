@@ -264,6 +264,31 @@ The non-paraxial equations take the field off the axis from a series in the dist
   - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
 - **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
 
+**Multipole lenses.** Analytical and ring multipoles have the same check and setting (`MultipoleExpansion.first_omitted`). The field of a quadrupole or a higher multipole is zero on the axis, so the error is compared with the field at the distance of the ray:
+
+```
+r, theta, z  distance from the axis [m], angle around it, position along it [m]
+N            expansion_order
+a_m, b_m     normal and skew strength of harmonic m: the coefficients of r^m cos(m theta) and
+             r^m sin(m theta) in the scalar potential, in V/m^m or, if magnetic, T/m^(m - 1)
+|S_m^(n)|    sqrt((d^n a_m/dz^n)^2 + (d^n b_m/dz^n)^2); |S_m| is that for n = 0
+c(m, k)      (-1/4)^k m! / (k! (k + m)!), the constants of the series in r^(m + 2k)
+q            for each m, the first k = 0, 1, 2, ... with m + 2k > N + 1
+
+T(r, z) = sum over m of  (m + 2q) |c(m, q)| r^(m + 2q - 1) |S_m^(2q)(z)|
+P(r)    = sum over m of  m r^(m - 1) max_z |S_m(z)|
+e(r, z) = T(r, z) / P(r)     the estimated error
+```
+
+T is the first term left out of the transverse field, and P the largest transverse field of the lens at the distance r. A round part (m = 0) adds the longitudinal terms of a round lens: sqrt(T² + L²) / sqrt(P² + F²), with L its first longitudinal term left out and F the largest |da_0/dz|. For a lens with nothing else, that is the estimate for a round lens.
+
+- **Direction.** The error of harmonic m is largest where cos(m theta - atan2(b_m, a_m)) = ±1, and m / (m + 2q) of that halfway between. So the ray farthest from the axis need not have the largest error, but no ray has more than T at the farthest one, since T grows with r. In traces with rays all around the axis e was 0.99 to 1.13 times the error of the worst ray. For rays that are all halfway between the worst directions it was 1.4 to 2.9 times too high.
+- **Several harmonics** add up in T, whatever their directions and signs. That is an upper bound, which was up to 1.4 times the largest sum around the axis.
+- **Longitudinal field.** What is left out of it counts for m = 0 only. For m >= 1 it acts on a ray only times the slope of the ray, so it hardly matters, although it can be the larger one: an octupole at order 3 has none of its longitudinal field, 1% of the field at r = 0.06w for a_4 = 1 / (1 + (z/w)²), where the force on rays with slopes up to 0.1 is off by 0.1%.
+- **Harmonics above N + 1** have no transverse field in the series at all (q = 0). The warning names them. If the lens has no other harmonic, e is 1 at the peak of its strength at any r > 0.
+- **Accuracy.** Where the transverse field is off by 1% at worst on the way through a lens with one harmonic, e was 0.7 to 1.35 times that, for bell-shaped and flat-topped strengths at orders 1 to 5. For a_m = 1 / (1 + (z/w)²) at order 3, 1% is reached at r = 0.36w, 0.48w, 0.22w and 0.26w for m = 1, 2, 3 and 4.
+- **Cost.** 9% to 16% more time for 1000 rays and 400 RK4 steps, at orders 3 and 5.
+
 Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring and analytical axial fields do. Sampled ones don't, because the high derivatives of a spline are not reliable. The estimate needs two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
 
 ## Aberrations
@@ -305,6 +330,6 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
 - Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
 - The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
-- Nothing checks the off-axis expansion of sampled axial profiles and of analytical multipoles. Nothing checks that equal steps of `dz` resolve the field.
+- Nothing checks the off-axis expansion of sampled axial profiles. Nothing checks that equal steps of `dz` resolve the field.
 
 [roadmap.md](roadmap.md) lists these and the rest of the open work.
