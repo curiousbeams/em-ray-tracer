@@ -38,7 +38,7 @@ class _Refit:
 
     def derivatives(self, orders: Iterable[int], z: torch.Tensor) -> dict[int, dict]:
         """As ``AxialField.derivatives``."""
-        at = z.detach().to("cpu", torch.float64)
+        at = z.detach().cpu().to(torch.float64)  # in two moves: see ``_axis_steps``
         values = {n: self.spline(n, at) for n in orders}
         return {
             n: {k: v[..., i].to(z) for i, k in enumerate(self.kinds)} for n, v in values.items()
@@ -172,8 +172,9 @@ class SampledAxialField(AxialField):
         very uneven samples can make them, is left out."""
         if highest not in self._refits:
             degree, n = highest + 2, len(self.z_samples)
-            z = self.z_samples.detach().to("cpu", torch.float64)
-            values = self.values.detach().to("cpu", torch.float64).T
+            # to the CPU, then float64: in one move, an MPS tensor comes out wrong (``_axis_steps``)
+            z = self.z_samples.detach().cpu().to(torch.float64)
+            values = self.values.detach().cpu().to(torch.float64).T
             size, fits = min(_MOST, degree + (n - degree) / _PER_SPAN), []
             while size >= degree + 1:
                 spans = int(size) - degree
