@@ -869,7 +869,8 @@ class _FoundSteps:
     def stages(self, nodes: Sequence[float], first: int = 0) -> torch.Tensor:
         """As ``_EqualSteps.stages``, from step ``first`` on."""
         s = [a + c * (b - a) for a, b in pairwise(self.edges[first:]) for c in nodes[:-1]]
-        s = torch.tensor([*s, self.edges[-1]], dtype=torch.float64)
+        # float64 on the CPU, whatever the default device: MPS has no float64
+        s = torch.tensor([*s, self.edges[-1]], dtype=torch.float64, device="cpu")
         dtype = torch.promote_types(self.z0.dtype, self.z1.dtype)
         before, after = (w.to(dtype=dtype, device=self.z0.device) for w in (1 - s, s))
         return self.z0 * before + self.z1 * after

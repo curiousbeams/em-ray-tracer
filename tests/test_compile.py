@@ -179,6 +179,38 @@ def test_a_3d_map_steps_eagerly():
     assert len(compiled._STEPS) == before
 
 
+@pytest.mark.parametrize("name", ["glaser", "quadrupole"])
+def test_a_new_number_of_steps_does_not_compile_again(name):
+    """The rows of the coefficient table keep their strides whatever its length, so one
+    compiled step serves every ``dz``; a recompile here would fall back, and fail the test."""
+    import torch._dynamo
+
+    system = OpticalSystem.from_components(*LENSES[name](), Plane(z=Z_OUT, name="out"))
+
+    def trace(dz):
+        nonparaxial = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=dz, compile=True))
+        return nonparaxial.trace(system, rays()).planes["out"].state
+
+    with torch.no_grad():
+        trace(2e-4)
+        with torch._dynamo.config.patch(error_on_recompile=True):
+            for dz in (1.9e-4, 1.7e-4, 1.3e-4):
+                trace(dz)
+
+
+def test_batches_of_different_ray_counts_compile_apart():
+    """A batch of bundles, (batch, rays, 5), is keyed by its ray count as well as its size."""
+    system = OpticalSystem.from_components(*LENSES["glaser"](), Plane(z=Z_OUT, name="out"))
+    compiled.reset()
+    for n in (4, 6):
+        state = torch.zeros(3, n, 5, dtype=get_default_dtype())
+        state[..., 0] = 1e-4
+        with torch.no_grad():
+            solver("paraxial", True).trace(system, Rays.from_state(state, voltage=V))
+    assert sorted(key[-1] for key in compiled._STEPS) == [(3, 4), (3, 6)]
+    compiled.reset()
+
+
 def test_compile_round_trips_through_a_config():
     params = IntegratorParams.parse_dict({"name": "rk4", "dz": 1e-4, "compile": True})
     assert params == IntegratorParams.RK4(dz=1e-4, compile=True)

@@ -401,7 +401,8 @@ def test_gradients_flow_through_a_table(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_pre_calc_tabulates_the_half_step_grid(kind):
-    """Bit for bit: a fixed-step RK4 trace depends on these rows."""
+    """Bit for bit: a fixed-step RK4 trace depends on these rows. MPS is not bit-reproducible,
+    even for one table made twice (by 1e-8 in float32), so there they agree to rounding."""
     n = 7
     z0, z1 = torch.tensor([-0.6, 0.9], dtype=get_default_dtype())
     grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
@@ -409,9 +410,13 @@ def test_pre_calc_tabulates_the_half_step_grid(kind):
     stepped.pre_calc(z0, z1, n)
     listed.tabulate(grid)
     assert torch.equal(stepped.z_grid, grid)
-    assert torch.equal(stepped.coeff_grid, listed.coeff_grid)
+    scale = float(stepped.coeff_grid.abs().max())
+    exact = grid.device.type != "mps"
+    tol = dict(rtol=0.0, atol=0.0 if exact else 8 * torch.finfo(grid.dtype).eps * scale)
+    torch.testing.assert_close(stepped.coeff_grid, listed.coeff_grid, **tol)
     for k in range(2 * n + 1):
-        assert torch.equal(flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k))
+        a, b = flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k)
+        torch.testing.assert_close(a, b, rtol=0.0, atol=0.0 if exact else tol["atol"] * 1e3)
 
 
 @pytest.mark.parametrize("kind", KINDS)
