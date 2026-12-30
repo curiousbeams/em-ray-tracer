@@ -230,3 +230,12 @@ def test_too_few_samples_give_too_few_refits():
     zs = torch.linspace(-0.04, 0.04, 9, dtype=get_default_dtype())
     field = SampledAxialField(zs, torch.exp(-((zs / 0.01) ** 2)), "magnetic", window_size=6)
     assert len(field.refits(5)) < 2
+
+
+@pytest.mark.float64
+def test_uneven_samples_leave_out_the_refits_that_fail():
+    """Each step 1.3 times the one before: at degree 12 the finest splines have no solution."""
+    side = 1e-3 * 1.3 ** torch.arange(-20, 9, dtype=get_default_dtype())
+    zs = torch.cat((-side.flip(0), torch.zeros(1, dtype=side.dtype), side))
+    field = SampledAxialField(zs, torch.exp(-((zs / 2e-3) ** 2)), "magnetic")
+    assert 0 < len(field.refits(10)) < len(field.refits(5))

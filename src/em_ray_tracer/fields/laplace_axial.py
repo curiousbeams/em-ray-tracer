@@ -261,12 +261,14 @@ class LaplaceExpansion(Field3D):
         (``tests/test_field_error.py``); near that radius and beyond it only says that the error
         is large.
         """
+        omitted = self.omitted_field(r, z)
+        return {kind: torch.linalg.vector_norm(f, dim=0) for kind, f in omitted.items()}
+
+    def omitted_field(self, r: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
+        """The two terms of ``first_omitted`` with their signs, (2, points) per field kind: the
+        longitudinal and the transverse field."""
         terms = self._terms(r, omitted=True)
-        derivatives = self.axial.derivatives(self._orders(terms), z)
-        return {
-            kind: torch.linalg.vector_norm(field, dim=0)
-            for kind, field in self._sum(terms, derivatives).items()
-        }
+        return self._sum(terms, self.axial.derivatives(self._orders(terms), z))
 
     def refit_error(self, lens, r: torch.Tensor, z: torch.Tensor) -> dict[str, "RefitError"]:
         """An estimate of the error of the field of ``lens``, whose profile is sampled, at the

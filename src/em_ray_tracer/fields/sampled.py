@@ -47,6 +47,8 @@ class SampledAxialField(AxialField):
     """An axial profile sampled at ``z_samples`` [m], ascending. Their z = 0 is the component's ``z``;
     it doesn't need to be the middle of the samples, or even among the samples."""
 
+    estimates_error = True
+
     def __init__(
         self,
         z_samples: torch.Tensor,
@@ -164,16 +166,19 @@ class SampledAxialField(AxialField):
         Each has about 1.7 times as many coefficients as the one before, up to two for every
         three samples. A smaller change can leave two splines alike that both miss the profile.
         Their degree is ``highest`` + 2, for derivatives up to ``highest``. There are fewer than
-        two if there are too few samples to compare."""
+        two if there are too few samples to compare, and one whose equations are singular, as
+        very uneven samples can make them, is left out."""
         if highest not in self._refits:
             degree, n = highest + 2, len(self.z_samples)
             z = self.z_samples.detach().to("cpu", torch.float64)
             values = self.values.detach().to("cpu", torch.float64).T
             size, fits = min(_MOST, degree + (n - degree) / _PER_SPAN), []
             while size >= degree + 1:
-                fits.append(
-                    b_spline(z, values, degree, extrapolate="clamp", n_spans=int(size) - degree)
-                )
+                spans = int(size) - degree
+                try:
+                    fits.append(b_spline(z, values, degree, extrapolate="clamp", n_spans=spans))
+                except ValueError:  # singular: the trace's own spline is fine, so go on without
+                    pass
                 size /= _GROWTH
             self._refits[highest] = [_Refit(fit, self.kind_set) for fit in reversed(fits)]
         return self._refits[highest]

@@ -264,7 +264,31 @@ The non-paraxial equations take the field off the axis from a series in the dist
   - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
 - **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
 
-Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring and analytical axial fields do. Sampled ones don't, because the high derivatives of a spline are not reliable. The estimate needs two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
+Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring, analytical and sampled axial fields do. The estimate needs two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
+
+**Sampled profiles.** The spline that the trace puts through the samples has errors of its own, and it can't supply the estimate: its derivatives above its degree (5 by default) are zero. So the solver compares the field that the trace used with that of other splines through the same samples (`SampledAxialField.refits`, `LaplaceExpansion.refit_error`):
+
+```
+r, z       distance from the axis and position along it [m]
+N          expansion_order
+P          largest field on the axis: |B_z| [T], or |dphi/dz| [V/m] if electrostatic
+B(r, z)    the field of the trace: the series to order N, from its own spline
+R_k(r, z)  the same series with one more term in its longitudinal and in its transverse part, from
+           spline k = 0, 1, ..., which has about 1.7 times as many coefficients as spline k - 1
+
+U_k = max |R_(k+1) - R_k| / P     over the ray farthest from the axis at each z
+U   = the smallest U_k            the uncertainty of the estimate
+E   = max |R_k - B| / P           the estimated error, for the k with the smallest U_k
+```
+
+- **Why this k.** A spline with too few coefficients misses the profile, and one with too many follows the noise in the samples. Both change when the number of coefficients grows, so U_k is smallest in between. No noise level is needed, and the noise need not be random: samples taken from a finite-element mesh have kinks at its nodes.
+- **For an exact profile**, R_k - B is the first terms left out, and E the estimate above.
+- **Warnings.** One if E - U is above `field_tolerance`, which says whether the spline or the terms left out have the larger part in it. Another if U itself is above it: then the samples can't tell.
+- **Accuracy.** Where U is below 0.3 E, E was mostly 0.6 to 1.1 times a true error of 0.5 to 5%, for bell-shaped and flat-topped profiles from fine, coarse, rounded and noisy samples (`test_field_error.py`).
+- **What it can't see** is an error that the samples share. The samples of a field that is linear between mesh nodes a distance h apart are off by h²/12 times its second derivative on average.
+- **Cost.** 23% to 30% more time for 1000 rays, 400 RK4 steps and 2001 samples, at orders 3 and 5, without gradients. The other splines are made once per field, in 0.2 s for 2001 samples.
+
+The default spline (degree 5, ten samples per knot span) needs samples closer together than the error of the off-axis series alone would ask for: for a Glaser field sampled every 0.1a it is off by 2.5% of the peak on the axis. `B_kwargs={"interpolate": True}` removes that if the samples have no noise.
 
 ## Aberrations
 
@@ -305,6 +329,6 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
 - Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
 - The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
-- Nothing checks the off-axis expansion of sampled axial profiles and of analytical multipoles. Nothing checks that equal steps of `dz` resolve the field.
+- Nothing checks the off-axis expansion of analytical multipoles. Nothing checks that equal steps of `dz` resolve the field.
 
 [roadmap.md](roadmap.md) lists these and the rest of the open work.
