@@ -92,6 +92,20 @@ def _own_code(fn: Callable, tag: int) -> Callable:
 
 _STEPS: dict[tuple, Callable | None] = {}  # None: compiling failed, step eagerly
 
+# Elements a CPU loop must have per thread before it runs in parallel (inductor's default is
+# 512). A step's loops are small and each parallel one wakes the threads, which on 12 threads
+# of an M4 Pro cost about 1 ms a step: from about 1000 rays the steps took 6 times as long,
+# more than eager ones with gradients. From 8192, parallel loops start at 16k rays and gain
+# from 65k on.
+MIN_CHUNK = 8192
+
+
+def _cpu_options() -> dict:
+    """Inductor settings for a step, where this version of torch has them."""
+    from torch._inductor import config  # imported by torch.compile anyway
+
+    return {"cpp.min_chunk_size": MIN_CHUNK} if hasattr(config.cpp, "min_chunk_size") else {}
+
 
 def compiled_step(key: tuple, rhs: Callable, framed: bool, tracked: bool, state: torch.Tensor):
     """The compiled step for ``key``, the frame, the tracking, and the state's dtype, device,
@@ -109,7 +123,9 @@ def compiled_step(key: tuple, rhs: Callable, framed: bool, tracked: bool, state:
     if full not in _STEPS:
         step = _own_code(_fused(rhs, framed, tracked), len(_STEPS))
         try:
-            _STEPS[full] = torch.compile(step, fullgraph=True, dynamic=False)
+            _STEPS[full] = torch.compile(
+                step, fullgraph=True, dynamic=False, options=_cpu_options()
+            )
         except RuntimeError as error:  # torch.compile refuses at once, e.g. on a new Python
             give_up(full, error)
     return _STEPS[full], full
