@@ -279,7 +279,8 @@ class RoundFieldLens(FieldComponent):
         tensor of shape (K,) (one entry per name in ``fieldkind``, same order).
         It must be written with torch ops only (no .item(), no in-place ops). Its keyword
         arguments after z, with their defaults overridden by ``params``, become the field's
-        parameters ``"field.params.<name>"`` (``fields.analytic.AxialAnalytical``).
+        parameters ``"field.params.<name>"`` (``fields.analytic.AxialAnalytical``). Write
+        ``p0 * (...) ** -1`` rather than ``p0 / (...)``: its higher derivatives are much faster.
         """
         return cls(
             AxialAnalytical(

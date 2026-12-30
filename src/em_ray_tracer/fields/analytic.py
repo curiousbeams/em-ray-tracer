@@ -168,7 +168,7 @@ class AxialAnalytical(AxialField):
     rebuild. A lens that holds the field names them ``"field.params.<name>"``::
 
         def glaser(z, B0=0.1, a=4e-3):
-            return B0 / (1 + (z / a) ** 2)
+            return B0 * (1 + (z / a) ** 2) ** -1  # faster than B0 / (...), see below
 
         lens = RoundFieldLens.from_axial_analytical(glaser, "magnetic", z=0.0, half_extent=0.04)
         lens.learn("field.params.B0")  # or lens.field.learn("B0")
@@ -187,6 +187,13 @@ class AxialAnalytical(AxialField):
     The error estimate of the non-paraxial solver (``ODESolver.nonparaxial``) needs two more
     derivatives than the trace. Each takes up to four times as long as the one before it, so at
     a high expansion order the estimate can take longer than the trace.
+
+    How ``axial`` is written matters for that. Write a parameter over a function of z as a
+    product with a power, ``p0 * (...) ** -1``, not as the division ``p0 / (...)``: autograd's
+    rule for a division makes each derivative take about four times as long as the one before
+    it, against twice for the power, with the same values to rounding. For an electrostatic bell
+    at order 5 the estimate then added 30% to the time of a trace instead of 206% (1000 rays, 400
+    RK4 steps).
     """
 
     estimates_error = True
