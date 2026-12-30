@@ -104,7 +104,7 @@ def compiled_step(key: tuple, rhs: Callable, framed: bool, tracked: bool, state:
         state.dtype,
         state.device.type,
         torch.is_grad_enabled(),
-        state.shape[0],  # a symbolic batch size makes much slower kernels on a CPU
+        state.shape[:-1],  # rays (and batches): a symbolic size makes much slower CPU kernels
     )
     if full not in _STEPS:
         step = _own_code(_fused(rhs, framed, tracked), len(_STEPS))
@@ -130,11 +130,20 @@ def is_compile_error(error: Exception) -> bool:
 def give_up(full: tuple, error: Exception) -> None:
     """Step ``full`` eagerly from now on, after compiling it failed with ``error``."""
     _STEPS[full] = None
-    first = str(error).strip().splitlines()[0] if str(error).strip() else ""
+    if type(error).__name__ == "FailOnRecompileLimitHit":
+        cause = (
+            "it compiled this step for too many different inputs (its limit of recompiles). "
+            "Please report how the traces differed"
+        )
+    else:
+        first = str(error).strip().splitlines()[0] if str(error).strip() else ""
+        cause = (
+            f"{type(error).__name__}: {first[:200]}. On a CPU torch.compile needs a C++ "
+            "compiler, and on CUDA Triton"
+        )
     warnings.warn(
-        f"torch.compile failed ({type(error).__name__}: {first[:200]}), so this field steps "
-        "without compiling from now on, with the same result. On a CPU torch.compile needs a "
-        "C++ compiler, and on CUDA Triton.",
+        f"torch.compile failed ({cause}), so this field steps without compiling from now on, "
+        "with the same result.",
         stacklevel=6,
     )
 

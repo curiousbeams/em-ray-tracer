@@ -209,7 +209,9 @@ class LaplaceExpansion(Field3D):
         self.coeff_grid = coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
-        self.coeff_rows = coef.unbind(0)  # (K, S, 1) per grid point, for a compiled step
+        # (K, S, 1) per grid point, for a compiled step: copied so that a row's strides do not
+        # depend on the number of grid points, which would compile the step again for each
+        self.coeff_rows = coef.contiguous().unbind(0)
         self._grid_a = tuple(row.unbind(0) for row in self.coeff_rows)
         self.z0, self.z_step, self.z_grid = float(z0.detach()), float(half.detach()), z_space
         self._G = len(z_space)
