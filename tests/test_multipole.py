@@ -332,23 +332,6 @@ def test_round_divergence_unpaired_term():
 
 
 # ------------------------------------------------------------------ precomputed grid
-@pytest.mark.parametrize("kind", KINDS)
-def test_pre_calc_matches_direct(kind):
-    profiles = {0: lorentz, 2: (gauss, bump)}
-    direct = make(profiles, kind, order=5)
-    cached = make(profiles, kind, order=5)
-    n_steps = 8
-    z0, z1 = -0.5, 0.5
-    cached.pre_calc(z0, z1, n_steps)
-    x, y = pts()
-    for k in range(2 * n_steps + 1):
-        z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=get_default_dtype())
-        torch.testing.assert_close(
-            field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13
-        )
-    assert cached.misses == 0
-
-
 def uneven_z():
     """Unevenly spaced z in no particular order, one of them twice."""
     return torch.tensor([-0.9, 0.3, 0.31, 0.7, -0.2, 0.3], dtype=get_default_dtype())
@@ -400,38 +383,13 @@ def test_gradients_flow_through_a_table(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_pre_calc_tabulates_the_half_step_grid(kind):
-    """Bit for bit: a fixed-step RK4 trace depends on these rows. MPS is not bit-reproducible,
-    even for one table made twice (by 1e-8 in float32), so there they agree to rounding."""
-    n = 7
-    z0, z1 = torch.tensor([-0.6, 0.9], dtype=get_default_dtype())
-    grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
-    stepped, listed = make(TABULATED, kind), make(TABULATED, kind)
-    stepped.pre_calc(z0, z1, n)
-    listed.tabulate(grid)
-    assert torch.equal(stepped.z_grid, grid)
-    scale = float(stepped.coeff_grid.abs().max())
-    exact = grid.device.type != "mps"
-    tol = dict(rtol=0.0, atol=0.0 if exact else 8 * torch.finfo(grid.dtype).eps * scale)
-    torch.testing.assert_close(stepped.coeff_grid, listed.coeff_grid, **tol)
-    for k in range(2 * n + 1):
-        a, b = flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k)
-        torch.testing.assert_close(a, b, rtol=0.0, atol=0.0 if exact else tol["atol"] * 1e3)
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_only_the_half_step_grid_is_looked_up_by_z(kind):
-    n = 4
-    table, direct = make(TABULATED, kind), make(TABULATED, kind)
-    grid = torch.linspace(-0.5, 0.5, 2 * n + 1, dtype=get_default_dtype())
-    table.pre_calc(-0.5, 0.5, n)
-    table.tabulate(uneven_z())
-    for z in (*grid, *uneven_z()):  # the grid of the earlier pre_calc must not be found
-        assert torch.equal(flat_field(table, z), flat_field(direct, z))
-    table.pre_calc(-0.5, 0.5, n)
-    for k, z in enumerate(grid):
-        assert torch.equal(flat_field(table, z), flat_field(table, z, k))
-    assert table.misses == 0
+def test_without_a_row_a_table_is_not_read(kind):
+    """Not even at a z that it holds: the field is evaluated there."""
+    table, direct, z = make(TABULATED, kind), make(TABULATED, kind), uneven_z()
+    table.tabulate(z)
+    for z_k in z:
+        assert torch.equal(flat_field(table, z_k), flat_field(direct, z_k))
+    assert table.misses == len(z)
 
 
 def test_a_table_at_a_parameter_can_be_replaced():
@@ -441,7 +399,6 @@ def test_a_table_at_a_parameter_can_be_replaced():
     exp.tabulate(torch.nn.Parameter(uneven_z()))
     assert [name for name, _ in exp.named_parameters()] == names
     exp.tabulate(uneven_z())
-    exp.pre_calc(-0.5, 0.5, 2)
 
 
 def test_a_changed_order_drops_the_table():
