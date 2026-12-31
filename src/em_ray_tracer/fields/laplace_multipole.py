@@ -91,8 +91,6 @@ class MultipoleExpansion(Field3D):
         self.multipole: MultipoleField = multipole
         self.radial_order = order
         self.longitudinal_order = order if longitudinal_order is None else longitudinal_order
-        self.z_grid = None
-        self.coeff_grid = None
         self.misses = 0
         self._tabulated = False
         self._plan_cache = None
@@ -190,8 +188,6 @@ class MultipoleExpansion(Field3D):
         """
         z = as_tensor(z, dtype=get_default_dtype())
         coef = self._coefficients(z)  # (G, K, S, 1), part of the graph
-        # a view, because the module would register a Parameter as one of its own
-        self.z_grid, self.coeff_grid = z.view_as(z), coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
         # (K, S, 1) per grid point, for a compiled step: copied so that a row's strides do not

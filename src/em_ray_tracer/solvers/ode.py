@@ -969,7 +969,7 @@ def _take_steps(
     return state
 
 
-def _rk4_advance(f: EquationsOfMotion, steps: _EqualSteps, tabulated: bool = True) -> _Advance:
+def _rk4_advance(f: EquationsOfMotion, steps: _EqualSteps, tabulated: bool) -> _Advance:
     """RK4 over ``steps``, with one table for all their stages."""
     if tabulated and hasattr(f, "pre_calc"):  # only equations from outside the package
         f.pre_calc(n_steps=len(steps))

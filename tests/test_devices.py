@@ -292,7 +292,7 @@ def test_equal_steps_read_every_stage_from_one_table(
     h = (z1 - z0) / n
     within = [z0 + h * (i + c) for i in range(n) for c in nodes[:-1]]
     torch.testing.assert_close(z[:-1], torch.stack(within), rtol=1e-6, atol=0.0)
-    assert z[0] == z0 and z[-1] == z1  # exactly: past a hard edge there is no field
+    assert z[0] == z0 and z[-1] == z1  # exactly, not a rounding beside them
     if equations is NonParaxialEquations:  # the paraxial table has no fallback to count
         assert bound.field.misses == 0
 

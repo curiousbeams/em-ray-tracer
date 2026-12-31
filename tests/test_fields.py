@@ -199,16 +199,6 @@ def test_without_a_row_a_table_is_not_read(name):
     assert table.misses == len(z)
 
 
-def test_a_table_at_a_parameter_can_be_replaced():
-    """The positions may be a parameter being optimized; it must not become one of the field."""
-    expansion = LaplaceExpansion(GlaserField(B0=B0, a=A))
-    names = [name for name, _ in expansion.named_parameters()]
-    z = torch.nn.Parameter(uneven_z())
-    expansion.tabulate(z)
-    assert [name for name, _ in expansion.named_parameters()] == names
-    expansion.tabulate(uneven_z())
-
-
 def test_a_changed_order_drops_the_table():
     field, z = GlaserField(B0=B0, a=A), uneven_z()
     table = LaplaceExpansion(field, order=3)

@@ -392,15 +392,6 @@ def test_without_a_row_a_table_is_not_read(kind):
     assert table.misses == len(z)
 
 
-def test_a_table_at_a_parameter_can_be_replaced():
-    """The positions may be a parameter being optimized; it must not become one of the field."""
-    exp = make(TABULATED, "magnetic")
-    names = [name for name, _ in exp.named_parameters()]
-    exp.tabulate(torch.nn.Parameter(uneven_z()))
-    assert [name for name, _ in exp.named_parameters()] == names
-    exp.tabulate(uneven_z())
-
-
 def test_a_changed_order_drops_the_table():
     exp, z = make(TABULATED, "magnetic", order=3), uneven_z()
     exp.tabulate(z)
