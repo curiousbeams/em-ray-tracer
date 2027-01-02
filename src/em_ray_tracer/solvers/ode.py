@@ -403,6 +403,19 @@ class NonParaxialEquations(EquationsOfMotion):
             self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
 
 
+def _inside(z: torch.Tensor, r: torch.Tensor, n: int = 4) -> tuple[torch.Tensor, torch.Tensor]:
+    """``z`` and ``r`` at the ends of the steps, and at ``n`` points evenly inside each step, with
+    ``r`` interpolated between its ends. The field can peak inside a long step, where neither end
+    sees it, while the rays move little over one step: adaptive steps in float32 grow to a third of
+    a lens."""
+    if len(z) < 2:
+        return z, r
+    t = torch.arange(1, n + 1, dtype=z.dtype, device=z.device) / (n + 1)
+    z_in = z[:-1, None] + (z[1:] - z[:-1])[:, None] * t
+    r_in = r[:-1, None] + (r[1:] - r[:-1])[:, None] * t.to(r.dtype)
+    return torch.cat([z, z_in.flatten()]), torch.cat([r, r_in.flatten()])
+
+
 class _Reach:
     """How far the rays get from the axis of a field, tracked over a crossing without reading
     anything back until ``warn``. That compares the distance with the radius within which the
@@ -445,7 +458,9 @@ class _Reach:
         error = _ExpansionError.of(f) or _MultipoleError.of(f)
         if radius is None and error is None:
             return None
-        return cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
+        reach = cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
+        reach.record(z0, rays.state)  # the start too, so that the first step has two ends
+        return reach
 
     @torch.no_grad()
     def record(self, z: torch.Tensor, state: torch.Tensor) -> None:
@@ -465,7 +480,7 @@ class _Reach:
         self.warned = True
         message = None
         with torch.no_grad():
-            z, farthest = torch.stack(self.z), torch.stack(self.farthest)
+            z, farthest = _inside(torch.stack(self.z), torch.stack(self.farthest))
             if self.radius is not None:
                 message = self._beyond_radius(farthest, z)
             if message is None and self.error is not None:  # beyond the radius it means nothing

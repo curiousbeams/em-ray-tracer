@@ -78,7 +78,9 @@ def test_rays_beyond_the_convergence_radius_warn(method):
     """A Glaser lens's series converges within |z - ia|, a at its centre."""
     (message,) = caught(trace_ray(1.5 * A, method=method))
     assert "1.5 times the convergence radius" in message and "RoundFieldLens" in message
-    assert "r = 1.5 mm, z = 0 mm" in message and "within r = 1 mm" in message
+    # the ray closes in on the axis, so r / |z - ia| peaks a little before the centre: at -0.008 mm
+    z = re.search(r"r = 1\.5 mm, z = (-?[\d.]+) mm", message)
+    assert z is not None and abs(float(z[1])) <= 0.01 and "within r = 1 mm" in message
     assert caught(trace_ray(0.9 * A, method=method, field_tolerance=None)) == []
     assert caught(trace_ray(1.5 * A, paraxial=True, method=method)) == []  # linear in r: no series
 
