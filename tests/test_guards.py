@@ -146,13 +146,43 @@ def test_a_higher_order_lowers_the_error():
 
 
 def test_only_a_known_radius_replaces_the_error():
-    """Beyond the radius the estimate means nothing, but a function does not know its radius."""
+    """A function does not know its radius, so without a tolerance nothing is said beyond it."""
     (glaser,) = caught(trace_ray(1.5 * A))
     (function,) = caught(trace_ray(1.5 * A, lens=analytical()))
-    assert "convergence radius" in glaser and "field error" not in glaser
-    assert "field error" in function
+    assert "convergence radius" in glaser and "field_tolerance" not in glaser
+    assert "field_tolerance" in function
     assert len(caught(trace_ray(1.5 * A, field_tolerance=None))) == 1
     assert caught(trace_ray(1.5 * A, lens=analytical(), field_tolerance=None)) == []
+
+
+def percentages(message):
+    """Those in a warning, besides the tolerance."""
+    return re.findall(r"[\d.e+]+%", message.replace("(field_tolerance = 1%)", ""))
+
+
+@pytest.mark.parametrize("order", [1, 3, 5])
+@pytest.mark.parametrize("make", [analytical, sampled], ids=["analytical", "sampled"])
+def test_terms_that_grow_give_no_percentage(make, order):
+    """At the centre of the bell the longitudinal terms go as (r/a)^(2k) times 1, 1/2, 3/8, 5/16
+    and 35/128. So at 1.8a the first one left out is larger than the last one kept at each of
+    these orders, and at 0.9a it is smaller, although the error is above 10% there."""
+    (message,) = caught(trace_ray(1.8 * A, lens=make(name="bell"), expansion_order=order))
+    assert f"not converging at order {order} (field_tolerance = 1%)" in message
+    assert "bell" in message and "r = 1.8 mm, z = " in message
+    assert "the first terms left out are larger than the last ones kept" in message
+    assert percentages(message) == []
+    (message,) = caught(trace_ray(0.9 * A, lens=make(), expansion_order=order))
+    assert "field error of about" in message and percentages(message)
+
+
+@pytest.mark.float64  # which spline is best depends on the rounding of the samples
+@pytest.mark.parametrize("noise, height, order", [(1e-3, 2.0, 3), (1e-3, 2.0, 5), (1e-2, 0.9, 5)])
+def test_noisy_samples_give_no_percentage_above_100(noise, height, order):
+    """Far out the splines through them differ by many times the field. So whether the terms grow
+    is not known either, as in the last case, which is within the radius of the bell."""
+    (message,) = caught(trace_ray(height * A, lens=sampled(noise=noise), expansion_order=order))
+    assert "more than 100%" in message and "not converging" not in message
+    assert all(float(number[:-1]) <= 100 for number in percentages(message))
 
 
 def test_the_error_is_measured_from_the_field_s_own_axis():
@@ -182,6 +212,9 @@ def test_electrostatic_fields_warn_too():
 def test_the_taper_is_named_where_it_causes_the_error():
     """Cut off at 3a, the bell is tapered from 1.8a on, over little more than its half-width."""
     (message,) = caught(trace_ray(0.35 * A, lens=analytical(half_extent=3 * A, name="short")))
+    assert "short is tapered to zero there" in message and "a larger extent" in message
+    (message,) = caught(trace_ray(1.2 * A, lens=analytical(half_extent=3 * A, name="short")))
+    assert "not converging" in message
     assert "short is tapered to zero there" in message and "a larger extent" in message
 
 
@@ -358,6 +391,26 @@ def test_a_harmonic_that_is_left_out_is_named():
     (message,) = caught(trace_ray(0.3 * A, lens=multipole(both | {5: 1e-5})))
     assert "without harmonics 5, 6" in message
     assert caught(trace_ray(0.3 * A, lens=multipole(both), expansion_order=5)) == []
+
+
+@pytest.mark.parametrize("order", [1, 3, 5])
+def test_a_quadrupole_with_steep_edges_gives_no_percentage_far_out(order):
+    """Edges tanh(z / w) have poles at i pi w / 2, 0.16 mm from the axis for w = 0.1 mm. At
+    0.75 mm the first term left out is 3.6, 50 and 800 times the field at orders 1, 3 and 5."""
+
+    def strength(z, half_length=5e-3, w=1e-4):
+        return 5e-3 * (torch.tanh((z + half_length) / w) - torch.tanh((z - half_length) / w))
+
+    lens = MultipoleFieldLens.from_axial_analytical(
+        {2: strength}, "magnetic", z=0.0, half_extent=10 * A, name="quad"
+    )
+    steps = IntegratorParams.RK4(dz=2e-5)
+    settings = dict(lens=lens, integrator=steps, expansion_order=order)
+    (message,) = caught(trace_ray(0.75e-3, **settings))
+    assert f"not converging at order {order} (field_tolerance = 1%)" in message
+    assert "quad" in message and percentages(message) == []
+    (message,) = caught(trace_ray(0.14e-3, **settings))
+    assert "field error of about" in message and percentages(message)
 
 
 def test_the_error_of_a_multipole_is_measured_from_its_own_axis():

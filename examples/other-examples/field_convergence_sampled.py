@@ -23,6 +23,9 @@ E is the estimated error and U how much that estimate depends on the spline. The
               in the trace changes that;
   too few   : there are not enough samples for two splines to compare.
 
+Farther from the axis than in these cases a trace can also warn that the terms grow
+(``field_convergence.py``).
+
 This script traces a parallel ray through lenses made from samples of known profiles, and stops
 with an error if a trace gives another warning than expected. The table also gives the largest
 true error along the ray, from the profile itself. The last case is an error that the check

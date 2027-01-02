@@ -272,11 +272,15 @@ class LaplaceExpansion(Field3D):
         omitted = self.omitted_field(r, z)
         return {kind: torch.linalg.vector_norm(f, dim=0) for kind, f in omitted.items()}
 
-    def omitted_field(self, r: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:
+    def omitted_field(
+        self, r: torch.Tensor, z: torch.Tensor, derivatives: Callable | None = None
+    ) -> dict[str, torch.Tensor]:
         """The two terms of ``first_omitted`` with their signs, (2, points) per field kind: the
-        longitudinal and the transverse field."""
+        longitudinal and the transverse field. ``derivatives`` takes the place of the method of
+        that name of the profile, to try another spline through the same samples."""
         terms = self._terms(r, omitted=True)
-        return self._sum(terms, self.axial.derivatives(self._orders(terms), z))
+        derivatives = derivatives or self.axial.derivatives
+        return self._sum(terms, derivatives(self._orders(terms), z))
 
     def refit_error(
         self, lens, r: torch.Tensor, z: torch.Tensor, field=None
