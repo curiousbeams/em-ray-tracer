@@ -178,6 +178,8 @@ class RingAxialField(AxialField):
     ``z`` is measured from the lens centre, as for the other analytic fields.
     """
 
+    estimates_error = True
+
     def __init__(
         self,
         rings: Rings | Sequence[Rings],
@@ -239,6 +241,8 @@ class RingMultipoleField(MultipoleField):
     ``scale`` is the parameter ``"field.scale"``, one number or one per electrode, as for
     ``RingAxialField``.
     """
+
+    estimates_error = True
 
     def __init__(
         self,

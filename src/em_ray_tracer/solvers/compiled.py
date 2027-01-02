@@ -17,13 +17,13 @@ with the same result.
 """
 
 import types
-import warnings
 from collections.abc import Callable
 
 import torch
 
 from em_ray_tracer.rays import X, Y
 from em_ray_tracer.solvers.integrators import rk4_step
+from em_ray_tracer.utilities.utils import warn
 
 
 def in_frame(f_local: Callable, z, state, shift, tilt, pivot) -> torch.Tensor:
@@ -157,10 +157,9 @@ def give_up(full: tuple, error: Exception) -> None:
             f"{type(error).__name__}: {first[:200]}. On a CPU torch.compile needs a C++ "
             "compiler, and on CUDA Triton"
         )
-    warnings.warn(
+    warn(
         f"torch.compile failed ({cause}), so this field steps without compiling from now on, "
         "with the same result.",
-        stacklevel=7,  # whoever called ``ODESolver.cross``, as for the solver's own warnings
     )
 
 

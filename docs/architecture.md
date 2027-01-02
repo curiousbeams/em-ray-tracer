@@ -247,6 +247,102 @@ With adaptive steps:
 
 A velocity-Verlet step exists but is not wired into the solver, because it is second order and symplectic only for velocity-independent forces, and both the magnetic force and the electrostatic damping term (φ'/2φ) r' depend on velocity. A Boris pusher for time-domain tracing is planned ([roadmap.md](roadmap.md)). Building a solver with either raises `NotImplementedError`.
 
+### Accuracy of the off-axis field
+
+The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. With `field_tolerance` set, the solver checks that series after each crossing of a lens, at the ray farthest from the axis. The check is off by default, because it takes time and can warn at every step of an optimization. One value holds for all lenses. For a round lens with an exact profile the check works as follows; sampled profiles and multipole lenses differ in the estimated error, as described below.
+
+- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, and names the lens, r and z:
+
+  ```python
+  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # warns above 1%
+  ODESolver.nonparaxial(expansion_order=3)  # no estimate
+  ```
+
+  - It is an error of the field, not of where the rays land.
+  - Round lenses whose fields overlap share one estimate: their errors add with their signs, over the largest peak of any of them.
+  - It can be too low or too high. Where the true error is 1%, at order 3, it is within about a factor of 2 for bell-shaped profiles and 3.5 for a flat top with steep edges (`test_field_error.py`).
+  - For a Glaser lens at order 3, 1% is reached at r = 0.4a at its centre, a being the half-width.
+  - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
+- **Terms that grow.** The first terms left out measure the error only while the terms of the series get smaller. If at the worst ray they are larger than the last ones kept, the warning says so and gives no percentage:
+
+  ```
+  UserWarning: Off-axis field not converging at order 3 (field_tolerance = 1%)
+    Lens:      quad
+    Worst ray: r = 0.75 mm, z = 5.04 mm
+    Cause:     the first terms left out are larger than the last ones kept
+    Try:       rays closer to the axis, or a 3D field (a higher expansion_order need not help)
+  ```
+
+  - This quadrupole has edges tanh(z/w) with w = 0.1 mm, so at the edges its series converges only within πw/2 = 0.16 mm of the axis. At r = 0.75 mm the first term left out is 3.6, 50 and 800 times the field at orders 1, 3 and 5.
+  - It compares terms up to this order, and doesn't know the radius. For a bell 1 / (1 + (z/a)²) at order 3 the terms grow from r = 1.15a on, although the radius is a. For a Gaussian the series converges at any r, but far out its terms first grow.
+  - For six round profiles at orders 1, 2, 3 and 5, the terms grew only where the true error was above 1000% of the peak or the series diverged. Where they didn't grow the estimate was at most 131%, and any above 100% is given as "more than 100%".
+- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error. It doesn't need `field_tolerance`, so it is always on.
+- **Layout.** All these warnings have the same rows, and Python shows them at the line of your script that led to them, not at one in this package (`utilities.utils.warn`):
+
+  ```
+  UserWarning: Off-axis field error of about 13% (field_tolerance = 1%)
+    Lenses:    RoundFieldLens1, Field lens 1
+    Worst ray: r = 0.86 mm, z = 44.7 mm
+    Cause:     the expansion stops at order 3
+    Try:       rays closer to the axis, a higher expansion_order (if the series converges there), or a 3D field
+  ```
+
+  The error is a fraction of the largest field on the axis, or for a multipole lens of its largest field at the distance r. `Then`, after a recommended spline, is the estimate with that spline.
+
+Fields take part in the estimate if they set `Field.estimates_error`: Glaser, Schiske, round ring, analytical and sampled axial fields do, and so do analytical and ring multipoles. A 3D field is not expanded, so there is nothing to check. Except for sampled profiles, the estimate needs up to two more derivatives of the profile than the trace. For `from_axial_analytical` these come from nested autograd and take up to four times as long for each order: with 1000 rays and 400 RK4 steps the check added about 20% (magnetic) and 30% (electrostatic) to the time of a trace at order 3, and 65% and 200% at order 5. For a Glaser lens it added about 1%.
+
+**Sampled profiles.** The spline that the trace puts through the samples has errors of its own, and it can't supply the estimate: its derivatives above its degree (5 by default) are zero. So the solver compares the field that the trace used with that of other splines through the same samples (`SampledAxialField.refits`, `LaplaceExpansion.refit_error`):
+
+```
+r, z       distance from the axis and position along it [m]
+N          expansion_order
+P          largest field on the axis: |B_z| [T], or |dphi/dz| [V/m] if electrostatic
+B(r, z)    the field of the trace: the series to order N, from its own spline
+R_k(r, z)  the same series with one more term in its longitudinal and in its transverse part, from
+           spline k = 0, 1, ..., which has about 1.7 times as many coefficients as spline k - 1
+
+U_k = max |R_(k+1) - R_k| / P     over the ray farthest from the axis at each z
+U   = the smallest U_k            the uncertainty of the estimate
+E   = max |R_k - B| / P           the estimated error, for the k with the smallest U_k
+```
+
+- **Why this k.** A spline with too few coefficients misses the profile, and one with too many follows the noise in the samples. Both change when the number of coefficients grows, so U_k is smallest in between. No noise level is needed, and the noise need not be random: samples taken from a finite-element mesh have kinks at its nodes.
+- **For an exact profile**, R_k - B is the first terms left out, and E the estimate above.
+- **Warnings.** One if E is above `field_tolerance`, which says whether the spline or the terms left out have the larger part in it. If U is above it but E - U is not, another takes its place, whatever E is: then the samples can't tell. The warning about terms that grow needs terms left out (of spline k) above both U and `field_tolerance`. If E is above 100% otherwise, the warning says "more than" E - U, or 100% if that is lower.
+- **How often it is right.** For 1260 sets of samples of known fields (bell-shaped and flat-topped, exact, rounded, noisy and from a mesh, at orders 3 and 5) and a tolerance of 1%, 731 had a true error above 1%. Of these 601 got the first warning, 119 the second, and 11 none; the largest of those 11 errors was 1.84%. Of the 529 with a smaller error, 3 got the first warning and 59 the second.
+- **The recommended spline.** A warning that blames the spline of the trace recommends spline k, the one behind the smallest U_k, as `B_kwargs={"order": ..., "n_spans": ...}` (the degree and the number of knot spans). With it in the trace the estimate becomes E' +- U, with E' the first terms left out alone. The smallest change between splines isn't proof of the smallest error, so it is recommended only if E' + U < E - U. For the 575 such warnings in these sets that was so in 480, and the true error was then lower than with the default spline in 478, half of the time by more than 18 times. Without the condition it was higher in 33 of the 575.
+- **No spline helps where the samples can't tell.** U doesn't depend on the spline of the trace, so that warning stays whatever its settings are. In 122 of 178 such cases spline k had a larger true error than the default one.
+- **Accuracy.** Where U is below 0.3 E, E was mostly 0.6 to 1.1 times a true error of 0.5 to 5%, for bell-shaped and flat-topped profiles from fine, coarse, rounded and noisy samples (`test_field_error.py`).
+- **What it can't see** is an error that the samples share. The samples of a field that is linear between mesh nodes a distance h apart are off by h²/12 times its second derivative on average.
+- **Cost.** 23% to 30% more time for 1000 rays, 400 RK4 steps and 2001 samples, at orders 3 and 5, without gradients. The other splines are made once per field, in 0.2 s for 2001 samples.
+
+The default spline (degree 5, ten samples per knot span) needs samples closer together than the error of the off-axis series alone would ask for: for a Glaser field sampled every 0.1a it is off by 2.5% of the peak on the axis. The spline that the warning recommends removes that, and so does `B_kwargs={"interpolate": True}`, but only if the samples have no noise: with noise it is far worse.
+
+**Multipole lenses.** Analytical and ring multipoles have the same check and setting (`MultipoleExpansion.first_omitted`). The field of a quadrupole or a higher multipole is zero on the axis, so the error is compared with the field at the distance of the ray:
+
+```
+r, theta, z  distance from the axis [m], angle around it, position along it [m]
+N            expansion_order
+a_m, b_m     normal and skew strength of harmonic m: the coefficients of r^m cos(m theta) and
+             r^m sin(m theta) in the scalar potential, in V/m^m or, if magnetic, T/m^(m - 1)
+|S_m^(n)|    sqrt((d^n a_m/dz^n)^2 + (d^n b_m/dz^n)^2); |S_m| is that for n = 0
+c(m, k)      (-1/4)^k m! / (k! (k + m)!), the constants of the series in r^(m + 2k)
+q            for each m, the first k = 0, 1, 2, ... with m + 2k > N + 1
+
+T(r, z) = sum over m of  (m + 2q) |c(m, q)| r^(m + 2q - 1) |S_m^(2q)(z)|
+P(r)    = sum over m of  m r^(m - 1) max_z |S_m(z)|
+e(r, z) = T(r, z) / P(r)     the estimated error
+```
+
+T is the first term left out of the transverse field, and P the largest transverse field of the lens at the distance r. A round part (m = 0) adds the longitudinal terms of a round lens: sqrt(T² + L²) / sqrt(P² + F²), with L its first longitudinal term left out and F the largest |da_0/dz|. For a lens with nothing else, that is the estimate for a round lens.
+
+- **Direction.** The error of harmonic m is largest where cos(m theta - atan2(b_m, a_m)) = ±1, and m / (m + 2q) of that halfway between. So the ray farthest from the axis need not have the largest error, but no ray has more than T at the farthest one, since T grows with r. In traces with rays all around the axis e was 0.99 to 1.13 times the error of the worst ray. For rays that are all halfway between the worst directions it was 1.4 to 2.9 times too high.
+- **Several harmonics** add up in T, whatever their directions and signs. That is an upper bound, which was up to 1.4 times the largest sum around the axis.
+- **Longitudinal field.** What is left out of it counts for m = 0 only. For m >= 1 it acts on a ray only times the slope of the ray, so it hardly matters, although it can be the larger one: an octupole at order 3 has none of its longitudinal field, 1% of the field at r = 0.06w for a_4 = 1 / (1 + (z/w)²), where the force on rays with slopes up to 0.1 is off by 0.1%.
+- **Harmonics above N + 1** have no transverse field in the series at all (q = 0). The warning names them. If the lens has no other harmonic, e is 1 at the peak of its strength at any r > 0.
+- **Accuracy.** Where the transverse field is off by 1% at worst on the way through a lens with one harmonic, e was 0.7 to 1.35 times that, for bell-shaped and flat-topped strengths at orders 1 to 5. For a_m = 1 / (1 + (z/w)²) at order 3, 1% is reached at r = 0.36w, 0.48w, 0.22w and 0.26w for m = 1, 2, 3 and 4.
+- **Cost.** 9% to 16% more time for 1000 rays and 400 RK4 steps, at orders 3 and 5.
+
 ## Aberrations
 
 A basis is a list of terms of the aberration function, `chi = Re[c · norm · omega^a conj(omega)^b w^c conj(w)^d]`:
@@ -271,7 +367,7 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
   - Tolerances that guard grid lookups and spline edges scale with the dtype's machine epsilon.
 - Devices: build on the device you want, or on the CPU and move with `system.to(device)` and `rays.to(device)`.
   - Factories put new tensors on the device of the data they come from; `Rays.from_*` take `device=`.
-  - With equal steps the loop reads nothing back from the GPU per step: the integrator passes each stage's index into the precomputed tables. Adaptive steps read the error back after every step tried.
+  - With equal steps the loop reads nothing back from the GPU per step: the integrator passes each stage's index into the precomputed table. RK4 and Dormand–Prince make it in the same way, by one call of `EquationsOfMotion.tabulate` with the z of all their stages, which `RK4_NODES` and `DOPRI45_NODES` place within a step. Adaptive steps make a small table for every step tried, and read the error back after it.
 - Speed: an eager RK4 step through a field lens is some sixty small tensor operations, each with a fixed cost (a few microseconds of dispatch on a CPU, a kernel launch on a GPU), so up to a few thousand rays it takes as long for one ray as for all of them.
   - `IntegratorParams.RK4(dz, compile=True)` fuses each step through a round or multipole field lens, and each paraxial step, into one kernel with `torch.compile` (`solvers/compiled.py`). Eager and compiled steps evaluate the same pure functions, and agree to rounding (`test_compile.py`).
   - Through a Glaser lens or a ring field in float64, forward and with the gradient, it is 6 to 11 times faster than eager for 1 to 4096 rays on an M4 Pro CPU and 4 to 5 times faster at 16,000, and about 15 times faster for 1 to 16,000 rays on an A40. On a CPU a loop of a step runs in parallel only from 8192 elements a thread (`compiled.MIN_CHUNK`): below that, waking the threads costs more than they save.
@@ -286,6 +382,6 @@ The fit matches ray positions at a plane to `dw = 2 ∂chi/∂conj(omega)` by QR
 - Only round axial fields superpose. A multipole or 3D field can contain thin components but not another field.
 - Higher-order maps can be applied but not composed, and field segments have first-order maps only, so chromatic and geometric aberrations of field lenses appear only under `ODESolver`.
 - The tracer works in z, so electrons that turn back (mirrors, guns, particles starting at rest) cannot be traced.
-- A trace warns about rays beyond the radius within which the Laplace series converges only where that radius is known: for Glaser, Schiske and ring fields. Nothing checks that equal steps of `dz` resolve the field.
+- Nothing checks that equal steps of `dz` resolve the field.
 
 [roadmap.md](roadmap.md) lists these and the rest of the open work.

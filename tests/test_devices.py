@@ -26,7 +26,8 @@ from em_ray_tracer import (
 from em_ray_tracer.aberrations.basis import AberrationBasis
 from em_ray_tracer.components.field_lenses import FieldLens
 from em_ray_tracer.interpolation import b_spline
-from em_ray_tracer.solvers import NonParaxialEquations, ParaxialEquations
+from em_ray_tracer.solvers import EquationsOfMotion, NonParaxialEquations, ParaxialEquations
+from em_ray_tracer.solvers.integrators import DOPRI45_NODES, RK4_NODES
 from em_ray_tracer.system import FieldPiece, FieldSpan
 
 VOLTAGE = 1e4
@@ -226,7 +227,7 @@ def test_step_loop_has_no_host_syncs(solver, method):
     assert abs(syncs(2e-5) - syncs(2e-4)) <= 2
 
 
-# --- Dormand-Prince reads every stage from one table per span ---
+# --- equal steps read every stage from one table per span ---
 
 
 def counting(equations):
@@ -255,6 +256,14 @@ def quadrupole_lens():
 
 @pytest.mark.parametrize("checkpoint", [False, 4])
 @pytest.mark.parametrize(
+    "method, nodes, calls, first",
+    [
+        (IntegratorParams.RK4, RK4_NODES, 4, 0),
+        (IntegratorParams.DormandPrince45, DOPRI45_NODES, 6, 1),
+    ],
+    ids=["rk4", "dopri45"],
+)
+@pytest.mark.parametrize(
     "equations, lens",
     [
         (ParaxialEquations, lambda: RoundFieldLens.glaser(**GLASER)),
@@ -263,24 +272,55 @@ def quadrupole_lens():
     ],
     ids=["paraxial", "round", "multipole"],
 )
-def test_dopri45_takes_six_evaluations_per_step_from_one_table(equations, lens, checkpoint):
-    """A stage without a row in the table would be evaluated on the fly: the same rays, slower."""
+def test_equal_steps_read_every_stage_from_one_table(
+    equations, lens, method, nodes, calls, first, checkpoint
+):
+    """A stage without a row in the table would be evaluated on the fly: the same rays, slower.
+    A step takes ``calls`` evaluations, and a segment ``first`` more at its start."""
     n, lens, eq = 10, lens(), counting(equations)
     lens.z.requires_grad_(True)  # a trace without gradients is not cut into segments
     z0, z1 = lens.z - 5e-3, lens.z + 4e-3
-    params = IntegratorParams.DormandPrince45(dz=9e-3 / (n - 0.5), checkpoint=checkpoint)
+    params = method(dz=9e-3 / (n - 0.5), checkpoint=checkpoint)
     rays = Rays.from_disk(1e-3, 5, z=float(z0.detach()), voltage=VOLTAGE)
     axial = lens.is_field == "axial"
     span = FieldSpan(z0, z1, (lens,)) if axial else FieldPiece(z0, z1, lens)
     ODESolver(eq(), params).cross(span, rays)
 
     segments = math.ceil(n / checkpoint) if checkpoint else 1
-    assert eq.calls == 6 * n + segments  # each segment starts with an evaluation of its own
+    assert eq.calls == calls * n + first * segments
     ((bound, z),) = eq.copies  # one table
-    assert z.shape == (5 * n + 1,) and bool((z.diff() > 0).all())
-    assert z[0] == z0 and z[-1] == z1
+    h = (z1 - z0) / n
+    within = [z0 + h * (i + c) for i in range(n) for c in nodes[:-1]]
+    torch.testing.assert_close(z[:-1], torch.stack(within), rtol=1e-6, atol=0.0)
+    assert z[0] == z0 and z[-1] == z1  # exactly, not a rounding beside them
     if equations is NonParaxialEquations:  # the paraxial table has no fallback to count
         assert bound.field.misses == 0
+
+
+def test_equations_with_only_a_pre_calc_take_rk4_steps():
+    """Equations from outside the package may make the table of RK4 themselves."""
+
+    class Own(EquationsOfMotion):
+        def bind(self, field_component, voltage):
+            self.span, self.inner = field_component, ParaxialEquations()
+            self.inner.bind(field_component, voltage)
+            self.f = self.inner.f
+
+        def pre_calc(self, n_steps):
+            half = (self.span.z1 - self.span.z0) / (2 * n_steps)
+            k = torch.arange(2 * n_steps + 1, dtype=half.dtype, device=half.device)
+            self.inner.tabulate(self.span.z0 + half * k)
+
+    lens = RoundFieldLens.glaser(**GLASER)
+    rays = Rays.from_disk(1e-3, 5, z=float(lens.z_start), voltage=VOLTAGE)
+    params = IntegratorParams.RK4(dz=2e-4)
+    own, package = (
+        ODESolver(eq, params).integrate(lens, rays)[0].state for eq in (Own(), ParaxialEquations())
+    )
+    atol = 100 * torch.finfo(own.dtype).eps * float(package.abs().max())  # the last z may round
+    torch.testing.assert_close(own, package, rtol=0.0, atol=atol)
+    with pytest.raises(NotImplementedError, match="Own does not define tabulate"):
+        ODESolver(Own(), IntegratorParams.DormandPrince45()).integrate(lens, rays)
 
 
 @pytest.mark.parametrize(

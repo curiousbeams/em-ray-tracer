@@ -81,6 +81,7 @@ class GlaserField(AxialField):
     """
 
     config_fields = ("B0", "a", "extent")
+    estimates_error = True
 
     def __init__(self, B0: float, a: float, extent: float = 10.0):
         super().__init__()
@@ -121,6 +122,7 @@ class SchiskeField(AxialField):
     """
 
     config_fields = ("k", "a", "voltage", "extent")
+    estimates_error = True
 
     def __init__(self, k: float, a: float, voltage: float, extent: float = 10.0):
         super().__init__()
@@ -166,7 +168,7 @@ class AxialAnalytical(AxialField):
     rebuild. A lens that holds the field names them ``"field.params.<name>"``::
 
         def glaser(z, B0=0.1, a=4e-3):
-            return B0 / (1 + (z / a) ** 2)
+            return B0 * (1 + (z / a) ** 2) ** -1  # faster than B0 / (...), see below
 
         lens = RoundFieldLens.from_axial_analytical(glaser, "magnetic", z=0.0, half_extent=0.04)
         lens.learn("field.params.B0")  # or lens.field.learn("B0")
@@ -181,7 +183,21 @@ class AxialAnalytical(AxialField):
     The derivatives nest autograd, which holds every intermediate of the profile at every z of a
     trace at once. For a profile that sums many terms, such as the axial potential of a
     ring-charge boundary-element solution, use ``fields.rings``, whose derivatives are closed-form.
+
+    The error estimate of the non-paraxial solver (``field_tolerance`` of
+    ``ODESolver.nonparaxial``, off by default) needs two more derivatives than the trace. Each
+    takes up to four times as long as the one before it, so at a high expansion order the
+    estimate can take longer than the trace.
+
+    How ``axial`` is written matters for that. Write a parameter over a function of z as a
+    product with a power, ``p0 * (...) ** -1``, not as the division ``p0 / (...)``: autograd's
+    rule for a division makes each derivative take about four times as long as the one before
+    it, against twice for the power, with the same values to rounding. For an electrostatic bell
+    at order 5 the estimate then added 30% to the time of a trace instead of 206% (1000 rays, 400
+    RK4 steps).
     """
+
+    estimates_error = True
 
     def __init__(
         self,
@@ -295,6 +311,8 @@ class MultipoleAnalytical(MultipoleField):
 
     A config refers to the callables by name, as for :class:`AxialAnalytical`.
     """
+
+    estimates_error = True
 
     def __init__(
         self,
