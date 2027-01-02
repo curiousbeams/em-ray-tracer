@@ -39,6 +39,7 @@ from em_ray_tracer.solvers.compiled import in_frame, reach_ratio
 from em_ray_tracer.solvers.integrators import (
     DOPRI45_NODES,
     RHS,
+    RK4_NODES,
     dopri45_error,
     dopri45_step,
     rk4_step,
@@ -60,46 +61,14 @@ class Kernel(NamedTuple):
 
     ``rhs(z, state, row, voltage)`` is d state / dz in the field's own frame, from ``row``,
     the tabulated coefficients at z, and reads nothing else, so that equal ``key`` give equal
-    functions. ``rows`` holds the table, one entry per point of the half-step grid, and
-    ``voltage`` is the beam voltage the equations were bound to.
+    functions. ``rows`` holds the table, one entry per z it was made for, and ``voltage`` is
+    the beam voltage the equations were bound to.
     """
 
     key: tuple
     rhs: Callable
     rows: tuple
     voltage: float
-
-
-class _HalfStepTable:
-    """Rows of z-dependent coefficients on the RK4 half-step grid z_start + k h/2, k = 0 .. 2n."""
-
-    def __init__(self, z_start: float, step: float, n_steps: int, values: torch.Tensor):
-        self.z_start, self.step, self.n_steps = z_start, step, n_steps
-        self.values = values  # (2n + 1, K), used for batched lookups
-        self.rows = values.unbind(0)
-
-    def index(self, z) -> torch.Tensor:
-        """Half-step grid index of z (long tensor, same shape as z; 0-d for a scalar).
-
-        Checking z against the grid reads it back from the device (a host sync), so the
-        integrator passes the index it already knows instead (``rows``).
-        """
-        z = torch.as_tensor(z, dtype=self.values.dtype, device=self.values.device).detach()
-        k = (z - self.z_start) / (self.step / 2)
-        k_round = torch.round(k)
-        tol = max(1e-6, 1e5 * torch.finfo(z.dtype).eps)  # float32 grids land ~1e-4 off
-        bad = ((k - k_round).abs() > tol) | (k_round < 0) | (k_round > 2 * self.n_steps)
-        if bad.any():
-            z_bad = z[bad].flatten()[0]  # first offending value, for the message
-            raise ValueError(f"z = {float(z_bad):.6g} m is not on the half-step grid")
-        return k_round.long()
-
-    def at(self, z) -> torch.Tensor:
-        """Rows at z: shape (K,) for scalar z, (*z.shape, K) for batched z."""
-        idx = self.index(z)
-        if idx.ndim == 0:
-            return self.rows[int(idx)]
-        return self.values[idx]  # advanced indexing; differentiable
 
 
 class EquationsOfMotion(ABC):
@@ -115,16 +84,23 @@ class EquationsOfMotion(ABC):
     def bind(self, field_component: FieldSpan, voltage: float): ...
 
     def __call__(self, z: torch.Tensor, state: torch.Tensor, index: int | None = None):
-        """d state / dz at z. ``index``, if given, is z's row in the table that ``pre_calc`` or
-        ``tabulate`` made, which is then read without reading z (see ``rk4_step`` and
-        ``dopri45_step``)."""
+        """d state / dz at z. ``index``, if given, is z's row in the table that ``tabulate``
+        made, which is then read without reading z (see ``rk4_step`` and ``dopri45_step``)."""
         return self.f(z, state, index)
 
-    @abstractmethod
     def tabulate(self, z: torch.Tensor) -> None:
         """Tabulate the coefficients of the bound equations at the absolute positions ``z`` [m]
         (1-D, any spacing): evaluating with ``index=row`` then reads them at ``z[row]``. The
-        table keeps its graph to the fields and to ``z``, and replaces the one before it."""
+        table keeps its graph to the fields and to ``z``, and replaces the one before it.
+
+        The solver calls it with the z of every stage of the integrator. If the equations define
+        ``pre_calc(n_steps)``, RK4 calls that instead: it makes the table at z0 + k h / 2, k = 0
+        .. 2 ``n_steps``, with h = (z1 - z0) / ``n_steps`` for a span from z0 to z1. Equations
+        that only take RK4 steps can do with it alone."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not define tabulate, which IntegratorParams."
+            "DormandPrince45 needs, and IntegratorParams.RK4 too for equations without pre_calc"
+        )
 
     def misalign(self, shift: torch.Tensor, tilt: torch.Tensor, pivot: torch.Tensor) -> None:
         """Evaluate the bound equations in the frame of a field shifted by ``shift`` and tilted
@@ -145,7 +121,7 @@ class EquationsOfMotion(ABC):
         self.f = f
 
     def kernel(self) -> Kernel | None:
-        """The equations as a ``Kernel`` after ``pre_calc``, or None where they are not
+        """The equations as a ``Kernel`` after ``tabulate``, or None where they are not
         tabulated (they then step as they are)."""
         return None
 
@@ -182,7 +158,6 @@ class ParaxialEquations(EquationsOfMotion):
         self.span: FieldSpan | None = None
         self.voltage = None
         self.rows: Sequence[torch.Tensor] | None = None  # the table, one entry per z
-        self.table: _HalfStepTable | None = None  # to look z up, if the table is ``pre_calc``'s
 
     def coefficients(self, z: torch.Tensor) -> torch.Tensor:
         """The axial field at z, (phi, phi', phi'', B, B'), and the coefficients of the
@@ -222,13 +197,11 @@ class ParaxialEquations(EquationsOfMotion):
     def _row(self, z, index: int | None = None) -> torch.Tensor:
         if self.rows is not None and index is not None:
             return self.rows[index]
-        if self.table is not None:
-            return self.table.at(z)
         return self.coefficients(as_tensor(z, dtype=get_default_dtype()))  # on the fly
 
     def bind(self, field_component: FieldSpan, voltage: float):
         self.field_component, self.voltage = field_component, voltage
-        self.rows = self.table = None
+        self.rows = None
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
             return self._derivative(state, self._row(z, index), voltage, self.chromatic)
@@ -252,27 +225,17 @@ class ParaxialEquations(EquationsOfMotion):
         )
 
     def kernel(self) -> Kernel | None:
-        if self.table is None:
+        if self.rows is None:
             return None
         chromatic = bool(self.chromatic)
 
         def rhs(z, state, row, voltage):
             return ParaxialEquations._derivative(state, row, voltage, chromatic)
 
-        return Kernel(("paraxial", chromatic), rhs, self.table.rows, self.voltage)
+        return Kernel(("paraxial", chromatic), rhs, self.rows, self.voltage)
 
     def tabulate(self, z: torch.Tensor) -> None:
-        self.rows, self.table = self.coefficients(z).unbind(0), None
-
-    def pre_calc(self, n_steps: int) -> None:
-        """Tabulate the coefficients on z_start + k*step/2, k = 0 .. 2*n_steps, for fixed-step RK4."""
-        z_start = self.field_component.z0
-        z_end = self.field_component.z1
-        step = (z_end - z_start) / n_steps
-        k = torch.arange(2 * n_steps + 1, dtype=step.dtype, device=step.device)
-        grid = z_start + (step / 2) * k
-        self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
-        self.rows = self.table.rows
+        self.rows = self.coefficients(z).unbind(0)
 
 
 class _LensHarmonics:
@@ -372,10 +335,10 @@ class NonParaxialEquations(EquationsOfMotion):
         return state_derivative(xp, dxpdz, yp, dypdz)
 
     def kernel(self) -> Kernel | None:
-        """After ``pre_calc``, for a round or multipole expansion; a 3D map is interpolated as
+        """After ``tabulate``, for a round or multipole expansion; a 3D map is interpolated as
         it is, so it has no table."""
         field = getattr(self, "field", None)
-        if not getattr(field, "_precalc", False) or not hasattr(field, "pure_fields"):
+        if not getattr(field, "_tabulated", False) or not hasattr(field, "pure_fields"):
             return None
         key, fields = field.pure_fields()
 
@@ -390,17 +353,6 @@ class NonParaxialEquations(EquationsOfMotion):
     def tabulate(self, z: torch.Tensor) -> None:
         if hasattr(self.field, "tabulate"):  # a 3D map is interpolated as it is
             self.field.tabulate(z)
-
-    def pre_calc(self, n_steps: int):
-        """Tabulate the expansion's coefficients on the RK4 half-step grid of the bound span or
-        component (a 3D map is interpolated as it is, so it has nothing to tabulate)."""
-        fc = self.field_component
-        if not hasattr(self.field, "pre_calc"):
-            return
-        if isinstance(fc, (FieldSpan, FieldPiece)):
-            self.field.pre_calc(fc.z0, fc.z1, n_steps=n_steps)
-        else:
-            self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
 
 
 def _inside(z: torch.Tensor, r: torch.Tensor, n: int = 4) -> tuple[torch.Tensor, torch.Tensor]:
@@ -444,7 +396,7 @@ class _Reach:
         """For the non-paraxial equations of an expanded field whose radius is known (asked at
         ``z0``) or whose error can be estimated, else None: a 3D map is not expanded, and the
         paraxial equations are linear in r."""
-        if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "pre_calc"):
+        if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "tabulate"):
             return None
         fields = f.field_component
         target = fields.component if isinstance(fields, FieldPiece) else fields
@@ -1034,6 +986,7 @@ def _compiled_advance(
     frame, like = getattr(f, "frame", None), {"dtype": rays.state.dtype, "device": steps.h.device}
     # everything a compiled step reads, made once
     z, voltage = (*steps.starts(), steps.z1), torch.as_tensor(kernel.voltage, **like)
+    per_step = len(RK4_NODES) - 1
     track = None
     if reach is not None:  # a radius of 1 and nothing before it: the distance itself, in m
         track = (torch.ones((), **like), reach.alive, torch.zeros((), **like))
@@ -1045,7 +998,7 @@ def _compiled_advance(
                 kernel.key, kernel.rhs, frame is not None, track is not None, state
             )
             if step is not None:
-                rows = kernel.rows[2 * i : 2 * i + 3]
+                rows = kernel.rows[per_step * i : per_step * (i + 1) + 1]
                 try:
                     state, farthest = step(z[i], state, steps.h, rows, voltage, frame, track)
                 except Exception as error:  # compiling failed: this step, and on, eager
@@ -1111,6 +1064,21 @@ def _take_steps(
             )
         state = out[-1]
     return state
+
+
+def _rk4_advance(f: EquationsOfMotion, steps: _EqualSteps, tabulated: bool) -> _Advance:
+    """RK4 over ``steps``, with one table for all their stages."""
+    if tabulated and hasattr(f, "pre_calc"):  # only equations from outside the package
+        f.pre_calc(n_steps=len(steps))
+    elif tabulated:
+        f.tabulate(steps.stages(RK4_NODES))
+    rows = len(RK4_NODES) - 1  # per step
+
+    def advance(i, state, k1):
+        row = rows * i if tabulated else None
+        return rk4_step(f, steps.start(i), state, steps.length(i), row), None
+
+    return advance
 
 
 def _dopri45_advance(
@@ -1423,13 +1391,7 @@ class ODESolver(SolverBase):
         reach = tracked = _Reach.of(f, z0, rays)
         match self.integrator:
             case IntegratorParams.RK4(compile=fuse):
-                if tabulated:
-                    f.pre_calc(n_steps=len(steps))
-
-                def advance(i, state, k1):
-                    row = 2 * i if tabulated else None
-                    return rk4_step(f, steps.start(i), state, steps.length(i), row), None
-
+                advance = _rk4_advance(f, steps, tabulated)
                 kernel = f.kernel() if fuse and tabulated else None
                 if kernel is not None:
                     advance = _compiled_advance(f, kernel, steps, rays, reach, advance)

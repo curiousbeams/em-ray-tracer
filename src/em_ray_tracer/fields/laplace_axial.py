@@ -111,10 +111,8 @@ class LaplaceExpansion(Field3D):
         self.axial: AxialField = axial
         self.order = order
         self.longitudinal_order = order if longitudinal_order is None else longitudinal_order
-        self.z_grid = None
-        self.coeff_grid = None
         self.misses = 0
-        self._precalc = False
+        self._tabulated = False
         self._plan_cache = None
 
     # ------------------------------------------------------------------ plan
@@ -172,7 +170,7 @@ class LaplaceExpansion(Field3D):
         key = (self.order, self.longitudinal_order)
         if self._plan_cache is None or self._plan_cache[0] != key:
             self._plan_cache = (key, self._build_plan())
-            self._precalc = False  # the table belongs to the old plan: build it again
+            self._tabulated = False  # the table belongs to the old plan: build it again
         return self._plan_cache[1]
 
     # ---------------------------------------------------------- coefficients
@@ -192,25 +190,12 @@ class LaplaceExpansion(Field3D):
             coef = coef.movedim(2, 0)  # (G, K, S)
         return coef.unsqueeze(-1)
 
-    def _grid_index(self, z):
-        """The half-step index of z, or None off the grid and for a table of any other z
-        (``tabulate``). Reading z is a host sync, so the integrator passes the index it already
-        knows instead (``evaluate(k=...)``)."""
-        if self.z_step is None:
-            return None
-        raw = (float(z) - self.z0) / self.z_step
-        i = round(raw)
-        if abs(raw - i) > self._index_tol or not (0 <= i < self._G):  # < not <=
-            return None
-        return i
-
     def _coeffs(self, z, k: int | None = None):
         """K tensors of shape (S, 1) holding the Horner coefficients at z, which is row
         ``k`` of the table if that is given."""
-        if self._precalc:
-            i = k if k is not None and 0 <= k < self._G else self._grid_index(z)
-            if i is not None:
-                return self._grid_a[i]
+        if self._tabulated:
+            if k is not None and 0 <= k < self._G:
+                return self._grid_a[k]
             self.misses += 1
         zv = as_tensor(z, dtype=get_default_dtype()).reshape(1)
         return self._coefficients(zv)[0].unbind(0)
@@ -224,8 +209,6 @@ class LaplaceExpansion(Field3D):
         """
         z = as_tensor(z, dtype=get_default_dtype())
         coef = self._coefficients(z)  # (G, K, S, 1), part of the graph
-        # a view, because the module would register a Parameter as one of its own
-        self.z_grid, self.coeff_grid = z.view_as(z), coef
         # Python-side split once: no select/unbind autograd ops in the hot path
         # (a select on the big tensor costs an O(G) zero-fill in backward per call).
         # (K, S, 1) per grid point, for a compiled step: copied so that a row's strides do not
@@ -233,27 +216,8 @@ class LaplaceExpansion(Field3D):
         self.coeff_rows = coef.contiguous().unbind(0)
         self._grid_a = tuple(row.unbind(0) for row in self.coeff_rows)
         self._G = len(z)
-        self.z_step = None  # no even spacing to look z up by; ``pre_calc`` sets it
         self.misses = 0
-        self._precalc = True
-
-    def pre_calc(self, z0: torch.Tensor | float, z1: torch.Tensor | float, n_steps: int):
-        """Tabulate the coefficients on the RK4 half-step grid z0 + k h/2, k = 0 .. 2 n_steps,
-        with h = (z1 - z0) / n_steps, in the axial field's own coordinate.
-
-        The grid is built from the endpoint tensors, so the table keeps its graph to them: a
-        plane that ends a span inside a field moves the grid, and its gradient sees that.
-        """
-        z0 = as_tensor(z0, dtype=get_default_dtype())
-        z1 = torch.as_tensor(z1, dtype=z0.dtype, device=z0.device)
-        half = (z1 - z0) / (2 * n_steps)
-        z_space = z0 + half * torch.arange(2 * n_steps + 1, dtype=z0.dtype, device=z0.device)
-
-        self.tabulate(z_space)
-        # what ``_grid_index`` needs to find a z on this grid
-        self.z0, self.z_step = float(z0.detach()), float(half.detach())
-        # a z recomputed in float32 lands ~1e-4 of a half-step off the grid point
-        self._index_tol = max(1e-8, 1e5 * torch.finfo(z_space.dtype).eps)
+        self._tabulated = True
 
     # ------------------------------------------------------ truncation error
     def first_omitted(self, r: torch.Tensor, z: torch.Tensor) -> dict[str, torch.Tensor]:

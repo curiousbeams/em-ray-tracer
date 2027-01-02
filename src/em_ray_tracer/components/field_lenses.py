@@ -93,12 +93,15 @@ class FieldComponent(ComponentBase):
     def z_end(self, value):
         self.z_end_rel_cut = as_parameter(value) - self.z
 
-    def _edges(self, zeta: torch.Tensor) -> tuple[bool, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Where ``zeta``, in the field's own z, lies in the taper: ``(core, inside, t, slope)``.
+    def _edges(
+        self, z: torch.Tensor
+    ) -> tuple[torch.Tensor, bool, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Where the absolute position ``z`` lies in the field: ``(zeta, core, inside, t, slope)``.
 
-        ``core``: every point is where the window is 1. ``inside``: which points are within the
-        extent. The window is S(t), with ``t`` running from 0 at the nearest end to 1 where the
-        core starts, and ``slope`` = dt/dzeta; both are meaningless for ``taper = 0``."""
+        ``zeta`` is z in the field's own coordinate, measured from the lens's ``z``. ``core``:
+        every point is where the window is 1. ``inside``: which points are within the extent, its
+        ends included. The window is S(t), with ``t`` running from 0 at the nearest end to 1 where
+        the core starts, and ``slope`` = dt/dzeta; both are meaningless for ``taper = 0``."""
         (lo, hi), centre = self.field.z_range, self.field.z_centre
         if self.taper > 0 and not lo < centre < hi:
             raise ValueError(
@@ -106,14 +109,19 @@ class FieldComponent(ComponentBase):
                 f"({lo}, {hi}) m, or the taper on one side has no width"
             )
         width_lo, width_hi = self.taper * (centre - lo), self.taper * (hi - centre)
-        at = zeta.detach()
-        core = bool(((at >= lo + width_lo) & (at <= hi - width_hi)).all())
-        inside = (at >= lo) & (at <= hi)
+        z = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device)
+        zeta = z - self.z
+        # Compare z with the ends as z_start and z_end round them. At z_end, zeta can round to just
+        # above hi, and a hard cut would then have no field at its own end.
+        at, start, end = z.detach(), self.z.detach() + lo, self.z.detach() + hi
+        core = bool(((at >= start + width_lo) & (at <= end - width_hi)).all())
+        inside = (at >= start) & (at <= end)
+        before = zeta.detach() < centre
         slope = torch.where(
-            at < centre, torch.full_like(at, width_lo), torch.full_like(at, -width_hi)
+            before, torch.full_like(at, width_lo), torch.full_like(at, -width_hi)
         ).reciprocal()
-        t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
-        return core, inside, t, slope
+        t = torch.where(before, zeta - lo, zeta - hi) * slope
+        return zeta, core, inside, t, slope
 
     def peak_field(self, points: int = 1001) -> dict[str, torch.Tensor]:
         """The largest field on the axis of a round lens, from ``points`` evenly spaced over its
@@ -128,8 +136,7 @@ class FieldComponent(ComponentBase):
 
     def in_taper(self, z: torch.Tensor) -> bool:
         """Whether the absolute position ``z`` lies in one of the tapered ends of the field."""
-        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z.detach()
-        core, inside, _, _ = self._edges(zeta)
+        _, core, inside, _, _ = self._edges(z)
         return self.taper > 0 and not core and bool(inside.all())
 
     def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
@@ -309,8 +316,7 @@ class RoundFieldLens(FieldComponent):
         ``field`` takes the place of the lens's own, in the same window (one of
         ``SampledAxialField.refits``)."""
         field = self.field if field is None else field
-        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
-        core, inside, t, slope = self._edges(zeta)
+        zeta, core, inside, t, slope = self._edges(z)
         if core:
             return field.derivatives(orders, zeta)  # all in the core: the window is 1
         if self.taper == 0:  # a hard cut: the profile inside the extent, nothing outside
@@ -396,8 +402,7 @@ class MultipoleFieldLens(FieldComponent):
         would add a field phi_b w' of order B0 a / (taper width). So for magnetic m = 0 the window
         multiplies B = phi_b', as ``RoundFieldLens`` does; the potential itself (n = 0) is never
         used for the magnetic force and is returned as it is."""
-        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
-        core, inside, t, slope = self._edges(zeta)
+        zeta, core, inside, t, slope = self._edges(z)
         if core:
             return self.field.derivative(m, n, zeta)  # all in the core: the window is 1
         if self.taper == 0:  # a hard cut: the strengths inside the extent, nothing outside

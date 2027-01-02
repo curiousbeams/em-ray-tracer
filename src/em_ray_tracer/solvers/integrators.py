@@ -13,8 +13,13 @@ import torch
 
 RHS = Callable[..., torch.Tensor]  # f(z, y) or f(z, y, index)
 
+# The nodes of an integrator are the distinct z of a step's stages, in order and in units of h from
+# its start. The end of a step is the start of the next, so a table for all stages of n steps has
+# len(nodes) - 1 rows for each, and one more for the end of the last.
+RK4_NODES = (0, 1 / 2, 1)
+
 # The Dormand-Prince 5(4) pair (Dormand & Prince 1980; Hairer, Norsett & Wanner, table II.5.2).
-# The distinct z of a step's stages, in units of h from its start. The last two stages share z + h.
+# The last two stages share z + h.
 DOPRI45_NODES = (0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1)
 # Stages 2 to 7: the node each one sits at, and its weights on the stages before it. The weights
 # of stage 7 are those of the fifth-order result, so that stage is f at the end of the step.
@@ -35,9 +40,10 @@ def rk4_step(
 ) -> torch.Tensor:
     """One classical fourth-order Runge-Kutta step of dy/dz = f(z, y).
 
-    ``index``, if given, is z's position on a tabulated half-step grid: the stages sit at
-    ``index``, ``index + 1`` and ``index + 2``, and are passed to ``f`` as a third argument so
-    it can read its table without reading z back from the device.
+    ``index``, if given, is z's row in a table with two rows per step, at z + h times the first
+    two ``RK4_NODES``, so that the row after them, z + h, is the first of the next step. The stages
+    read rows ``index`` + 0, 1, 1, 2, passed to ``f`` as a third argument so that it can read its
+    table without reading z back from the device.
     """
     if index is None:
         k1 = f(z, y)

@@ -88,6 +88,55 @@ def test_a_hard_cut_has_no_field_outside_its_extent(n):
     assert got[0] == 0 and got[4] == 0
 
 
+def uniform_quadrupole(k2, half, z):
+    """Hard-edged, with x'' = -k2 x and y'' = k2 y for paraxial rays of ``VOLTAGE``."""
+    strength = -k2 * math.sqrt(relativistic_potential(VOLTAGE)) / (2 * ETA)
+    return MultipoleFieldLens.from_axial_analytical(
+        {2: (lambda z: 0.0 * z, lambda z: strength + 0.0 * z)},
+        "magnetic",
+        z=z,
+        half_extent=half,
+        taper=0.0,
+    )
+
+
+def uniform_round(half, z):
+    return RoundFieldLens.from_axial_analytical(
+        lambda z: 0.05 + 0.0 * z, "magnetic", z=z, half_extent=half, taper=0.0
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_a_hard_cut_has_its_field_at_both_ends_wherever_the_lens_is(dtype):
+    """Seen from the lens, its own ``z_start`` and ``z_end`` can round to outside the extent."""
+    for z in torch.linspace(0.0, 0.5, 51).tolist():
+        for half in (0.02, 0.04):
+            lens = uniform_round(half, z).to(dtype)
+            ends = torch.stack([lens.z_start, lens.z_end])
+            assert bool((lens.axial_derivative(0, ends)["magnetic"] != 0).all()), (z, half)
+            lens = uniform_quadrupole(400.0, half, z).to(dtype)
+            skew = lens.axial_derivative(2, 0, ends)["magnetic"][1]
+            assert bool((skew != 0).all()), (z, half)
+
+
+@pytest.mark.parametrize("z, half", [(0.1, 0.04), (0.25, 0.04), (0.1, 0.02)])
+@pytest.mark.parametrize("integrator", [IntegratorParams.RK4, IntegratorParams.DormandPrince45])
+def test_rays_through_a_hard_edged_quadrupole_match_the_closed_form(integrator, z, half):
+    """At these positions the end, the start and both ends of the field, seen from the lens, round
+    to outside it. Without field there, the first or last step would put the slopes off by 0.2%
+    or more."""
+    k, height, length = 10.0, 1e-6, 2 * half  # so low that the paraxial solution holds
+    lens = uniform_quadrupole(k**2, half, z)
+    rays = Rays.from_state([[height, 0.0, height, 0.0]], z=z - 2 * half, voltage=VOLTAGE)
+    solver = ODESolver.nonparaxial(1, integrator(dz=length / 39.5))  # 40 steps
+    with torch.no_grad():
+        out = solver.trace(OpticalSystem.from_components(lens), rays, z_end=lens.z_end).final
+    cos, sin = math.cos(k * length), math.sin(k * length)
+    cosh, sinh = math.cosh(k * length), math.sinh(k * length)
+    want = torch.tensor([cos, -k * sin, cosh, k * sinh], dtype=get_default_dtype())
+    torch.testing.assert_close(out.state[0, :4] / height, want, rtol=1e-6, atol=0)
+
+
 # --- why: a cut-off field gives rays a spurious rotation ---
 
 
