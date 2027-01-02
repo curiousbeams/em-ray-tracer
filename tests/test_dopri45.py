@@ -30,6 +30,7 @@ from em_ray_tracer.constants import (
     relativistic_potential,
     set_default_dtype,
 )
+from em_ray_tracer.solvers.ode import EquationsOfMotion
 from em_ray_tracer.theory import glaser_larmor_angle, glaser_paraxial_ray
 
 pytestmark = pytest.mark.float64  # errors down to 1e-12 m
@@ -333,3 +334,13 @@ def test_gradients_leave_the_adaptive_steps_and_rays_as_they_are(checkpoint):
     z, state = with_gradients.z.detach(), with_gradients.state.detach()
     torch.testing.assert_close(z, without.z, rtol=0, atol=1e-15)
     torch.testing.assert_close(state, without.state, rtol=1e-10, atol=1e-18)
+
+
+def test_equations_that_only_take_rk4_steps_need_no_tabulate():
+    """Equations from outside the package still build without it; only Dormand-Prince asks."""
+
+    class OnlyBound(EquationsOfMotion):
+        def bind(self, field_component, voltage): ...
+
+    with pytest.raises(NotImplementedError, match="DormandPrince45 needs"):
+        OnlyBound().tabulate(torch.zeros(3, dtype=get_default_dtype()))

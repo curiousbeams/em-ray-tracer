@@ -110,14 +110,17 @@ def test_overlapping_lenses_learn_one_shared_shift_but_not_two():
         end_x()
     b.shift = a.shift
     end_x().backward()
-    with torch.no_grad():  # both lenses moved together, by central differences
-        step = 1e-7
+    # both lenses moved together, by central differences: x is linear in the shift of an on-axis
+    # ray, so a long step is exact and keeps rounding small (float32 still differs by ~40 eps)
+    with torch.no_grad():
+        step = 5e-6
         a.shift[0] += step
         ahead = end_x()
         a.shift[0] -= 2 * step
         behind = end_x()
         a.shift[0] += step
-    torch.testing.assert_close(a.shift.grad[0], (ahead - behind) / (2 * step), rtol=1e-6, atol=0.0)
+    rtol = 500 * torch.finfo(get_default_dtype()).eps
+    torch.testing.assert_close(a.shift.grad[0], (ahead - behind) / (2 * step), rtol=rtol, atol=0.0)
 
 
 def test_overlapping_lenses_with_different_misalignments_are_refused():

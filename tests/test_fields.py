@@ -189,44 +189,14 @@ def test_gradients_flow_through_a_table(name, parameter):
 
 
 @pytest.mark.parametrize("name", EXPANDED)
-def test_pre_calc_tabulates_the_half_step_grid(name):
-    """Bit for bit: a fixed-step RK4 trace depends on these rows."""
-    field, n = EXPANDED[name](), 7
-    z0, z1 = torch.tensor([-1.3 * A, 2.2 * A], dtype=get_default_dtype())
-    grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
-    stepped, listed = LaplaceExpansion(field), LaplaceExpansion(field)
-    stepped.pre_calc(z0, z1, n)
-    listed.tabulate(grid)
-    assert torch.equal(stepped.z_grid, grid)
-    assert torch.equal(stepped.coeff_grid, listed.coeff_grid)
-    for k in range(2 * n + 1):
-        assert torch.equal(flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k))
-
-
-@pytest.mark.parametrize("name", EXPANDED)
-def test_only_the_half_step_grid_is_looked_up_by_z(name):
-    field, n = EXPANDED[name](), 4
+def test_without_a_row_a_table_is_not_read(name):
+    """Not even at a z that it holds: the field is evaluated there."""
+    field, z = EXPANDED[name](), uneven_z()
     table, direct = LaplaceExpansion(field), LaplaceExpansion(field)
-    grid = torch.linspace(-A, A, 2 * n + 1, dtype=get_default_dtype())
-    table.pre_calc(-A, A, n)
-    table.tabulate(uneven_z())
-    for z in (*grid, *uneven_z()):  # the grid of the earlier pre_calc must not be found
-        assert torch.equal(flat_field(table, z), flat_field(direct, z))
-    table.pre_calc(-A, A, n)
-    for k, z in enumerate(grid):
-        assert torch.equal(flat_field(table, z), flat_field(table, z, k))
-    assert table.misses == 0
-
-
-def test_a_table_at_a_parameter_can_be_replaced():
-    """The positions may be a parameter being optimized; it must not become one of the field."""
-    expansion = LaplaceExpansion(GlaserField(B0=B0, a=A))
-    names = [name for name, _ in expansion.named_parameters()]
-    z = torch.nn.Parameter(uneven_z())
-    expansion.tabulate(z)
-    assert [name for name, _ in expansion.named_parameters()] == names
-    expansion.tabulate(uneven_z())
-    expansion.pre_calc(-A, A, 2)
+    table.tabulate(z)
+    for z_k in z:
+        assert torch.equal(flat_field(table, z_k), flat_field(direct, z_k))
+    assert table.misses == len(z)
 
 
 def test_a_changed_order_drops_the_table():
@@ -255,5 +225,5 @@ def test_tabulate_reads_nothing_back():
         expansion.tabulate(z)
     assert reads.count == 0
     with _HostReads() as reads:  # the counter does see a read
-        expansion.pre_calc(z[0], z[1], 2)
+        float(z[0])
     assert reads.count > 0
