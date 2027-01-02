@@ -192,9 +192,14 @@ def box(strength, half_width=WIDE):
 
 
 HARD_EDGES = {
-    # the first z of the field, z - z_lens, rounds to just outside it: a jump in the first step
-    "cut at the entrance": lambda: RoundFieldLens.glaser(
-        B0=0.05, a=WIDE, z=0.3, extent=3, taper=0.0
+    # no field at z_start and z_end themselves, but from 1 pm further in: a jump in the first and in
+    # the last step. Parallel rays feel it because the field varies along z.
+    "at both ends": lambda: RoundFieldLens.from_axial_analytical(
+        lambda z: box(0.05 / (1 + (z / WIDE) ** 2), 3 * WIDE - 1e-12)(z),
+        "magnetic",
+        z=0.3,
+        half_extent=3 * WIDE,
+        taper=0.0,
     ),
     "round": lambda: RoundFieldLens.from_axial_analytical(
         box(0.05), "magnetic", z=0.3, half_extent=3 * WIDE
