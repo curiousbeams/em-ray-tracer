@@ -299,10 +299,10 @@ class NonParaxialEquations(EquationsOfMotion):
     deviation delta sees the potential phi + delta V.
 
     ``field_tolerance`` is the estimated error of the off-axis field of a round or multipole lens
-    above which a trace warns, or None for no estimate (``ODESolver.nonparaxial``).
+    above which a trace warns, or None, the default, for no estimate (``ODESolver.nonparaxial``).
     """
 
-    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = 0.01):
+    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = None):
         if not isinstance(expansion_order, int) or (expansion_order <= 0):
             raise ValueError(
                 f"The expansion order must be an integer and greater then 0, it is now {expansion_order, type(expansion_order)}"
@@ -1295,17 +1295,18 @@ class ODESolver(SolverBase):
         cls,
         expansion_order: int = 3,
         integrator: IntegratorParamsType | None = None,
-        field_tolerance: float | None = 0.01,
+        field_tolerance: float | None = None,
     ) -> Self:
         """The non-paraxial equations, with the off-axis field expanded to ``expansion_order``.
 
-        After each crossing of round lenses, the solver estimates the error of the expansion at
-        the ray farthest from the axis (``LaplaceExpansion.first_omitted``), and warns if it is
-        above ``field_tolerance``, a fraction of the largest field on the axis of the lens. It is
-        the error of the field, not of where the rays land. Glaser, Schiske, ring, analytical
-        and sampled axial fields take part. For sampled ones the error includes that of the spline
-        through the samples (``LaplaceExpansion.refit_error``), and the solver also warns if the
-        samples can't tell whether it is above ``field_tolerance``.
+        With a ``field_tolerance``, such as 0.01 for 1%, the solver estimates the error of the
+        expansion after each crossing of round lenses, at the ray farthest from the axis
+        (``LaplaceExpansion.first_omitted``). It warns if that is above ``field_tolerance``, a
+        fraction of the largest field on the axis of the lens. It is the error of the field, not
+        of where the rays land. Glaser, Schiske, ring, analytical and sampled axial fields take
+        part. For sampled ones the error includes that of the spline through the samples
+        (``LaplaceExpansion.refit_error``), and the solver also warns if the samples can't tell
+        whether it is above ``field_tolerance``.
 
         Multipole lenses take part as well, analytical and ring ones. Their field may vanish on
         the axis, so their error is a fraction of the largest field of the lens at the same
@@ -1315,7 +1316,9 @@ class ODESolver(SolverBase):
         If the first terms left out are larger than the last ones kept, they say nothing about the
         error, so the warning says that instead of a percentage.
 
-        The estimate leaves the rays and their gradients as they are, and None turns it off.
+        The estimate leaves the rays and their gradients as they are, but takes time, so it is
+        off by default (None). The warning about rays beyond a known convergence radius
+        (``Field.convergence_radius``) does not depend on it.
         """
         equations = NonParaxialEquations(expansion_order, field_tolerance)
         return cls(equations, integrator or IntegratorParams.RK4())

@@ -191,9 +191,9 @@ class RoundFieldLens(FieldComponent):
         :meth:`from_file_with_axial_samples`).
         The defaults suit a smooth export; samples from a coarse grid (a finite-difference
         solve, say) need a wider ``window_size`` or some ``lam`` before the higher derivatives
-        that the non-paraxial expansion uses are trustworthy. A non-paraxial trace warns where
-        they are not, and recommends other ``B_kwargs`` if they help (``field_tolerance`` of
-        ``ODESolver.nonparaxial``).
+        that the non-paraxial expansion uses are trustworthy. With ``field_tolerance`` set
+        (``ODESolver.nonparaxial``), a trace warns where they are not, and recommends other
+        ``B_kwargs`` if they help.
         """
         return cls(
             SampledAxialField(

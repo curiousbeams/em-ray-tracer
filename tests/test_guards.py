@@ -49,7 +49,7 @@ def caught(action) -> list[str]:
 def trace_ray(
     height, shift=(0.0, 0.0), paraxial=False, method=IntegratorParams.RK4, lens=None, **settings
 ):
-    """``settings`` go to ``ODESolver.nonparaxial``."""
+    """``settings`` go to ``ODESolver.nonparaxial``, which here warns above 1%."""
     lens = lens or RoundFieldLens.glaser(B0=0.05, a=A, z=0.0, shift=shift)
     system = OpticalSystem.from_components(lens, Plane(z=10 * A, name="end"))
     state = torch.zeros(1, 5)
@@ -59,7 +59,9 @@ def trace_ray(
     solver = (
         ODESolver.paraxial(integrator)
         if paraxial
-        else ODESolver.nonparaxial(**({"integrator": integrator} | settings))
+        else ODESolver.nonparaxial(
+            **({"integrator": integrator, "field_tolerance": 0.01} | settings)
+        )
     )
     return lambda: RayTracer.from_models(system, rays, solver=solver).trace()
 
@@ -218,12 +220,12 @@ def test_the_taper_is_named_where_it_causes_the_error():
     assert "short is tapered to zero there" in message and "a larger extent" in message
 
 
-def crossing(*lenses, height, start, **settings):
+def crossing(*lenses, height, start, field_tolerance=0.01):
     system = OpticalSystem.from_components(*lenses, Plane(z=30 * A, name="end"))
     state = torch.zeros(1, 5)
     state[0, 0] = height
     rays = Rays.from_state(state, z=start, voltage=1e4)
-    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=A / 20), **settings)
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=A / 20), field_tolerance)
     return caught(lambda: RayTracer.from_models(system, rays, solver=solver).trace())
 
 

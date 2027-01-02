@@ -249,13 +249,13 @@ A velocity-Verlet step exists but is not wired into the solver, because it is se
 
 ### Accuracy of the off-axis field
 
-The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. After each crossing of a lens the solver checks that series at the ray farthest from the axis. One setting, `field_tolerance`, holds for all lenses. For a round lens with an exact profile the check works as follows; sampled profiles and multipole lenses differ in the estimated error, as described below.
+The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. With `field_tolerance` set, the solver checks that series after each crossing of a lens, at the ray farthest from the axis. The check is off by default, because it takes time and can warn at every step of an optimization. One value holds for all lenses. For a round lens with an exact profile the check works as follows; sampled profiles and multipole lenses differ in the estimated error, as described below.
 
-- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, 1% by default, and names the lens, r and z:
+- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, and names the lens, r and z:
 
   ```python
-  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # the default
-  ODESolver.nonparaxial(expansion_order=3, field_tolerance=None)  # no estimate
+  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # warns above 1%
+  ODESolver.nonparaxial(expansion_order=3)  # no estimate
   ```
 
   - It is an error of the field, not of where the rays land.
@@ -276,7 +276,7 @@ The non-paraxial equations take the field off the axis from a series in the dist
   - This quadrupole has edges tanh(z/w) with w = 0.1 mm, so at the edges its series converges only within πw/2 = 0.16 mm of the axis. At r = 0.75 mm the first term left out is 3.6, 50 and 800 times the field at orders 1, 3 and 5.
   - It compares terms up to this order, and doesn't know the radius. For a bell 1 / (1 + (z/a)²) at order 3 the terms grow from r = 1.15a on, although the radius is a. For a Gaussian the series converges at any r, but far out its terms first grow.
   - For six round profiles at orders 1, 2, 3 and 5, the terms grew only where the true error was above 1000% of the peak or the series diverged. Where they didn't grow the estimate was at most 131%, and any above 100% is given as "more than 100%".
-- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
+- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error. It doesn't need `field_tolerance`, so it is always on.
 - **Layout.** All these warnings have the same rows, and Python shows them at the line of your script that led to them, not at one in this package (`utilities.utils.warn`):
 
   ```

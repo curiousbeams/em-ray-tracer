@@ -2,10 +2,11 @@
 
 The non-paraxial equations take the field at a distance r from the axis from a series in r, built
 from the z-derivatives of the profile F(z) on the axis (B for a magnetic lens, phi' for an
-electrostatic one) and cut off at ``expansion_order``. A trace gives one of three warnings:
+electrostatic one) and cut off at ``expansion_order``. A trace gives one of three warnings, of
+which the first two need a ``field_tolerance``. It is off by default, and 1% here:
 
   error  : the estimated error of the cut-off series at the worst ray, over the largest |F| on
-           the axis, is above ``field_tolerance`` (1% by default);
+           the axis, is above ``field_tolerance``;
   grows  : instead of that, if the first terms left out are larger than the last ones kept. They
            are the estimate, which then says nothing about the error;
   radius : rays go beyond the distance to the nearest singularity of F, where the series
@@ -46,7 +47,7 @@ from em_ray_tracer.solvers.params import IntegratorParams
 VOLTAGE = 1e4  # V
 B0, A = 0.05, 1e-3  # peak field [T] and half-width [m]
 HALF_EXTENT = 10 * A  # m, of the lenses, all centred at z = 0
-TOLERANCE = 0.01  # the default field_tolerance
+TOLERANCE = 0.01  # the field_tolerance of the traces, unless a case has its own
 STEPS = IntegratorParams.RK4(dz=A / 20)
 COS = torch.cos((torch.arange(400, dtype=torch.float64) + 0.5) * math.pi / 400)
 INK, INK_2, SURFACE = "#121720", "#4a5464", "#ffffff"
@@ -134,7 +135,8 @@ def trace(lens, height, settings, kinds=KINDS):
     if settings is None:
         solver = ODESolver.paraxial(STEPS)
     else:
-        solver = ODESolver.nonparaxial(**{"integrator": STEPS, **settings})
+        defaults = {"integrator": STEPS, "field_tolerance": TOLERANCE}
+        solver = ODESolver.nonparaxial(**defaults | settings)
     tracer = RayTracer.from_models(system, rays, solver=solver, verbose=False)
     with warnings.catch_warnings(record=True) as found, torch.no_grad():
         warnings.simplefilter("always")

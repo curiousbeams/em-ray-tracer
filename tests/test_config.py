@@ -57,9 +57,8 @@ def test_the_field_tolerance_can_be_configured():
         solver = SolverBase.from_params({"name": "nonparaxial", **config})
         return solver.equations.field_tolerance
 
-    assert tolerance() == ODESolver.nonparaxial().equations.field_tolerance == 0.01
+    assert tolerance() is ODESolver.nonparaxial().equations.field_tolerance is None  # off
     assert tolerance(field_tolerance=1e-3) == 1e-3
-    assert tolerance(field_tolerance=None) is None
 
 
 def test_equal_steps_ignore_the_settings_of_adaptive_steps():

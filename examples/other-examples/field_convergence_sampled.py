@@ -6,9 +6,10 @@ potential phi, at a number of z. A spline through them gives the derivatives for
 so the field at a distance r [m] from the axis has two errors: that of the spline, which the
 higher derivatives make much larger than the samples look, and the terms left out of the series.
 
-The trace estimates both from other splines through the same samples, coarse to fine. With B the
-field that it used, R_k the series from spline k with one term more, and P the largest |F| on the
-axis, all in T or V/m, and the maxima taken over the points where the rays pass,
+With a ``field_tolerance``, here 1%, the trace estimates both from other splines through the same
+samples, coarse to fine. With B the field that it used, R_k the series from spline k with one term
+more, and P the largest |F| on the axis, all in T or V/m, and the maxima taken over the points
+where the rays pass,
 
     U_k = max |R_(k + 1) - R_k| / P,    U = the smallest U_k,    E = max |R_k - B| / P for that k.
 
