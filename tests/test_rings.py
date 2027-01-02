@@ -234,12 +234,13 @@ def test_the_convergence_radius_is_the_distance_to_the_nearest_ring():
 
 
 def _warnings_at(height, lens):
+    """About the convergence radius only: ``test_guards.py`` tests the estimated error."""
     a = 1e-3
     state = torch.zeros(1, 5)
     state[0, 0] = height * a
     rays = Rays.from_state(state, z=-10 * a, voltage=1e4)
     system = OpticalSystem.from_components(lens, Plane(z=10 * a, name="end"))
-    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=a / 20))
+    solver = ODESolver.nonparaxial(3, IntegratorParams.RK4(dz=a / 20), field_tolerance=None)
     with warnings.catch_warnings(record=True) as found, torch.no_grad():
         warnings.simplefilter("always")
         RayTracer.from_models(system, rays, solver=solver, verbose=False).trace()

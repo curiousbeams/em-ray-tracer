@@ -18,6 +18,7 @@ there; a sampled one lies wherever its samples put it (``field.z_range``).
 """
 
 import math
+from collections.abc import Sequence
 from typing import Any, Callable, Literal, Self
 
 import torch
@@ -114,6 +115,23 @@ class FieldComponent(ComponentBase):
         t = torch.where(at < centre, zeta - lo, zeta - hi) * slope
         return core, inside, t, slope
 
+    def peak_field(self, points: int = 1001) -> dict[str, torch.Tensor]:
+        """The largest field on the axis of a round lens, from ``points`` evenly spaced over its
+        whole extent: |B| [T] for "magnetic" and |phi'| [V/m] for "electrostatic"."""
+        z0, z1 = self.z_start.detach(), self.z_end.detach()
+        z = z0 + (z1 - z0) * torch.linspace(0, 1, points, dtype=z0.dtype, device=z0.device)
+        peaks = {}
+        for kind in self.axial_derivative(0, z[:1]):
+            order = 1 if kind == "electrostatic" else 0
+            peaks[kind] = self.axial_derivative(order, z)[kind].abs().max()
+        return peaks
+
+    def in_taper(self, z: torch.Tensor) -> bool:
+        """Whether the absolute position ``z`` lies in one of the tapered ends of the field."""
+        zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z.detach()
+        core, inside, _, _ = self._edges(zeta)
+        return self.taper > 0 and not core and bool(inside.all())
+
     def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
         """``Field.convergence_radius`` at the absolute ``z``, for the profile without its end
         window (whose joins would formally give zero where it begins). None if not known."""
@@ -169,10 +187,13 @@ class RoundFieldLens(FieldComponent):
         they need not be centred on it).
 
         ``B_kwargs`` go to the B-spline fit of :class:`SampledAxialField` (``order``,
-        ``window_size``, ``lam``, ``extrapolate``; see :meth:`from_file_with_axial_samples`).
+        ``window_size``, ``n_spans``, ``lam``, ``extrapolate``; see
+        :meth:`from_file_with_axial_samples`).
         The defaults suit a smooth export; samples from a coarse grid (a finite-difference
         solve, say) need a wider ``window_size`` or some ``lam`` before the higher derivatives
-        that the non-paraxial expansion uses are trustworthy.
+        that the non-paraxial expansion uses are trustworthy. With ``field_tolerance`` set
+        (``ODESolver.nonparaxial``), a trace warns where they are not, and recommends other
+        ``B_kwargs`` if they help.
         """
         return cls(
             SampledAxialField(
@@ -226,6 +247,9 @@ class RoundFieldLens(FieldComponent):
             lower the order for fewer sample points
         window_size : int, default 10
             Approximate number of samples per knot span (>= ``order + 1``).
+        n_spans : int, optional
+            The number of knot spans, instead of ``window_size``. A non-paraxial trace that warns
+            of the spline recommends it with an ``order``, if it finds a better one.
         lam : float, default 0
             P-spline smoothing strength (0 = plain regression spline).
         extrapolate : {'error', 'clamp', 'polynomial'}, default error
@@ -260,7 +284,8 @@ class RoundFieldLens(FieldComponent):
         tensor of shape (K,) (one entry per name in ``fieldkind``, same order).
         It must be written with torch ops only (no .item(), no in-place ops). Its keyword
         arguments after z, with their defaults overridden by ``params``, become the field's
-        parameters ``"field.params.<name>"`` (``fields.analytic.AxialAnalytical``).
+        parameters ``"field.params.<name>"`` (``fields.analytic.AxialAnalytical``). Write
+        ``p0 * (...) ** -1`` rather than ``p0 / (...)``: its higher derivatives are much faster.
         """
         return cls(
             AxialAnalytical(
@@ -274,21 +299,35 @@ class RoundFieldLens(FieldComponent):
         """The n-th derivative of the axial profile at the absolute position ``z`` (n = 0 is
         the profile), tapered at the ends. The field's own coordinate is measured from the lens's
         ``z``."""
+        return self.axial_derivatives((n,), z)[n]
+
+    def axial_derivatives(
+        self, orders: Sequence[int], z: torch.Tensor | float, field=None
+    ) -> dict[int, dict]:
+        """``axial_derivative`` for several n at once, ``{n: axial_derivative(n, z)}``. In the
+        taper the n-th one needs all lower derivatives of the profile, which they share.
+        ``field`` takes the place of the lens's own, in the same window (one of
+        ``SampledAxialField.refits``)."""
+        field = self.field if field is None else field
         zeta = torch.as_tensor(z, dtype=self.z.dtype, device=self.z.device) - self.z
         core, inside, t, slope = self._edges(zeta)
         if core:
-            return self.field.derivative(n, zeta)  # all in the core: the window is 1
+            return field.derivatives(orders, zeta)  # all in the core: the window is 1
         if self.taper == 0:  # a hard cut: the profile inside the extent, nothing outside
             return {
-                kind: torch.where(inside, value, torch.zeros_like(value))
-                for kind, value in self.field.derivative(n, zeta).items()
+                n: {k: torch.where(inside, v, torch.zeros_like(v)) for k, v in values.items()}
+                for n, values in field.derivatives(orders, zeta).items()
             }
         # (f w)^(n) = sum_k C(n, k) f^(k) w^(n-k), with w(zeta) = S(t)
-        window = [smoothstep(m, t) * slope**m for m in range(n + 1)]
-        parts = [self.field.derivative(k, zeta) for k in range(n + 1)]
+        every = range(max(orders) + 1)
+        window = [smoothstep(m, t) * slope**m for m in every]
+        parts = field.derivatives(every, zeta)
         return {
-            kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
-            for kind in parts[0]
+            n: {
+                kind: sum(math.comb(n, k) * parts[k][kind] * window[n - k] for k in range(n + 1))
+                for kind in parts[0]
+            }
+            for n in orders
         }
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
@@ -383,6 +422,30 @@ class MultipoleFieldLens(FieldComponent):
             return sum(math.comb(n, k) * parts[k][kind][c] * window[n - k] for k in range(n + 1))
 
         return {kind: (tapered(kind, 0), tapered(kind, 1)) for kind in parts[0]}
+
+    def peak_field(self, r: torch.Tensor, points: int = 1001) -> dict[str, torch.Tensor]:
+        """The largest field at the distances ``r`` [m] from the axis, to leading order in r: [T]
+        for "magnetic" and [V/m] for "electrostatic", each shaped like ``r``.
+
+        A harmonic m >= 1 has a transverse field of m r^(m-1) sqrt(a_m^2 + b_m^2) there, the same
+        in every direction, and the round part the longitudinal one |a_0'|, as for a round lens.
+        Each has its own peak over the whole extent, from ``points`` evenly spaced z, and the
+        transverse ones add up, which two harmonics do in some direction."""
+        z0, z1 = self.z_start.detach(), self.z_end.detach()
+        z = z0 + (z1 - z0) * torch.linspace(0, 1, points, dtype=z0.dtype, device=z0.device)
+        longitudinal, transverse = {}, {}
+        for m in self.field.harmonics:
+            for kind, (a, b) in self.axial_derivative(m, 0 if m else 1, z).items():
+                peak = torch.hypot(a, b).max()
+                if m == 0:
+                    longitudinal[kind] = peak
+                else:
+                    transverse[kind] = transverse.get(kind, 0) + m * peak * r ** (m - 1)
+        nothing = torch.zeros_like(r)
+        return {
+            kind: torch.hypot(longitudinal.get(kind, nothing), transverse.get(kind, nothing))
+            for kind in longitudinal | transverse
+        }
 
     def local_transfer_map(self, order: int = 1, voltage: float | None = None) -> TransferMap:
         """The map from the principal rays traced through the expansion to ``order``. At order 1
