@@ -20,6 +20,7 @@ import copy
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
+from functools import partial
 from itertools import pairwise
 from typing import NamedTuple, Self
 
@@ -261,10 +262,10 @@ class NonParaxialEquations(EquationsOfMotion):
     deviation delta sees the potential phi + delta V.
 
     ``field_tolerance`` is the estimated error of the off-axis field of a round or multipole lens
-    above which a trace warns, or None for no estimate (``ODESolver.nonparaxial``).
+    above which a trace warns, or None, the default, for no estimate (``ODESolver.nonparaxial``).
     """
 
-    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = 0.01):
+    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = None):
         if not isinstance(expansion_order, int) or (expansion_order <= 0):
             raise ValueError(
                 f"The expansion order must be an integer and greater then 0, it is now {expansion_order, type(expansion_order)}"
@@ -354,6 +355,19 @@ class NonParaxialEquations(EquationsOfMotion):
             self.field.tabulate(z)
 
 
+def _inside(z: torch.Tensor, r: torch.Tensor, n: int = 4) -> tuple[torch.Tensor, torch.Tensor]:
+    """``z`` and ``r`` at the ends of the steps, and at ``n`` points evenly inside each step, with
+    ``r`` interpolated between its ends. The field can peak inside a long step, where neither end
+    sees it, while the rays move little over one step: adaptive steps in float32 grow to a third of
+    a lens."""
+    if len(z) < 2:
+        return z, r
+    t = torch.arange(1, n + 1, dtype=z.dtype, device=z.device) / (n + 1)
+    z_in = z[:-1, None] + (z[1:] - z[:-1])[:, None] * t
+    r_in = r[:-1, None] + (r[1:] - r[:-1])[:, None] * t.to(r.dtype)
+    return torch.cat([z, z_in.flatten()]), torch.cat([r, r_in.flatten()])
+
+
 class _Reach:
     """How far the rays get from the axis of a field, tracked over a crossing without reading
     anything back until ``warn``. That compares the distance with the radius within which the
@@ -396,7 +410,9 @@ class _Reach:
         error = _ExpansionError.of(f) or _MultipoleError.of(f)
         if radius is None and error is None:
             return None
-        return cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
+        reach = cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
+        reach.record(z0, rays.state)  # the start too, so that the first step has two ends
+        return reach
 
     @torch.no_grad()
     def record(self, z: torch.Tensor, state: torch.Tensor) -> None:
@@ -416,7 +432,7 @@ class _Reach:
         self.warned = True
         message = None
         with torch.no_grad():
-            z, farthest = torch.stack(self.z), torch.stack(self.farthest)
+            z, farthest = _inside(torch.stack(self.z), torch.stack(self.farthest))
             if self.radius is not None:
                 message = self._beyond_radius(farthest, z)
             if message is None and self.error is not None:  # beyond the radius it means nothing
@@ -462,7 +478,15 @@ def _percent(fraction: float, digits: int = 2) -> str:
     return f"{float(f'{100 * fraction:.{digits}g}'):g}%"
 
 
+def _above_100(fraction: float) -> bool:
+    """Whether it is more than 100%, when rounded. The warnings don't say how much more: the series
+    gives no usable field there, and a large number reads as if the whole trace were wrong."""
+    return float(f"{fraction:.2g}") > 1
+
+
 def _estimate(error: float, uncertainty: float = 0.0) -> str:
+    if _above_100(error):
+        return f"more than {_percent(min(error - uncertainty, 1.0))}"
     margin = f" ± {_percent(uncertainty, 1)}" if uncertainty > 0.1 * error else ""
     return f"about {_percent(error)}{margin}"
 
@@ -485,16 +509,45 @@ def _lenses(components: Sequence[FieldComponent]) -> tuple[str, str]:
     return "Lens" if len(components) == 1 else "Lenses", _names(components)
 
 
+def _taper(tapered: Sequence[FieldComponent]) -> str:
+    return f"; {_names(tapered)} is tapered to zero there" if tapered else ""
+
+
 def _stops(order: int, tapered: Sequence[FieldComponent] = (), without: str = "") -> str:
     """The cause of the terms left out, of a field that is largest off where ``tapered`` are."""
-    taper = f"; {_names(tapered)} is tapered to zero there" if tapered else ""
-    return f"the expansion stops at order {order}{without}{taper}"
+    return f"the expansion stops at order {order}{without}{_taper(tapered)}"
 
 
 def _instead(order: str = _HIGHER, tapered: Sequence[FieldComponent] = ()) -> str:
     """What to do about the terms left out."""
     extent = "a larger extent, " if tapered else ""
     return f"{extent}{_CLOSER}, {order}, or a 3D field"
+
+
+def _not_converging(
+    order: int,
+    tolerance: float,
+    lenses: Sequence[FieldComponent],
+    place: str,
+    tapered: Sequence[FieldComponent],
+) -> str:
+    """Instead of an estimated error, where the first terms left out are larger than the last ones
+    kept. The estimate is the size of the former, and says nothing about the error if the terms
+    after them are larger still."""
+    extent = "a larger extent, " if tapered else ""
+    return _table(
+        f"Off-axis field not converging at order {order} (field_tolerance = {100 * tolerance:g}%)",
+        _lenses(lenses),
+        ("Worst ray", place),
+        (
+            "Cause",
+            f"the first terms left out are larger than the last ones kept{_taper(tapered)}",
+        ),
+        (
+            "Try",
+            f"{extent}{_CLOSER}, or a 3D field (a higher expansion_order need not help)",
+        ),
+    )
 
 
 class _ExpansionError:
@@ -530,9 +583,10 @@ class _ExpansionError:
 
     def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
         """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything: an
-        estimated error above the tolerance. Or instead, if its uncertainty is above it, that the
-        samples can't tell, unless the error less its uncertainty is above it too. At one z the
-        estimate grows with r, so the ray farthest from the axis has the largest."""
+        estimated error above the tolerance, or that the terms grow where it is (``_grows``). Or
+        instead, if its uncertainty is above the tolerance, that the samples can't tell, unless
+        the error less its uncertainty is above it too. At one z the estimate grows with r, so the
+        ray farthest from the axis has the largest."""
         found = self._worst(r, z)
         kind = max(found, key=lambda kind: found[kind][0] - found[kind][1])
         if found[kind][0] - found[kind][1] <= self.tolerance:
@@ -542,7 +596,12 @@ class _ExpansionError:
             kind = max(found, key=lambda kind: found[kind][0])
             if found[kind][0] <= self.tolerance:
                 return None
-        error, uncertainty, by_spline, r_worst, z_worst = found[kind]
+        error, uncertainty, by_spline, omitted, r_worst, z_worst = found[kind]
+        # not if the error is that of the spline alone, or the samples can't tell these terms
+        known = omitted > max(self.tolerance, uncertainty)
+        if known and self._grows(kind, r, z, r_worst, z_worst):
+            place, tapered = _place(r_worst, z_worst), self._tapered(z_worst)
+            return _not_converging(self.order, self.tolerance, self.lenses, place, tapered)
         if by_spline:
             of = f" of {_names(self.sampled)}" if self.exact else ""
             advice = [("Cause", f"mostly the spline through the samples{of}")]
@@ -559,8 +618,8 @@ class _ExpansionError:
 
     def _worst(self, r: torch.Tensor, z: torch.Tensor, instead={}) -> dict[str, list[float]]:
         """Per field kind the largest error, its uncertainty, whether the spline has a larger part
-        in it than the terms left out, and its r and z. ``instead`` has other fields for some of
-        the sampled lenses."""
+        in it than the terms left out, the part of those, and its r and z. ``instead`` has other
+        fields for some of the sampled lenses."""
         peaks: dict[str, torch.Tensor] = {}
         for lens in self.lenses:  # over the whole lens: the rays may cross only its weak tail
             for kind, peak in lens.peak_field().items():
@@ -584,11 +643,32 @@ class _ExpansionError:
             size = torch.where(size.isfinite(), size, torch.zeros_like(size))
             unsure = torch.where(peak > 0, uncertainty[kind] / peak, 0.0)
             i = size.argmax()
-            by_spline = spline[kind][:, i].norm() > omitted[kind][:, i].norm()
-            found.append(
-                torch.stack([v.to(size) for v in (size[i], unsure, by_spline, r[i], z[i])])
-            )
+            left_out = omitted[kind][:, i].norm()
+            by_spline = spline[kind][:, i].norm() > left_out
+            values = (size[i], unsure, by_spline, left_out / peak, r[i], z[i])
+            found.append(torch.stack([v.to(size) for v in values]))
         return dict(zip(peaks, torch.stack(found).tolist()))  # the one host read
+
+    def _grows(self, kind: str, r: torch.Tensor, z: torch.Tensor, *worst: float) -> bool:
+        """Whether the first terms left out at the ``worst`` r and z are larger than the last ones
+        kept, which are the first ones left out two orders lower. For a sampled lens both are
+        from the spline that the estimate relies on."""
+        profiles = {lens: lens.axial_derivatives for lens in self.lenses}
+        for lens in self.sampled:
+            part = self._expansion(lens).refit_error(lens, r, z).get(kind)
+            if part is not None:
+                refit = part.refits[int(part.best)]
+                profiles[lens] = partial(lens.axial_derivatives, field=refit)
+        at = [z.new_tensor([value]) for value in worst]
+        sizes = []
+        for order in (self.order, self.order - 2):
+            terms = torch.zeros(2, 1).to(z)
+            for lens, derivatives in profiles.items():
+                expansion = LaplaceExpansion(FieldSpan(*self.ends, (lens,)), order=order)
+                terms = terms + expansion.omitted_field(*at, derivatives).get(kind, 0.0)
+            sizes.append(float(torch.linalg.vector_norm(terms)))
+        left_out, kept = sizes
+        return left_out > kept
 
     def _tapered(self, z: float) -> list[FieldComponent]:
         return [lens for lens in self.lenses if lens.in_taper(z)]
@@ -613,7 +693,7 @@ class _ExpansionError:
             left = uncertainty = by_spline = z_worst = math.inf
         else:
             worst = max(found.values(), key=lambda f: f[0] + f[1])
-            left, uncertainty, by_spline, _, z_worst = worst
+            left, uncertainty, by_spline, *_, z_worst = worst
         if left + uncertainty >= error:
             return [("Try", f"{_BETTER_SAMPLES} (no other spline is clearly better)")]
         rows = []
@@ -621,6 +701,8 @@ class _ExpansionError:
             of = f" for {_names([lens])}" if len(self.lenses) > 1 else ""
             rows.append(("Try", f"B_kwargs={field.B_kwargs}{of}"))
         then = f"an error of {_estimate(left, uncertainty)}"
+        if _above_100(left + uncertainty):
+            then = "an error that can still be above 100%"
         if uncertainty > self.tolerance >= left - uncertainty:
             return [*rows, ("Then", then), ("Also try", _BETTER_SAMPLES)]
         if left > self.tolerance and not by_spline:
@@ -638,13 +720,11 @@ class _ExpansionError:
                 ("Cause", "too few samples to estimate it"),
                 ("Try", "more samples"),
             )
+        differ = "more than 100%" if _above_100(uncertainty) else _percent(uncertainty)
         return _table(
             title,
             _lenses(self.sampled),
-            (
-                "Cause",
-                f"other splines through the samples differ by {_percent(uncertainty)} at the rays",
-            ),
+            ("Cause", f"other splines through the samples differ by {differ} at the rays"),
             ("Try", f"{_BETTER_SAMPLES} (other B_kwargs do not help)"),
         )
 
@@ -670,27 +750,40 @@ class _MultipoleError:
             return None
         return cls(lens, f.field, f.field_tolerance)
 
+    def _errors(self, order: int, r: torch.Tensor, z: torch.Tensor) -> torch.Tensor:
+        """The first terms left out at ``order``, over the largest field at ``r``: a row per field
+        kind."""
+        peaks = self.lens.peak_field(r)
+        omitted = MultipoleExpansion(self.expansion.multipole, order=order).first_omitted(r, z)
+        error = torch.stack([size / peaks[kind] for kind, size in omitted.items()])
+        # on the axis there may be no field, and no error either: 0 / 0
+        return torch.where(error.isfinite(), error, torch.zeros_like(error))
+
     def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
         """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything. At one
         z the largest error around the axis grows with r, so no ray has a larger one than the ray
         farthest from the axis can have."""
-        peaks = self.lens.peak_field(r)
-        errors = self.expansion.first_omitted(r, z)
-        # on the axis there may be no field, and no error either: 0 / 0
-        error = torch.stack([e / peaks[kind] for kind, e in errors.items()])
-        error = torch.where(error.isfinite(), error, torch.zeros_like(error)).amax(0)
-        i = error.argmax()
-        worst, r_worst, z_worst = torch.stack([v[i].to(error) for v in (error, r, z)]).tolist()
+        order = self.expansion.radial_order
+        error = self._errors(order, r, z)
+        i = error.amax(0).argmax()
+        *errors, r_worst, z_worst = torch.stack([v[i].to(error) for v in (*error, r, z)]).tolist()
+        worst = max(errors)
         if worst <= self.tolerance:
             return None
-        order = self.expansion.radial_order
+        tapered = [self.lens] if self.lens.in_taper(z[i]) else []
+        # The last terms kept are the first ones left out two orders lower. Both are evaluated at
+        # one point, so that a harmonic without any term kept gives the same number twice.
+        at, kind = (r[i].reshape(1), z[i].reshape(1)), errors.index(worst)
+        left_out, kept = (self._errors(n, *at)[kind] for n in (order, order - 2))
+        if left_out > kept:
+            place = _place(r_worst, z_worst)
+            return _not_converging(order, self.tolerance, [self.lens], place, tapered)
         without, higher = "", _HIGHER
         missing = [m for m in self.lens.field.harmonics if m > order + 1]
         if missing:
             noun = "harmonic" if len(missing) == 1 else "harmonics"
             without = f", without {noun} {', '.join(map(str, missing))}"
             higher = f"an expansion_order of at least {missing[-1] - 1}"
-        tapered = [self.lens] if self.lens.in_taper(z[i]) else []
         return _table(
             _off_by(_estimate(worst), self.tolerance),
             _lenses([self.lens]),
@@ -1189,24 +1282,30 @@ class ODESolver(SolverBase):
         cls,
         expansion_order: int = 3,
         integrator: IntegratorParamsType | None = None,
-        field_tolerance: float | None = 0.01,
+        field_tolerance: float | None = None,
     ) -> Self:
         """The non-paraxial equations, with the off-axis field expanded to ``expansion_order``.
 
-        After each crossing of round lenses, the solver estimates the error of the expansion at
-        the ray farthest from the axis (``LaplaceExpansion.first_omitted``), and warns if it is
-        above ``field_tolerance``, a fraction of the largest field on the axis of the lens. It is
-        the error of the field, not of where the rays land. Glaser, Schiske, ring, analytical
-        and sampled axial fields take part. For sampled ones the error includes that of the spline
-        through the samples (``LaplaceExpansion.refit_error``), and the solver also warns if the
-        samples can't tell whether it is above ``field_tolerance``.
+        With a ``field_tolerance``, such as 0.01 for 1%, the solver estimates the error of the
+        expansion after each crossing of round lenses, at the ray farthest from the axis
+        (``LaplaceExpansion.first_omitted``). It warns if that is above ``field_tolerance``, a
+        fraction of the largest field on the axis of the lens. It is the error of the field, not
+        of where the rays land. Glaser, Schiske, ring, analytical and sampled axial fields take
+        part. For sampled ones the error includes that of the spline through the samples
+        (``LaplaceExpansion.refit_error``), and the solver also warns if the samples can't tell
+        whether it is above ``field_tolerance``.
 
         Multipole lenses take part as well, analytical and ring ones. Their field may vanish on
         the axis, so their error is a fraction of the largest field of the lens at the same
         distance from the axis as the ray. It is that of the transverse field, in the direction
         around the axis where it is largest (``MultipoleExpansion.first_omitted``).
 
-        The estimate leaves the rays and their gradients as they are, and None turns it off.
+        If the first terms left out are larger than the last ones kept, they say nothing about the
+        error, so the warning says that instead of a percentage.
+
+        The estimate leaves the rays and their gradients as they are, but takes time, so it is
+        off by default (None). The warning about rays beyond a known convergence radius
+        (``Field.convergence_radius``) does not depend on it.
         """
         equations = NonParaxialEquations(expansion_order, field_tolerance)
         return cls(equations, integrator or IntegratorParams.RK4())

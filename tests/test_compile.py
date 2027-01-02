@@ -65,9 +65,11 @@ def rays(n=16, delta=1e-4):
     return Rays.from_state(state, voltage=V)
 
 
-def solver(kind, fuse, **kw):
+def solver(kind, fuse, tolerance=None, **kw):
     rk4 = IntegratorParams.RK4(dz=2e-4, compile=fuse, **kw)
-    return ODESolver.paraxial(rk4) if kind == "paraxial" else ODESolver.nonparaxial(3, rk4)
+    if kind == "paraxial":
+        return ODESolver.paraxial(rk4)
+    return ODESolver.nonparaxial(3, rk4, field_tolerance=tolerance)
 
 
 def tol(scale, digits=100):
@@ -150,7 +152,7 @@ def test_the_convergence_warnings_still_fire(height, match):
         torch.tensor([[height, 0.0, 0.0, 0.0, 0.0]], dtype=get_default_dtype()), voltage=V
     )
     with torch.no_grad(), pytest.warns(UserWarning, match=match):
-        final(LENSES["glaser"](), "nonparaxial", True, far)
+        final(LENSES["glaser"](), "nonparaxial", True, far, tolerance=0.01)
 
 
 def test_a_3d_map_steps_eagerly():

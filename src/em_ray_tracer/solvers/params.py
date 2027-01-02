@@ -173,13 +173,13 @@ class SolverParams:
 
         ``field_tolerance`` is the estimated error of the off-axis field above which a trace
         warns, as a fraction of the largest field on the axis of a round lens, or of the largest
-        one at the distance of the ray for a multipole lens (``ODESolver.nonparaxial``). None
-        turns the estimate off.
+        one at the distance of the ray for a multipole lens (``ODESolver.nonparaxial``). By
+        default (None) there is no estimate.
         """
 
         expansion_order: int = 3
         integrator: IntegratorParamsType = field(default_factory=IntegratorParams.RK4)
-        field_tolerance: float | None = 0.01
+        field_tolerance: float | None = None
         _name: ClassVar[str] = "nonparaxial"
 
         def __post_init__(self):

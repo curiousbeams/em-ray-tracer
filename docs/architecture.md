@@ -249,13 +249,13 @@ A velocity-Verlet step exists but is not wired into the solver, because it is se
 
 ### Accuracy of the off-axis field
 
-The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. After each crossing of a lens the solver checks that series at the ray farthest from the axis. One setting, `field_tolerance`, holds for all lenses. For a round lens with an exact profile the check works as follows; sampled profiles and multipole lenses differ in the estimated error, as described below.
+The non-paraxial equations take the field off the axis from a series in the distance r from it, cut off at `expansion_order`. With `field_tolerance` set, the solver checks that series after each crossing of a lens, at the ray farthest from the axis. The check is off by default, because it takes time and can warn at every step of an optimization. One value holds for all lenses. For a round lens with an exact profile the check works as follows; sampled profiles and multipole lenses differ in the estimated error, as described below.
 
-- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, 1% by default, and names the lens, r and z:
+- **Estimated error.** The first term left out of the longitudinal field and the first one left out of the transverse field, taken together, over the largest field on the axis of the lens (`LaplaceExpansion.first_omitted`). A trace warns if that is above `field_tolerance`, and names the lens, r and z:
 
   ```python
-  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # the default
-  ODESolver.nonparaxial(expansion_order=3, field_tolerance=None)  # no estimate
+  ODESolver.nonparaxial(expansion_order=3, field_tolerance=0.01)  # warns above 1%
+  ODESolver.nonparaxial(expansion_order=3)  # no estimate
   ```
 
   - It is an error of the field, not of where the rays land.
@@ -263,7 +263,20 @@ The non-paraxial equations take the field off the axis from a series in the dist
   - It can be too low or too high. Where the true error is 1%, at order 3, it is within about a factor of 2 for bell-shaped profiles and 3.5 for a flat top with steep edges (`test_field_error.py`).
   - For a Glaser lens at order 3, 1% is reached at r = 0.4a at its centre, a being the half-width.
   - The estimate includes the taper at the ends of a field. The warning says so if the error is largest there.
-- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error, also with `field_tolerance=None`.
+- **Terms that grow.** The first terms left out measure the error only while the terms of the series get smaller. If at the worst ray they are larger than the last ones kept, the warning says so and gives no percentage:
+
+  ```
+  UserWarning: Off-axis field not converging at order 3 (field_tolerance = 1%)
+    Lens:      quad
+    Worst ray: r = 0.75 mm, z = 5.04 mm
+    Cause:     the first terms left out are larger than the last ones kept
+    Try:       rays closer to the axis, or a 3D field (a higher expansion_order need not help)
+  ```
+
+  - This quadrupole has edges tanh(z/w) with w = 0.1 mm, so at the edges its series converges only within πw/2 = 0.16 mm of the axis. At r = 0.75 mm the first term left out is 3.6, 50 and 800 times the field at orders 1, 3 and 5.
+  - It compares terms up to this order, and doesn't know the radius. For a bell 1 / (1 + (z/a)²) at order 3 the terms grow from r = 1.15a on, although the radius is a. For a Gaussian the series converges at any r, but far out its terms first grow.
+  - For six round profiles at orders 1, 2, 3 and 5, the terms grew only where the true error was above 1000% of the peak or the series diverged. Where they didn't grow the estimate was at most 131%, and any above 100% is given as "more than 100%".
+- **Convergence radius.** Beyond the distance to the nearest singularity of the profile the series diverges, and the estimate means nothing. Where that radius is known (`Field.convergence_radius`), a warning about it replaces the one about the error. It doesn't need `field_tolerance`, so it is always on.
 - **Layout.** All these warnings have the same rows, and Python shows them at the line of your script that led to them, not at one in this package (`utilities.utils.warn`):
 
   ```
@@ -295,7 +308,7 @@ E   = max |R_k - B| / P           the estimated error, for the k with the smalle
 
 - **Why this k.** A spline with too few coefficients misses the profile, and one with too many follows the noise in the samples. Both change when the number of coefficients grows, so U_k is smallest in between. No noise level is needed, and the noise need not be random: samples taken from a finite-element mesh have kinks at its nodes.
 - **For an exact profile**, R_k - B is the first terms left out, and E the estimate above.
-- **Warnings.** One if E is above `field_tolerance`, which says whether the spline or the terms left out have the larger part in it. If U is above it but E - U is not, another takes its place, whatever E is: then the samples can't tell.
+- **Warnings.** One if E is above `field_tolerance`, which says whether the spline or the terms left out have the larger part in it. If U is above it but E - U is not, another takes its place, whatever E is: then the samples can't tell. The warning about terms that grow needs terms left out (of spline k) above both U and `field_tolerance`. If E is above 100% otherwise, the warning says "more than" E - U, or 100% if that is lower.
 - **How often it is right.** For 1260 sets of samples of known fields (bell-shaped and flat-topped, exact, rounded, noisy and from a mesh, at orders 3 and 5) and a tolerance of 1%, 731 had a true error above 1%. Of these 601 got the first warning, 119 the second, and 11 none; the largest of those 11 errors was 1.84%. Of the 529 with a smaller error, 3 got the first warning and 59 the second.
 - **The recommended spline.** A warning that blames the spline of the trace recommends spline k, the one behind the smallest U_k, as `B_kwargs={"order": ..., "n_spans": ...}` (the degree and the number of knot spans). With it in the trace the estimate becomes E' +- U, with E' the first terms left out alone. The smallest change between splines isn't proof of the smallest error, so it is recommended only if E' + U < E - U. For the 575 such warnings in these sets that was so in 480, and the true error was then lower than with the default spline in 478, half of the time by more than 18 times. Without the condition it was higher in 33 of the 575.
 - **No spline helps where the samples can't tell.** U doesn't depend on the spline of the trace, so that warning stays whatever its settings are. In 122 of 178 such cases spline k had a larger true error than the default one.

@@ -68,10 +68,10 @@ class Field(nn.Module, ABC):
         lo, hi = self.z_range
         return (lo + hi) / 2
 
-    #: Whether the non-paraxial solver estimates the error of the field's off-axis expansion at
-    #: the rays (``LaplaceExpansion.first_omitted``). That takes two z-derivatives more than the
-    #: trace, so only profiles with trustworthy high derivatives say yes, or those with ``refits``
-    #: to judge theirs by, as ``SampledAxialField`` has.
+    #: Whether the non-paraxial solver can estimate the error of the field's off-axis expansion at
+    #: the rays (``LaplaceExpansion.first_omitted``), with ``field_tolerance`` set. That takes two
+    #: z-derivatives more than the trace, so only profiles with trustworthy high derivatives say
+    #: yes, or those with ``refits`` to judge theirs by, as ``SampledAxialField`` has.
     estimates_error: ClassVar[bool] = False
 
     def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:

@@ -184,9 +184,10 @@ class AxialAnalytical(AxialField):
     trace at once. For a profile that sums many terms, such as the axial potential of a
     ring-charge boundary-element solution, use ``fields.rings``, whose derivatives are closed-form.
 
-    The error estimate of the non-paraxial solver (``ODESolver.nonparaxial``) needs two more
-    derivatives than the trace. Each takes up to four times as long as the one before it, so at
-    a high expansion order the estimate can take longer than the trace.
+    The error estimate of the non-paraxial solver (``field_tolerance`` of
+    ``ODESolver.nonparaxial``, off by default) needs two more derivatives than the trace. Each
+    takes up to four times as long as the one before it, so at a high expansion order the
+    estimate can take longer than the trace.
 
     How ``axial`` is written matters for that. Write a parameter over a function of z as a
     product with a power, ``p0 * (...) ** -1``, not as the division ``p0 / (...)``: autograd's

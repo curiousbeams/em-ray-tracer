@@ -6,9 +6,10 @@ potential phi, at a number of z. A spline through them gives the derivatives for
 so the field at a distance r [m] from the axis has two errors: that of the spline, which the
 higher derivatives make much larger than the samples look, and the terms left out of the series.
 
-The trace estimates both from other splines through the same samples, coarse to fine. With B the
-field that it used, R_k the series from spline k with one term more, and P the largest |F| on the
-axis, all in T or V/m, and the maxima taken over the points where the rays pass,
+With a ``field_tolerance``, here 1%, the trace estimates both from other splines through the same
+samples, coarse to fine. With B the field that it used, R_k the series from spline k with one term
+more, and P the largest |F| on the axis, all in T or V/m, and the maxima taken over the points
+where the rays pass,
 
     U_k = max |R_(k + 1) - R_k| / P,    U = the smallest U_k,    E = max |R_k - B| / P for that k.
 
@@ -22,6 +23,9 @@ E is the estimated error and U how much that estimate depends on the spline. The
               the samples do not tell whether the field is accurate. It may be. No other spline
               in the trace changes that;
   too few   : there are not enough samples for two splines to compare.
+
+Farther from the axis than in these cases a trace can also warn that the terms grow
+(``field_convergence.py``).
 
 This script traces a parallel ray through lenses made from samples of known profiles, and stops
 with an error if a trace gives another warning than expected. The table also gives the largest
