@@ -5,7 +5,6 @@ Build it from its parts with ``from_models``, then ``trace``, ``fit_aberrations`
 """
 
 import math
-import warnings
 from collections.abc import Sequence
 from typing import Literal, Self
 
@@ -29,6 +28,7 @@ from em_ray_tracer.rays import Rays
 from em_ray_tracer.solvers.base import SolverBase, Trace
 from em_ray_tracer.solvers.params import SolverParams, SolverParamsType
 from em_ray_tracer.system import OpticalSystem
+from em_ray_tracer.utilities.utils import warn
 
 
 class RayTracer:
@@ -141,15 +141,14 @@ class RayTracer:
         mismatch = rotation_mismatch(fitted, larmor)
         if mismatch > math.radians(3):
             where = "the end of the trace" if plane is None else f"plane {plane!r}"
-            warnings.warn(
+            warn(
                 f"fit_aberrations: rotation='standard' fits an image rotation "
                 f"{math.degrees(mismatch):.1f} degrees from the Larmor angle at {where}. For rays "
                 "from one point it reads the rotation from how the positions follow the slopes, "
                 "which a skew term (a hard-edged magnetic field around the plane) or a leading "
                 "aberration other than an uncorrected C30 can turn, and the coefficients turn "
                 "with it. Pass rotation='larmor', or the angle if other elements also turn the "
-                "image.",
-                stacklevel=2,
+                "image."
             )
 
     # endregion --- forward ---

@@ -18,7 +18,6 @@ A system of thin elements traces identically under either solver.
 
 import copy
 import math
-import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from itertools import pairwise
@@ -39,6 +38,7 @@ from em_ray_tracer.solvers.compiled import in_frame, reach_ratio
 from em_ray_tracer.solvers.integrators import (
     DOPRI45_NODES,
     RHS,
+    RK4_NODES,
     dopri45_error,
     dopri45_step,
     rk4_step,
@@ -47,7 +47,7 @@ from em_ray_tracer.solvers.integrators import (
 from em_ray_tracer.solvers.params import IntegratorParams, IntegratorParamsType
 from em_ray_tracer.system import FieldPiece, FieldSpan
 from em_ray_tracer.transfer_map import TransferMap
-from em_ray_tracer.utilities.utils import as_tensor, device_of
+from em_ray_tracer.utilities.utils import as_tensor, device_of, warn
 
 
 def state_derivative(xp, xpp, yp, ypp) -> torch.Tensor:
@@ -60,46 +60,14 @@ class Kernel(NamedTuple):
 
     ``rhs(z, state, row, voltage)`` is d state / dz in the field's own frame, from ``row``,
     the tabulated coefficients at z, and reads nothing else, so that equal ``key`` give equal
-    functions. ``rows`` holds the table, one entry per point of the half-step grid, and
-    ``voltage`` is the beam voltage the equations were bound to.
+    functions. ``rows`` holds the table, one entry per z it was made for, and ``voltage`` is
+    the beam voltage the equations were bound to.
     """
 
     key: tuple
     rhs: Callable
     rows: tuple
     voltage: float
-
-
-class _HalfStepTable:
-    """Rows of z-dependent coefficients on the RK4 half-step grid z_start + k h/2, k = 0 .. 2n."""
-
-    def __init__(self, z_start: float, step: float, n_steps: int, values: torch.Tensor):
-        self.z_start, self.step, self.n_steps = z_start, step, n_steps
-        self.values = values  # (2n + 1, K), used for batched lookups
-        self.rows = values.unbind(0)
-
-    def index(self, z) -> torch.Tensor:
-        """Half-step grid index of z (long tensor, same shape as z; 0-d for a scalar).
-
-        Checking z against the grid reads it back from the device (a host sync), so the
-        integrator passes the index it already knows instead (``rows``).
-        """
-        z = torch.as_tensor(z, dtype=self.values.dtype, device=self.values.device).detach()
-        k = (z - self.z_start) / (self.step / 2)
-        k_round = torch.round(k)
-        tol = max(1e-6, 1e5 * torch.finfo(z.dtype).eps)  # float32 grids land ~1e-4 off
-        bad = ((k - k_round).abs() > tol) | (k_round < 0) | (k_round > 2 * self.n_steps)
-        if bad.any():
-            z_bad = z[bad].flatten()[0]  # first offending value, for the message
-            raise ValueError(f"z = {float(z_bad):.6g} m is not on the half-step grid")
-        return k_round.long()
-
-    def at(self, z) -> torch.Tensor:
-        """Rows at z: shape (K,) for scalar z, (*z.shape, K) for batched z."""
-        idx = self.index(z)
-        if idx.ndim == 0:
-            return self.rows[int(idx)]
-        return self.values[idx]  # advanced indexing; differentiable
 
 
 class EquationsOfMotion(ABC):
@@ -115,9 +83,8 @@ class EquationsOfMotion(ABC):
     def bind(self, field_component: FieldSpan, voltage: float): ...
 
     def __call__(self, z: torch.Tensor, state: torch.Tensor, index: int | None = None):
-        """d state / dz at z. ``index``, if given, is z's row in the table that ``pre_calc`` or
-        ``tabulate`` made, which is then read without reading z (see ``rk4_step`` and
-        ``dopri45_step``)."""
+        """d state / dz at z. ``index``, if given, is z's row in the table that ``tabulate``
+        made, which is then read without reading z (see ``rk4_step`` and ``dopri45_step``)."""
         return self.f(z, state, index)
 
     def tabulate(self, z: torch.Tensor) -> None:
@@ -125,11 +92,13 @@ class EquationsOfMotion(ABC):
         (1-D, any spacing): evaluating with ``index=row`` then reads them at ``z[row]``. The
         table keeps its graph to the fields and to ``z``, and replaces the one before it.
 
-        Only ``IntegratorParams.DormandPrince45`` calls it, so equations that only take RK4
-        steps need not define it."""
+        The solver calls it with the z of every stage of the integrator. If the equations define
+        ``pre_calc(n_steps)``, RK4 calls that instead: it makes the table at z0 + k h / 2, k = 0
+        .. 2 ``n_steps``, with h = (z1 - z0) / ``n_steps`` for a span from z0 to z1. Equations
+        that only take RK4 steps can do with it alone."""
         raise NotImplementedError(
-            f"{type(self).__name__} does not define tabulate, which "
-            "IntegratorParams.DormandPrince45 needs: define it, or use IntegratorParams.RK4"
+            f"{type(self).__name__} does not define tabulate, which IntegratorParams."
+            "DormandPrince45 needs, and IntegratorParams.RK4 too for equations without pre_calc"
         )
 
     def misalign(self, shift: torch.Tensor, tilt: torch.Tensor, pivot: torch.Tensor) -> None:
@@ -151,7 +120,7 @@ class EquationsOfMotion(ABC):
         self.f = f
 
     def kernel(self) -> Kernel | None:
-        """The equations as a ``Kernel`` after ``pre_calc``, or None where they are not
+        """The equations as a ``Kernel`` after ``tabulate``, or None where they are not
         tabulated (they then step as they are)."""
         return None
 
@@ -188,7 +157,6 @@ class ParaxialEquations(EquationsOfMotion):
         self.span: FieldSpan | None = None
         self.voltage = None
         self.rows: Sequence[torch.Tensor] | None = None  # the table, one entry per z
-        self.table: _HalfStepTable | None = None  # to look z up, if the table is ``pre_calc``'s
 
     def coefficients(self, z: torch.Tensor) -> torch.Tensor:
         """The axial field at z, (phi, phi', phi'', B, B'), and the coefficients of the
@@ -228,13 +196,11 @@ class ParaxialEquations(EquationsOfMotion):
     def _row(self, z, index: int | None = None) -> torch.Tensor:
         if self.rows is not None and index is not None:
             return self.rows[index]
-        if self.table is not None:
-            return self.table.at(z)
         return self.coefficients(as_tensor(z, dtype=get_default_dtype()))  # on the fly
 
     def bind(self, field_component: FieldSpan, voltage: float):
         self.field_component, self.voltage = field_component, voltage
-        self.rows = self.table = None
+        self.rows = None
 
         def f(z: torch.Tensor, state: torch.Tensor, index: int | None = None) -> torch.Tensor:
             return self._derivative(state, self._row(z, index), voltage, self.chromatic)
@@ -258,27 +224,17 @@ class ParaxialEquations(EquationsOfMotion):
         )
 
     def kernel(self) -> Kernel | None:
-        if self.table is None:
+        if self.rows is None:
             return None
         chromatic = bool(self.chromatic)
 
         def rhs(z, state, row, voltage):
             return ParaxialEquations._derivative(state, row, voltage, chromatic)
 
-        return Kernel(("paraxial", chromatic), rhs, self.table.rows, self.voltage)
+        return Kernel(("paraxial", chromatic), rhs, self.rows, self.voltage)
 
     def tabulate(self, z: torch.Tensor) -> None:
-        self.rows, self.table = self.coefficients(z).unbind(0), None
-
-    def pre_calc(self, n_steps: int) -> None:
-        """Tabulate the coefficients on z_start + k*step/2, k = 0 .. 2*n_steps, for fixed-step RK4."""
-        z_start = self.field_component.z0
-        z_end = self.field_component.z1
-        step = (z_end - z_start) / n_steps
-        k = torch.arange(2 * n_steps + 1, dtype=step.dtype, device=step.device)
-        grid = z_start + (step / 2) * k
-        self.table = _HalfStepTable(z_start, step, n_steps, self.coefficients(grid))
-        self.rows = self.table.rows
+        self.rows = self.coefficients(z).unbind(0)
 
 
 class _LensHarmonics:
@@ -303,14 +259,20 @@ class NonParaxialEquations(EquationsOfMotion):
     The order specified only determines the order of the off-axis field expansion in case of a
     round or multipole field lens. As in :class:`ParaxialEquations`, a ray with energy
     deviation delta sees the potential phi + delta V.
+
+    ``field_tolerance`` is the estimated error of the off-axis field of a round or multipole lens
+    above which a trace warns, or None for no estimate (``ODESolver.nonparaxial``).
     """
 
-    def __init__(self, expansion_order: int = 3):
+    def __init__(self, expansion_order: int = 3, field_tolerance: float | None = 0.01):
         if not isinstance(expansion_order, int) or (expansion_order <= 0):
             raise ValueError(
                 f"The expansion order must be an integer and greater then 0, it is now {expansion_order, type(expansion_order)}"
             )
+        if field_tolerance is not None and not field_tolerance > 0:
+            raise ValueError(f"field_tolerance must be positive or None, got {field_tolerance!r}")
         self.expansion_order = expansion_order
+        self.field_tolerance = field_tolerance
         self.f: RHS | None = None
 
     def bind(self, field_component: FieldSpan | FieldPiece | FieldComponent, voltage: float):
@@ -372,10 +334,10 @@ class NonParaxialEquations(EquationsOfMotion):
         return state_derivative(xp, dxpdz, yp, dypdz)
 
     def kernel(self) -> Kernel | None:
-        """After ``pre_calc``, for a round or multipole expansion; a 3D map is interpolated as
+        """After ``tabulate``, for a round or multipole expansion; a 3D map is interpolated as
         it is, so it has no table."""
         field = getattr(self, "field", None)
-        if not getattr(field, "_precalc", False) or not hasattr(field, "pure_fields"):
+        if not getattr(field, "_tabulated", False) or not hasattr(field, "pure_fields"):
             return None
         key, fields = field.pure_fields()
 
@@ -391,28 +353,26 @@ class NonParaxialEquations(EquationsOfMotion):
         if hasattr(self.field, "tabulate"):  # a 3D map is interpolated as it is
             self.field.tabulate(z)
 
-    def pre_calc(self, n_steps: int):
-        """Tabulate the expansion's coefficients on the RK4 half-step grid of the bound span or
-        component (a 3D map is interpolated as it is, so it has nothing to tabulate)."""
-        fc = self.field_component
-        if not hasattr(self.field, "pre_calc"):
-            return
-        if isinstance(fc, (FieldSpan, FieldPiece)):
-            self.field.pre_calc(fc.z0, fc.z1, n_steps=n_steps)
-        else:
-            self.field.pre_calc(fc.z_start, fc.z_end, n_steps=n_steps)
-
 
 class _Reach:
-    """How far the rays get from the axis of a field, as a fraction of the radius within which
-    its off-axis expansion converges (``Field.convergence_radius``), tracked over a crossing
-    without reading anything back until ``warn``.
+    """How far the rays get from the axis of a field, tracked over a crossing without reading
+    anything back until ``warn``. That compares the distance with the radius within which the
+    off-axis expansion converges, where the field knows it (``Field.convergence_radius``), and
+    estimates the error of the expansion (``_ExpansionError``, ``_MultipoleError``).
 
     ``record`` takes the z where each step ends, so the steps need not be equal or known in
-    advance. The radius at all of them is computed at once, in ``warn``."""
+    advance. The radius and the error at all of them are computed at once, in ``warn``."""
 
-    def __init__(self, fields, frame, radius: Callable, alive: torch.Tensor):
-        self.fields, self.frame, self.radius, self.alive = fields, frame, radius, alive
+    def __init__(
+        self,
+        fields,
+        frame,
+        radius: Callable | None,
+        error: "_ExpansionError | _MultipoleError | None",
+        alive: torch.Tensor,
+    ):
+        self.fields, self.frame, self.alive = fields, frame, alive
+        self.radius, self.error = radius, error
         self.z: list[torch.Tensor] = []  # where each step ends
         self.farthest: list[torch.Tensor] = []  # the largest distance from the axis there
         self.warned = False
@@ -420,21 +380,23 @@ class _Reach:
     @classmethod
     def of(cls, f: "EquationsOfMotion", z0: torch.Tensor, rays: Rays) -> "_Reach | None":
         """For the non-paraxial equations of an expanded field whose radius is known (asked at
-        ``z0``), else None: a 3D map is not expanded, and the paraxial equations are linear in
-        r."""
-        if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "pre_calc"):
+        ``z0``) or whose error can be estimated, else None: a 3D map is not expanded, and the
+        paraxial equations are linear in r."""
+        if not isinstance(f, NonParaxialEquations) or not hasattr(f.field, "tabulate"):
             return None
         fields = f.field_component
         target = fields.component if isinstance(fields, FieldPiece) else fields
         radius = getattr(target, "convergence_radius", None) or getattr(
             fields, "convergence_radius", None
         )
-        if radius is None:
+        if radius is not None:
+            with torch.no_grad():
+                if radius(z0.detach().reshape(1)) is None:
+                    radius = None
+        error = _ExpansionError.of(f) or _MultipoleError.of(f)
+        if radius is None and error is None:
             return None
-        with torch.no_grad():
-            if radius(z0.detach().reshape(1)) is None:
-                return None
-        return cls(fields, getattr(f, "frame", None), radius, rays.alive)
+        return cls(fields, getattr(f, "frame", None), radius, error, rays.alive)
 
     @torch.no_grad()
     def record(self, z: torch.Tensor, state: torch.Tensor) -> None:
@@ -449,27 +411,292 @@ class _Reach:
             self.farthest.append(farthest)
 
     def warn(self) -> None:
-        """Warn if a ray went beyond the radius, after the last step of the crossing."""
+        """After the last step of the crossing: warn if a ray went beyond the radius, or else if
+        the expansion is less accurate at the rays than it should be."""
         self.warned = True
-        with torch.no_grad():  # not as a decorator, whose frame ``stacklevel`` would count
-            ratio = torch.stack(self.farthest) / self.radius(torch.stack(self.z))
-            ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
-            worst = float(ratio.max())  # the one host read
+        message = None
+        with torch.no_grad():
+            z, farthest = torch.stack(self.z), torch.stack(self.farthest)
+            if self.radius is not None:
+                message = self._beyond_radius(farthest, z)
+            if message is None and self.error is not None:  # beyond the radius it means nothing
+                message = self.error.message(farthest, z)
+        if message is not None:
+            warn(message)
+
+    def _beyond_radius(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        radius = self.radius(z).expand_as(r)
+        ratio = r / radius
+        ratio = torch.where(ratio.isfinite(), ratio, torch.zeros_like(ratio))
+        i = ratio.argmax()
+        # the one host read
+        worst, r_worst, z_worst, within = torch.stack(
+            [v[i].to(ratio) for v in (ratio, r, z, radius)]
+        ).tolist()
         if worst <= 1:
-            return
-        components = (
-            [self.fields.component]
-            if isinstance(self.fields, FieldPiece)
-            else list(getattr(self.fields, "components", [self.fields]))
+            return None
+        return _table(
+            f"Rays at {worst:.2g} times the convergence radius of the off-axis field",
+            _lenses(_components(self.fields)),
+            ("Worst ray", _place(r_worst, z_worst)),
+            ("Cause", f"the expansion only converges within r = {1e3 * within:.3g} mm there"),
+            (
+                "Try",
+                f"{_CLOSER}, or a 3D field (a higher expansion_order makes the error larger)",
+            ),
         )
-        names = ", ".join(repr(getattr(c, "name", type(c).__name__)) for c in components)
-        warnings.warn(
-            f"Rays reach {worst:.2g} times the radius within which the off-axis expansion of "
-            f"{names} converges: the distance from the axis point to the nearest singularity of "
-            "the axial profile, which is a at the centre of a Glaser or Schiske lens of "
-            "half-width a. Beyond it the series diverges, and a higher expansion order makes the "
-            "field there worse, not better. Keep the rays closer to the axis, or use a 3D field.",
-            stacklevel=4,
+
+
+# --- the text of the warnings about the off-axis field ---
+_CLOSER = "rays closer to the axis"
+_BETTER_SAMPLES = f"closer or more precise samples, or {_CLOSER}"
+_HIGHER = "a higher expansion_order (if the series converges there)"
+
+
+def _table(title: str, *rows: tuple[str, str]) -> str:
+    """The title and a line for each (label, text)."""
+    return "\n".join([title, *(f"  {label + ':':<11}{text}" for label, text in rows)])
+
+
+def _percent(fraction: float, digits: int = 2) -> str:
+    return f"{float(f'{100 * fraction:.{digits}g}'):g}%"
+
+
+def _estimate(error: float, uncertainty: float = 0.0) -> str:
+    margin = f" ± {_percent(uncertainty, 1)}" if uncertainty > 0.1 * error else ""
+    return f"about {_percent(error)}{margin}"
+
+
+def _off_by(estimate: str, tolerance: float) -> str:
+    return f"Off-axis field error of {estimate} (field_tolerance = {100 * tolerance:g}%)"
+
+
+def _place(r: float, z: float) -> str:
+    """Of ``r`` and ``z`` in m, in mm. Adding 0 makes 0 of -0."""
+    return f"r = {1e3 * r:.3g} mm, z = {round(1e3 * z, 4) + 0.0:.4g} mm"
+
+
+def _names(components: Sequence[FieldComponent]) -> str:
+    # a lens has no name until it is part of a system
+    return ", ".join(getattr(c, "name", None) or type(c).__name__ for c in components)
+
+
+def _lenses(components: Sequence[FieldComponent]) -> tuple[str, str]:
+    return "Lens" if len(components) == 1 else "Lenses", _names(components)
+
+
+def _stops(order: int, tapered: Sequence[FieldComponent] = (), without: str = "") -> str:
+    """The cause of the terms left out, of a field that is largest off where ``tapered`` are."""
+    taper = f"; {_names(tapered)} is tapered to zero there" if tapered else ""
+    return f"the expansion stops at order {order}{without}{taper}"
+
+
+def _instead(order: str = _HIGHER, tapered: Sequence[FieldComponent] = ()) -> str:
+    """What to do about the terms left out."""
+    extent = "a larger extent, " if tapered else ""
+    return f"{extent}{_CLOSER}, {order}, or a 3D field"
+
+
+class _ExpansionError:
+    """The estimated error of the off-axis field of ``lenses``, summed, as a fraction of the
+    largest field on their axis (``ODESolver.nonparaxial``).
+
+    For an exact profile it is that of the expansion, from the first terms left out. For a
+    sampled one (with ``refits``) it includes that of the spline, and is itself uncertain
+    (``LaplaceExpansion.refit_error``)."""
+
+    def __init__(
+        self, lenses: tuple[FieldComponent, ...], span: FieldSpan, order: int, tol: float
+    ):
+        self.lenses, self.order, self.tolerance = lenses, order, tol
+        self.sampled = tuple(lens for lens in lenses if hasattr(lens.field, "refits"))
+        self.exact = tuple(lens for lens in lenses if lens not in self.sampled)
+        self.ends = span.z0, span.z1
+
+    def _expansion(self, *lenses: FieldComponent) -> LaplaceExpansion:
+        return LaplaceExpansion(FieldSpan(*self.ends, lenses), order=self.order)
+
+    @classmethod
+    def of(cls, f: "NonParaxialEquations") -> "_ExpansionError | None":
+        """For the round fields bound to ``f`` that take part (``Field.estimates_error``), or
+        None."""
+        span = f.field_component
+        if f.field_tolerance is None or not isinstance(span, FieldSpan):
+            return None
+        if float((span.z1 - span.z0).detach()) < 1e-12:  # touching breakpoints: nothing to cross
+            return None
+        lenses = tuple(c for c in span.components if c.field.estimates_error)
+        return cls(lenses, span, f.expansion_order, f.field_tolerance) if lenses else None
+
+    def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything: an
+        estimated error above the tolerance. Or instead, if its uncertainty is above it, that the
+        samples can't tell, unless the error less its uncertainty is above it too. At one z the
+        estimate grows with r, so the ray farthest from the axis has the largest."""
+        found = self._worst(r, z)
+        kind = max(found, key=lambda kind: found[kind][0] - found[kind][1])
+        if found[kind][0] - found[kind][1] <= self.tolerance:
+            uncertainty = max(f[1] for f in found.values())
+            if uncertainty > self.tolerance:
+                return self._undecided(uncertainty)
+            kind = max(found, key=lambda kind: found[kind][0])
+            if found[kind][0] <= self.tolerance:
+                return None
+        error, uncertainty, by_spline, r_worst, z_worst = found[kind]
+        if by_spline:
+            of = f" of {_names(self.sampled)}" if self.exact else ""
+            advice = [("Cause", f"mostly the spline through the samples{of}")]
+            advice += self._other_spline(kind, error - uncertainty, r, z)
+        else:
+            tapered = self._tapered(z_worst)
+            advice = [("Cause", _stops(self.order, tapered)), ("Try", _instead(tapered=tapered))]
+        return _table(
+            _off_by(_estimate(error, uncertainty), self.tolerance),
+            _lenses(self.lenses),
+            ("Worst ray", _place(r_worst, z_worst)),
+            *advice,
+        )
+
+    def _worst(self, r: torch.Tensor, z: torch.Tensor, instead={}) -> dict[str, list[float]]:
+        """Per field kind the largest error, its uncertainty, whether the spline has a larger part
+        in it than the terms left out, and its r and z. ``instead`` has other fields for some of
+        the sampled lenses."""
+        peaks: dict[str, torch.Tensor] = {}
+        for lens in self.lenses:  # over the whole lens: the rays may cross only its weak tail
+            for kind, peak in lens.peak_field().items():
+                peaks[kind] = torch.maximum(peak, peaks.get(kind, peak))
+        # the errors of the lenses add with their signs, as their fields do
+        nothing = torch.zeros_like(r).expand(2, -1)
+        spline, omitted = dict.fromkeys(peaks, nothing), dict.fromkeys(peaks, nothing)
+        uncertainty = dict.fromkeys(peaks, r.new_zeros(()))
+        if self.exact:
+            omitted |= self._expansion(*self.exact).omitted_field(r, z)
+        for lens in self.sampled:
+            parts = self._expansion(lens).refit_error(lens, r, z, field=instead.get(lens))
+            for kind, part in parts.items():
+                spline[kind] = spline[kind] + part.spline
+                omitted[kind] = omitted[kind] + part.omitted
+                uncertainty[kind] = uncertainty[kind] + part.uncertainty
+        found = []
+        for kind, peak in peaks.items():
+            size = torch.linalg.vector_norm(spline[kind] + omitted[kind], dim=0) / peak
+            # a lens without a field has no error either: 0 / 0
+            size = torch.where(size.isfinite(), size, torch.zeros_like(size))
+            unsure = torch.where(peak > 0, uncertainty[kind] / peak, 0.0)
+            i = size.argmax()
+            by_spline = spline[kind][:, i].norm() > omitted[kind][:, i].norm()
+            found.append(
+                torch.stack([v.to(size) for v in (size[i], unsure, by_spline, r[i], z[i])])
+            )
+        return dict(zip(peaks, torch.stack(found).tolist()))  # the one host read
+
+    def _tapered(self, z: float) -> list[FieldComponent]:
+        return [lens for lens in self.lenses if lens.in_taper(z)]
+
+    def _other_spline(
+        self, kind: str, error: float, r: torch.Tensor, z: torch.Tensor
+    ) -> list[tuple[str, str]]:
+        """What to do about the spline, for an error of ``kind`` of at least ``error``.
+
+        The spline that the estimate relies on is recommended if the largest error it may leave is
+        below that. Its true error was then lower too in 478 of 480 sets of samples of known
+        fields. Without that condition it was higher in 33 of 575: where splines through the same
+        samples differ this much, the one that changes least need not be the best."""
+        better = {}
+        for lens in self.sampled:
+            part = self._expansion(lens).refit_error(lens, r, z).get(kind)
+            if part is not None:
+                better[lens] = lens.field.with_spline(**part.settings())
+        try:
+            found = self._worst(r, z, better)
+        except ValueError:  # its equations can be singular in float32
+            left = uncertainty = by_spline = z_worst = math.inf
+        else:
+            worst = max(found.values(), key=lambda f: f[0] + f[1])
+            left, uncertainty, by_spline, _, z_worst = worst
+        if left + uncertainty >= error:
+            return [("Try", f"{_BETTER_SAMPLES} (no other spline is clearly better)")]
+        rows = []
+        for lens, field in better.items():
+            of = f" for {_names([lens])}" if len(self.lenses) > 1 else ""
+            rows.append(("Try", f"B_kwargs={field.B_kwargs}{of}"))
+        then = f"an error of {_estimate(left, uncertainty)}"
+        if uncertainty > self.tolerance >= left - uncertainty:
+            return [*rows, ("Then", then), ("Also try", _BETTER_SAMPLES)]
+        if left > self.tolerance and not by_spline:
+            tapered = self._tapered(z_worst)
+            then += f", as {_stops(self.order, tapered)}"
+            return [*rows, ("Then", then), ("Also try", _instead(tapered=tapered))]
+        return [*rows, ("Then", then)]
+
+    def _undecided(self, uncertainty: float) -> str:
+        title = f"Off-axis field error unknown (field_tolerance = {100 * self.tolerance:g}%)"
+        if math.isinf(uncertainty):
+            return _table(
+                title,
+                _lenses(self.sampled),
+                ("Cause", "too few samples to estimate it"),
+                ("Try", "more samples"),
+            )
+        return _table(
+            title,
+            _lenses(self.sampled),
+            (
+                "Cause",
+                f"other splines through the samples differ by {_percent(uncertainty)} at the rays",
+            ),
+            ("Try", f"{_BETTER_SAMPLES} (other B_kwargs do not help)"),
+        )
+
+
+class _MultipoleError:
+    """The estimated error of the off-axis expansion of a multipole lens, as a fraction of the
+    largest field of the lens at the same distance from its axis (``ODESolver.nonparaxial``)."""
+
+    def __init__(self, lens: MultipoleFieldLens, expansion: MultipoleExpansion, tol: float):
+        self.lens, self.expansion, self.tolerance = lens, expansion, tol
+
+    @classmethod
+    def of(cls, f: "NonParaxialEquations") -> "_MultipoleError | None":
+        """For the multipole lens bound to ``f``, if its field takes part
+        (``Field.estimates_error``), or None."""
+        piece = f.field_component
+        if f.field_tolerance is None or not isinstance(piece, FieldPiece):
+            return None
+        lens = piece.component
+        if lens.is_field != "multipole" or not lens.field.estimates_error:
+            return None
+        if float((piece.z1 - piece.z0).detach()) < 1e-12:  # as for ``_ExpansionError``
+            return None
+        return cls(lens, f.field, f.field_tolerance)
+
+    def message(self, r: torch.Tensor, z: torch.Tensor) -> str | None:
+        """What to warn about rays up to ``r`` [m] from the axis at ``z`` [m], if anything. At one
+        z the largest error around the axis grows with r, so no ray has a larger one than the ray
+        farthest from the axis can have."""
+        peaks = self.lens.peak_field(r)
+        errors = self.expansion.first_omitted(r, z)
+        # on the axis there may be no field, and no error either: 0 / 0
+        error = torch.stack([e / peaks[kind] for kind, e in errors.items()])
+        error = torch.where(error.isfinite(), error, torch.zeros_like(error)).amax(0)
+        i = error.argmax()
+        worst, r_worst, z_worst = torch.stack([v[i].to(error) for v in (error, r, z)]).tolist()
+        if worst <= self.tolerance:
+            return None
+        order = self.expansion.radial_order
+        without, higher = "", _HIGHER
+        missing = [m for m in self.lens.field.harmonics if m > order + 1]
+        if missing:
+            noun = "harmonic" if len(missing) == 1 else "harmonics"
+            without = f", without {noun} {', '.join(map(str, missing))}"
+            higher = f"an expansion_order of at least {missing[-1] - 1}"
+        tapered = [self.lens] if self.lens.in_taper(z[i]) else []
+        return _table(
+            _off_by(_estimate(worst), self.tolerance),
+            _lenses([self.lens]),
+            ("Worst ray", _place(r_worst, z_worst)),
+            ("Cause", _stops(order, tapered, without)),
+            ("Try", _instead(higher, tapered)),
         )
 
 
@@ -638,12 +865,11 @@ class _FoundSteps:
         n = sum(count for _, count in self.given_up)
         first, last = self.given_up[0][0], self.given_up[-1][0]
         where = f"at z = {first:.6g} m" + ("" if first == last else f" and up to {last:.6g} m")
-        warnings.warn(
+        warn(
             f"{n} ray{'s' if n > 1 else ''} given up {where}, and NaN from there on: even the "
             "shortest step had a large error, as happens where a ray diverges or turns back. The "
             "other rays are not affected. Far from the axis the off-axis expansion of a field "
-            "can diverge: keep the rays closer to it, or stop them with an aperture.",
-            stacklevel=4,
+            "can diverge: keep the rays closer to it, or stop them with an aperture."
         )
 
 
@@ -667,6 +893,7 @@ def _compiled_advance(
     frame, like = getattr(f, "frame", None), {"dtype": rays.state.dtype, "device": steps.h.device}
     # everything a compiled step reads, made once
     z, voltage = (*steps.starts(), steps.z1), torch.as_tensor(kernel.voltage, **like)
+    per_step = len(RK4_NODES) - 1
     track = None
     if reach is not None:  # a radius of 1 and nothing before it: the distance itself, in m
         track = (torch.ones((), **like), reach.alive, torch.zeros((), **like))
@@ -678,7 +905,7 @@ def _compiled_advance(
                 kernel.key, kernel.rhs, frame is not None, track is not None, state
             )
             if step is not None:
-                rows = kernel.rows[2 * i : 2 * i + 3]
+                rows = kernel.rows[per_step * i : per_step * (i + 1) + 1]
                 try:
                     state, farthest = step(z[i], state, steps.h, rows, voltage, frame, track)
                 except Exception as error:  # compiling failed: this step, and on, eager
@@ -744,6 +971,21 @@ def _take_steps(
             )
         state = out[-1]
     return state
+
+
+def _rk4_advance(f: EquationsOfMotion, steps: _EqualSteps, tabulated: bool) -> _Advance:
+    """RK4 over ``steps``, with one table for all their stages."""
+    if tabulated and hasattr(f, "pre_calc"):  # only equations from outside the package
+        f.pre_calc(n_steps=len(steps))
+    elif tabulated:
+        f.tabulate(steps.stages(RK4_NODES))
+    rows = len(RK4_NODES) - 1  # per step
+
+    def advance(i, state, k1):
+        row = rows * i if tabulated else None
+        return rk4_step(f, steps.start(i), state, steps.length(i), row), None
+
+    return advance
 
 
 def _dopri45_advance(
@@ -944,9 +1186,30 @@ class ODESolver(SolverBase):
 
     @classmethod
     def nonparaxial(
-        cls, expansion_order: int = 3, integrator: IntegratorParamsType | None = None
+        cls,
+        expansion_order: int = 3,
+        integrator: IntegratorParamsType | None = None,
+        field_tolerance: float | None = 0.01,
     ) -> Self:
-        return cls(NonParaxialEquations(expansion_order), integrator or IntegratorParams.RK4())
+        """The non-paraxial equations, with the off-axis field expanded to ``expansion_order``.
+
+        After each crossing of round lenses, the solver estimates the error of the expansion at
+        the ray farthest from the axis (``LaplaceExpansion.first_omitted``), and warns if it is
+        above ``field_tolerance``, a fraction of the largest field on the axis of the lens. It is
+        the error of the field, not of where the rays land. Glaser, Schiske, ring, analytical
+        and sampled axial fields take part. For sampled ones the error includes that of the spline
+        through the samples (``LaplaceExpansion.refit_error``), and the solver also warns if the
+        samples can't tell whether it is above ``field_tolerance``.
+
+        Multipole lenses take part as well, analytical and ring ones. Their field may vanish on
+        the axis, so their error is a fraction of the largest field of the lens at the same
+        distance from the axis as the ray. It is that of the transverse field, in the direction
+        around the axis where it is largest (``MultipoleExpansion.first_omitted``).
+
+        The estimate leaves the rays and their gradients as they are, and None turns it off.
+        """
+        equations = NonParaxialEquations(expansion_order, field_tolerance)
+        return cls(equations, integrator or IntegratorParams.RK4())
 
     def propagate(
         self, component: ComponentBase, rays: Rays, snapshots: list[Rays] | None = None
@@ -1029,13 +1292,7 @@ class ODESolver(SolverBase):
         reach = tracked = _Reach.of(f, z0, rays)
         match self.integrator:
             case IntegratorParams.RK4(compile=fuse):
-                if tabulated:
-                    f.pre_calc(n_steps=len(steps))
-
-                def advance(i, state, k1):
-                    row = 2 * i if tabulated else None
-                    return rk4_step(f, steps.start(i), state, steps.length(i), row), None
-
+                advance = _rk4_advance(f, steps, tabulated)
                 kernel = f.kernel() if fuse and tabulated else None
                 if kernel is not None:
                     advance = _compiled_advance(f, kernel, steps, rays, reach, advance)
@@ -1172,7 +1429,7 @@ def span_transfer_map(
     if order == 1:
         solver = ODESolver.paraxial(integrator)
     else:
-        solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+        solver = ODESolver.nonparaxial(order, integrator, field_tolerance=None)
     out_rays = solver.cross(span, principal, aligned=aligned)[0].state
     return _map_from_principal(out_rays, scale)
 
@@ -1199,6 +1456,6 @@ def field_transfer_map(
     principal = Rays.principal(z=float(z0), voltage=voltage, r_interest=scale, device=z0.device)
     principal.state[4, 4] = scale
     integrator = map_integrator(extent)
-    solver = ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+    solver = ODESolver.nonparaxial(order, integrator, field_tolerance=None)
     out_rays = solver.cross(FieldPiece(z0, z1, fc), principal, aligned=True)[0].state
     return _map_from_principal(out_rays, scale)

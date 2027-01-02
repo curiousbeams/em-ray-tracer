@@ -1,6 +1,7 @@
 """Field interfaces: axial profiles of round lenses, and full 3D fields."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from typing import Any, ClassVar, Literal, Self
 
 import torch
@@ -67,6 +68,12 @@ class Field(nn.Module, ABC):
         lo, hi = self.z_range
         return (lo + hi) / 2
 
+    #: Whether the non-paraxial solver estimates the error of the field's off-axis expansion at
+    #: the rays (``LaplaceExpansion.first_omitted``). That takes two z-derivatives more than the
+    #: trace, so only profiles with trustworthy high derivatives say yes, or those with ``refits``
+    #: to judge theirs by, as ``SampledAxialField`` has.
+    estimates_error: ClassVar[bool] = False
+
     def convergence_radius(self, z: torch.Tensor) -> torch.Tensor | None:
         """How far from the axis, at ``z`` in the field's own frame, the off-axis (Laplace)
         expansion of its axial profiles converges [m]: the distance from z to the profile's
@@ -98,6 +105,10 @@ class AxialField(Field):
     @abstractmethod
     def derivative(self, n: int, z: torch.Tensor) -> dict:
         """The n-th z-derivative of the axial profile at ``z`` (n = 0 is the profile)."""
+
+    def derivatives(self, orders: Iterable[int], z: torch.Tensor) -> dict[int, dict]:
+        """``derivative`` for several n at once, ``{n: derivative(n, z)}``."""
+        return {n: self.derivative(n, z) for n in orders}
 
     def forward(self, z: torch.Tensor) -> dict:
         return self.derivative(0, z)

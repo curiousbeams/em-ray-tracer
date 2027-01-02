@@ -1,5 +1,8 @@
 """Small helpers shared across modules."""
 
+import os
+import sys
+import warnings
 from collections.abc import Callable
 from importlib import import_module
 from itertools import chain
@@ -10,6 +13,20 @@ import torch
 from torch import nn
 
 from em_ray_tracer.constants import get_default_cdtype, get_default_dtype
+
+# this package, and torch, whose decorators and optimizers call it back
+_INSIDE = tuple(
+    os.path.dirname(path) + os.sep for path in (os.path.dirname(__file__), torch.__file__)
+)
+
+
+def warn(message: str) -> None:
+    """A ``UserWarning`` that names the line outside this package that led to it, however deep in
+    the package it is given (``skip_file_prefixes`` of ``warnings.warn``, from Python 3.12 on)."""
+    frame, level = sys._getframe(1), 2
+    while frame is not None and frame.f_code.co_filename.startswith(_INSIDE):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(message, stacklevel=level if frame is not None else 2)
 
 
 def as_tensor(

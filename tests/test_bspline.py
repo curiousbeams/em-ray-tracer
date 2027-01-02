@@ -131,6 +131,20 @@ def test_regression_matches_scipy_lsq(p, window, grid):
         assert_close(ours(n, tt(x)).cpu().numpy(), ref(x, nu=n), rtol=1e-6)
 
 
+def test_n_spans_sets_the_knots_directly():
+    """The same fit as the window that gives as many spans, and finer ones than any window does."""
+    z = nonuniform_grid(240)
+    y = f_signal(z)
+    by_window = b_spline(tt(z), tt(y), order=5, window_size=12)
+    by_number = b_spline(tt(z), tt(y), order=5, n_spans=240 // 12)
+    assert torch.equal(by_number.coeff, by_window.coeff)
+    fine = b_spline(tt(z), tt(y), order=5, n_spans=120)  # two samples per span
+    assert len(fine.coeff) == 120 + 5
+    assert_close(fine(0, tt(z)).cpu().numpy(), y, rtol=1e-8)
+    with pytest.raises(ValueError, match="more basis functions than samples"):
+        b_spline(tt(z), tt(y), order=5, n_spans=240)
+
+
 # ---------- smoothing (lam > 0) ----------
 @pytest.mark.parametrize("q", [1, 2, 3])
 def test_pspline_smoothing_matches_reference(q):

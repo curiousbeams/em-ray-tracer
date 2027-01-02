@@ -174,8 +174,10 @@ class SolverBase(ABC):
                 return TransferMatrixSolver(order=order)
             case SolverParams.Paraxial(integrator=integrator):
                 return ODESolver.paraxial(integrator=integrator)
-            case SolverParams.NonParaxial(expansion_order=order, integrator=integrator):
-                return ODESolver.nonparaxial(expansion_order=order, integrator=integrator)
+            case SolverParams.NonParaxial(
+                expansion_order=order, integrator=integrator, field_tolerance=tolerance
+            ):
+                return ODESolver.nonparaxial(order, integrator, field_tolerance=tolerance)
             case SolverParams.Lorentz():
                 raise NotImplementedError(
                     "The time-domain Lorentz solver is not implemented yet. To trace through "

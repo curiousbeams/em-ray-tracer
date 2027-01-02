@@ -11,11 +11,14 @@ Conventions under test
 * evaluate() takes a 0-d z and 1-d x, y (one z per call, as the RK solver does).
 """
 
+import math
+
 import pytest
 import torch
 
 from em_ray_tracer.constants import get_default_dtype
-from em_ray_tracer.fields.analytic import MultipoleAnalytical
+from em_ray_tracer.fields.analytic import AxialAnalytical, MultipoleAnalytical
+from em_ray_tracer.fields.laplace_axial import LaplaceExpansion
 from em_ray_tracer.fields.laplace_multipole import MultipoleExpansion  # adjust import path
 
 E_SIGN = -1.0  # E = E_SIGN * (gradient of the electrostatic series): the physical field
@@ -329,23 +332,6 @@ def test_round_divergence_unpaired_term():
 
 
 # ------------------------------------------------------------------ precomputed grid
-@pytest.mark.parametrize("kind", KINDS)
-def test_pre_calc_matches_direct(kind):
-    profiles = {0: lorentz, 2: (gauss, bump)}
-    direct = make(profiles, kind, order=5)
-    cached = make(profiles, kind, order=5)
-    n_steps = 8
-    z0, z1 = -0.5, 0.5
-    cached.pre_calc(z0, z1, n_steps)
-    x, y = pts()
-    for k in range(2 * n_steps + 1):
-        z = torch.tensor(z0 + k * (z1 - z0) / (2 * n_steps), dtype=get_default_dtype())
-        torch.testing.assert_close(
-            field(cached, kind, x, y, z), field(direct, kind, x, y, z), rtol=1e-10, atol=1e-13
-        )
-    assert cached.misses == 0
-
-
 def uneven_z():
     """Unevenly spaced z in no particular order, one of them twice."""
     return torch.tensor([-0.9, 0.3, 0.31, 0.7, -0.2, 0.3], dtype=get_default_dtype())
@@ -397,49 +383,13 @@ def test_gradients_flow_through_a_table(kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_pre_calc_tabulates_the_half_step_grid(kind):
-    """Bit for bit on the CPU: a fixed-step RK4 trace depends on these rows. GPUs round the two
-    ways apart by an ulp in float32 (MPS even one table made twice), so there they agree to
-    rounding."""
-    n = 7
-    z0, z1 = torch.tensor([-0.6, 0.9], dtype=get_default_dtype())
-    grid = z0 + (z1 - z0) / (2 * n) * torch.arange(2 * n + 1, dtype=z0.dtype)
-    stepped, listed = make(TABULATED, kind), make(TABULATED, kind)
-    stepped.pre_calc(z0, z1, n)
-    listed.tabulate(grid)
-    assert torch.equal(stepped.z_grid, grid)
-    scale = float(stepped.coeff_grid.abs().max())
-    exact = grid.device.type == "cpu"
-    tol = dict(rtol=0.0, atol=0.0 if exact else 8 * torch.finfo(grid.dtype).eps * scale)
-    torch.testing.assert_close(stepped.coeff_grid, listed.coeff_grid, **tol)
-    for k in range(2 * n + 1):
-        a, b = flat_field(stepped, grid[k], k), flat_field(listed, grid[k], k)
-        torch.testing.assert_close(a, b, rtol=0.0, atol=0.0 if exact else tol["atol"] * 1e3)
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_only_the_half_step_grid_is_looked_up_by_z(kind):
-    n = 4
-    table, direct = make(TABULATED, kind), make(TABULATED, kind)
-    grid = torch.linspace(-0.5, 0.5, 2 * n + 1, dtype=get_default_dtype())
-    table.pre_calc(-0.5, 0.5, n)
-    table.tabulate(uneven_z())
-    for z in (*grid, *uneven_z()):  # the grid of the earlier pre_calc must not be found
-        assert torch.equal(flat_field(table, z), flat_field(direct, z))
-    table.pre_calc(-0.5, 0.5, n)
-    for k, z in enumerate(grid):
-        assert torch.equal(flat_field(table, z), flat_field(table, z, k))
-    assert table.misses == 0
-
-
-def test_a_table_at_a_parameter_can_be_replaced():
-    """The positions may be a parameter being optimized; it must not become one of the field."""
-    exp = make(TABULATED, "magnetic")
-    names = [name for name, _ in exp.named_parameters()]
-    exp.tabulate(torch.nn.Parameter(uneven_z()))
-    assert [name for name, _ in exp.named_parameters()] == names
-    exp.tabulate(uneven_z())
-    exp.pre_calc(-0.5, 0.5, 2)
+def test_without_a_row_a_table_is_not_read(kind):
+    """Not even at a z that it holds: the field is evaluated there."""
+    table, direct, z = make(TABULATED, kind), make(TABULATED, kind), uneven_z()
+    table.tabulate(z)
+    for z_k in z:
+        assert torch.equal(flat_field(table, z_k), flat_field(direct, z_k))
+    assert table.misses == len(z)
 
 
 def test_a_changed_order_drops_the_table():
@@ -459,6 +409,139 @@ def test_plan_rebuilds_when_order_changes():
     ref = field(make({0: lorentz, 2: gauss}, "magnetic", order=5), "magnetic", x, y)
     torch.testing.assert_close(b, ref)
     assert not torch.allclose(a, b)
+
+
+# ------------------------------------------------------------------ truncation error
+def flat_top(z):
+    return (torch.tanh((z + 1) / 0.3) - torch.tanh((z - 1) / 0.3)) / 2
+
+
+def ring(m):
+    """The strength of a ring of radius 1 whose charge varies as cos(m theta)."""
+    return lambda z: (1 + z**2) ** -(m + 0.5)
+
+
+def exact_transverse(profiles, x, y, z):
+    """(dV/dx, dV/dy) at (x, y) and one z, without a series: for strengths analytic within r of z
+    in the complex plane, V = sum_m Re(w^m) U[a_m] + Im(w^m) U[b_m], with w = x + i y and
+
+        U[f] = m! / (sqrt(pi) Gamma(m + 1/2)) * int_0^pi f(z + i r cos t) sin(t)^(2m) dt."""
+    x, y = x.clone().requires_grad_(), y.clone().requires_grad_()
+    n = 200
+    t = (torch.arange(n, dtype=x.dtype) + 0.5) * math.pi / n
+    at = z + 1j * torch.hypot(x, y)[:, None] * torch.cos(t)
+    V = 0
+    for m, (a, b) in profiles.items():
+        weight = math.gamma(m + 1) / math.gamma(m + 0.5) * math.sqrt(math.pi) / n
+        weight = weight * torch.sin(t) ** (2 * m)
+        w = torch.complex(x, y) ** m
+        V = V + w.real * (weight * a(at)).sum(-1).real + w.imag * (weight * b(at)).sum(-1).real
+    return torch.stack(torch.autograd.grad(V.sum(), (x, y)), dim=-1)
+
+
+def transverse_errors(profiles, order, r, z):
+    """The estimated error at each ``r`` and ``z``, and the true one of the transverse field in
+    the direction where it is largest."""
+    expansion = make(profiles, "magnetic", order)
+    theta = torch.arange(120, dtype=z.dtype) * math.pi / 60
+    true = []
+    for ri, zi in zip(r, z, strict=True):
+        x, y = ri * torch.cos(theta), ri * torch.sin(theta)
+        kept = field(expansion, "magnetic", x, y, zi)[:, :2]
+        error = kept - exact_transverse(profiles, x, y, zi)
+        true.append(torch.linalg.vector_norm(error, dim=-1).max())
+    return expansion.first_omitted(r, z)["magnetic"], torch.stack(true)
+
+
+def turned(f, angle=0.7):
+    """A normal and a skew strength with the same profile."""
+    return (lambda z: math.cos(angle) * f(z), lambda z: math.sin(angle) * f(z))
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("order", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("m", [1, 2, 3, 4, 6])
+def test_the_estimate_is_the_transverse_error_close_to_the_axis(m, order):
+    """Also for a harmonic of which the expansion has no transverse field, m > order + 1."""
+    z = torch.tensor([-1.7, -0.6, 0.15, 0.9, 2.3], dtype=torch.float64)
+    r = torch.full_like(z, 0.05)
+    estimate, true = transverse_errors({m: turned(lorentz)}, order, r, z)
+    torch.testing.assert_close(estimate, true, rtol=0.1, atol=1e-3 * float(true.max()))
+
+
+@pytest.mark.float64
+@pytest.mark.parametrize("m", [1, 2, 3, 4])
+@pytest.mark.parametrize("name", ["lorentz", "gauss", "flat top", "ring"])
+def test_an_estimate_of_one_percent_is_close_to_the_error(name, m):
+    """The largest one that rays at a fixed distance from the axis meet on their way through, as
+    a fraction of the largest field at that distance, at order 3."""
+    f = {"lorentz": lorentz, "gauss": gauss, "flat top": flat_top, "ring": ring(m)}[name]
+    z = torch.linspace(-2.5, 2.5, 26, dtype=torch.float64)
+
+    def errors(r):
+        estimate, true = transverse_errors({m: turned(f)}, 3, torch.full_like(z, r), z)
+        return float(estimate.max()) / (m * r ** (m - 1)), float(true.max()) / (m * r ** (m - 1))
+
+    power = 4 if m < 3 else 2  # the estimate grows as r^power over the field
+    r = 0.1 * (0.01 / errors(0.1)[0]) ** (1 / power)
+    estimate, true = errors(r)
+    assert estimate == pytest.approx(0.01)
+    assert 0.0095 < true < 0.014
+
+
+@pytest.mark.float64
+def test_errors_of_several_harmonics_add_up_to_an_upper_bound():
+    """One that is reached where the harmonics have their largest errors in one direction, as the
+    first two have at the centre."""
+    z = torch.linspace(-2.0, 2.0, 21, dtype=torch.float64)
+    r = torch.full_like(z, 0.1)
+    for profiles, at_least in (
+        ({2: turned(lorentz, 0.0), 6: turned(gauss, 0.0)}, 0.98),
+        ({1: turned(gauss), 3: turned(lorentz, -1.1)}, 0.6),
+        ({1: turned(gauss), 2: turned(lorentz, 2.0), 3: turned(gauss, 0.3)}, 0.6),
+    ):
+        estimate, true = transverse_errors(profiles, 3, r, z)
+        alone = [transverse_errors({m: f}, 3, r, z)[0] for m, f in profiles.items()]
+        torch.testing.assert_close(estimate, sum(alone))
+        assert (true < 1.05 * estimate + 1e-3 * estimate.max()).all()
+        assert at_least < true.max() / estimate.max()
+
+
+@pytest.mark.parametrize("order", [2, 3])
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_round_part_has_the_estimate_of_a_round_lens(kind, order):
+    """For a magnetic lens the strength is the scalar potential, B = phi_b'."""
+    profile = dn(lorentz, 1) if kind == "magnetic" else lorentz
+    axial = AxialAnalytical(lambda z: profile(z.reshape(1))[0], kind, half_extent=10.0)
+    r, z = torch.full((5,), 0.4), torch.linspace(-1.5, 2.0, 5, dtype=get_default_dtype())
+    torch.testing.assert_close(
+        make({0: lorentz}, kind, order).first_omitted(r, z)[kind],
+        LaplaceExpansion(axial, order=order).first_omitted(r, z)[kind],
+    )
+
+
+@pytest.mark.float64
+def test_the_peak_field_is_the_largest_one_at_that_distance():
+    """Over z and over the directions around the axis, for r much smaller than the lens."""
+    from em_ray_tracer import MultipoleFieldLens
+
+    profiles = {0: lorentz, 1: turned(gauss), 3: (lorentz, lambda z: 2e3 * gauss(z))}
+    lens = MultipoleFieldLens.from_axial_analytical(
+        profiles, "electrostatic", z=0.5, half_extent=10.0
+    )
+    r = torch.tensor([1e-3, 1e-2], dtype=torch.float64)
+    transverse = 1 + 3 * r**2 * math.sqrt(1 + 4e6)
+    expected = torch.hypot(torch.tensor(3 * math.sqrt(3) / 8).to(r), transverse)
+    peak = lens.peak_field(r)
+    assert set(peak) == {"electrostatic"}
+    torch.testing.assert_close(peak["electrostatic"], expected, rtol=1e-4, atol=0)
+    theta = torch.arange(720, dtype=torch.float64) * math.pi / 360
+    x, y = 1e-2 * torch.cos(theta), 1e-2 * torch.sin(theta)
+    centre = torch.zeros((), dtype=torch.float64)  # where both transverse parts peak
+    del profiles[0]  # its transverse field is of a higher order in r
+    E = field(make(profiles, order=5), "electrostatic", x, y, centre)
+    largest = float(torch.linalg.vector_norm(E[:, :2], dim=-1).max())
+    assert largest == pytest.approx(float(transverse[1]), rel=1e-3)
 
 
 # ------------------------------------------------------------------ tracing a MultipoleFieldLens

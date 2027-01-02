@@ -138,12 +138,18 @@ def test_snapshots_match_eager():
     torch.testing.assert_close(fused.state, eager.state, **tol(eager.state.abs().max()))
 
 
-def test_the_convergence_warning_still_fires():
-    """Rays 4 mm off the axis of a lens of half-width 2 mm, beyond the radius of convergence."""
+@pytest.mark.parametrize(
+    "height, match",
+    [(4e-3, "times the convergence radius"), (1.6e-3, "field error of about 1.5%")],
+)
+def test_the_convergence_warnings_still_fire(height, match):
+    """Rays 4 mm off the axis of a lens of half-width 2 mm, beyond the radius of convergence, and
+    1.6 mm off it, where the lens has focused them to within that radius and the error of the
+    expansion is 1.5%."""
     far = Rays.from_state(
-        torch.tensor([[4e-3, 0.0, 0.0, 0.0, 0.0]], dtype=get_default_dtype()), voltage=V
+        torch.tensor([[height, 0.0, 0.0, 0.0, 0.0]], dtype=get_default_dtype()), voltage=V
     )
-    with torch.no_grad(), pytest.warns(UserWarning, match="radius within which"):
+    with torch.no_grad(), pytest.warns(UserWarning, match=match):
         final(LENSES["glaser"](), "nonparaxial", True, far)
 
 

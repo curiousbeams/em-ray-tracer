@@ -108,15 +108,16 @@ class b_spline:
                   for C fields. Axes follow the order of z (meshgrid "ij")
     order         spline degree p
     window_size   approx. samples per knot span (>= order + 1)
+    n_spans       the number of knot spans, instead of window_size (None = use window_size)
     lam           P-spline smoothing strength (0 = plain regression spline)
     penalty_order order of the difference penalty used when lam > 0
     extrapolate   'error' | 'clamp' | 'polynomial'
     interpolate   bool
 
-    order, window_size, lam and penalty_order take either one value for all
+    order, window_size, n_spans, lam and penalty_order take either one value for all
     dimensions or a list/tuple with one value per dimension.
 
-    setting interpolate = True ignores window_size and enforces
+    setting interpolate = True ignores window_size and n_spans and enforces
     strict interpolation and no smoothing, this requires odd order
     and at least order + 1 samples per dimension.
 
@@ -142,6 +143,7 @@ class b_spline:
     extrapolate: str = "error"
     interpolate: bool = False  # exact interpolation (odd order, not-a-knot)
     smooth_width: float | list | tuple | None = None  # only for extrapolate='smoothoff'
+    n_spans: int | list | tuple | None = None
 
     # --- setup checks ---
     def __post_init__(self):
@@ -159,20 +161,23 @@ class b_spline:
 
         orders = per_dim(self.order, "order")
         windows = per_dim(self.window_size, "window_size")
+        spans = per_dim(self.n_spans, "n_spans")
         lams = per_dim(self.lam, "lam")
         penalties = per_dim(self.penalty_order, "penalty_order")
 
         if self.interpolate and any(lam > 0 for lam in lams):
             raise ValueError("lam > 0 is a smoothing option; use interpolate=False")
 
-        for g, p, w in zip(grids, orders, windows):
+        for g, p, w, s in zip(grids, orders, windows, spans):
             if self.interpolate:
                 if p % 2 == 0:
                     raise ValueError("interpolate=True needs an odd order")
                 if len(g) < p + 1:
                     raise ValueError("interpolate=True needs at least order + 1 samples per axis")
-            elif w < p + 1:
+            elif s is None and w < p + 1:
                 raise ValueError("window_size must be at least order + 1")
+            elif s is not None and s < 1:
+                raise ValueError("n_spans must be at least 1")
             if torch.any(g[1:] <= g[:-1]):
                 raise ValueError("z must be strictly ascending")
             if g.dtype != grids[0].dtype or g.device != grids[0].device:
@@ -199,7 +204,9 @@ class b_spline:
         # along one axis at a time, never building the full (huge) system.
         knots = []
         coeff = y
-        for axis, (g, p, w, lam, q) in enumerate(zip(grids, orders, windows, lams, penalties)):
+        for axis, (g, p, w, s, lam, q) in enumerate(
+            zip(grids, orders, windows, spans, lams, penalties)
+        ):
             moved = coeff.movedim(axis, 0)
             rest = moved.shape[1:]
             rhs = moved.reshape(len(g), -1)
@@ -210,7 +217,7 @@ class b_spline:
                 n_basis = len(g)
                 solved = torch.linalg.solve(B, rhs)  # LU, no BᵀB
             else:
-                n_spans = max(1, len(g) // w)
+                n_spans = max(1, len(g) // w) if s is None else s
                 t = b_spline_make_knots(g, p, n_spans)
                 n_basis = len(t) - p - 1
                 if n_basis > len(g):
